@@ -56,6 +56,10 @@ final class RootDirectoryReader {
             if (!identity.matches("[0-9]+:[0-9]+")) throw new IOException("ROOT 身份快照无效");
         return identities;
     }
+    static String readLink(String path) throws IOException {
+        String output = query("/system/bin/toybox readlink -- " + FileStore.quote(path));
+        return output.endsWith("\n") ? output.substring(0, output.length() - 1) : output;
+    }
     static String inspect(String path) throws IOException {
         String quoted = FileStore.quote(path);
         return query("/system/bin/toybox stat -L -c 'F|%d|%i|%f|%s|%Y' -- " + quoted

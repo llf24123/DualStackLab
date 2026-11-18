@@ -25,6 +25,7 @@ final class Ui {
     static int TINT = Color.rgb(236, 247, 243);
     static int SURFACE = Color.WHITE, PANEL = 0xfff6f8f7, WARNING = 0xfff5f3e9, ICON_BG = 0xff303030;
     static boolean dark;
+    private static boolean animations = true;
     static final int GOLD = Color.rgb(193, 143, 42);
     /** Search-hit file-name colour; meets 4.5:1 on the surface, panel and selection tint of its theme. */
     static int HIT = 0xff2f7a3f;
@@ -38,14 +39,18 @@ final class Ui {
     }
     static void configure(Context context) {
         dark = isDark(context);
+        animations = FileManagerSettings.prefs(context).getBoolean("animations", true);
         INK = dark ? 0xff202020 : 0xff303030;
-        TEXT = dark ? 0xffe6e8e7 : 0xff242a2b;
-        MUTED = dark ? 0xffadb3b0 : 0xff646b6e;
+        TEXT = dark ? 0xffe8e8e8 : 0xff202020;
+        MUTED = dark ? 0xffb1b1b1 : 0xff707070;
         ACCENT = dark ? 0xff72cdb7 : 0xff167d68;
-        LINE = dark ? 0xff353936 : 0xffe8eced;
+        int accent = Math.max(0, Math.min(4, FileManagerSettings.prefs(context).getInt("accent", 0)));
+        if (accent > 0) ACCENT = (dark ? new int[]{0xff72cdb7,0xff8bc7f2,0xffcbb1ee,0xffe5bd88,0xffc0c6cb}
+                : new int[]{0xff167d68,0xff226ba3,0xff71459a,0xff855c28,0xff505e69})[accent];
+        LINE = dark ? 0xff353535 : 0xffdddddf;
         TINT = dark ? 0xff24483e : 0xffecf7f3;
-        SURFACE = dark ? 0xff181b19 : Color.WHITE;
-        PANEL = dark ? 0xff222624 : 0xfff6f8f7;
+        SURFACE = dark ? 0xff181818 : 0xfff8f8fa;
+        PANEL = dark ? 0xff242424 : 0xfff0f0f2;
         WARNING = dark ? 0xff3b3520 : 0xfff5f3e9;
         ICON_BG = dark ? 0xff000000 : 0xff303030;
         HIT = dark ? 0xffa6e4b4 : 0xff2f7a3f;
@@ -200,9 +205,9 @@ final class Ui {
     }
 
     static final int MOTION_SHORT = 180;
-    static final int MOTION_PANEL = 220;
+    static final int MOTION_PANEL = 180;
     static final android.view.animation.Interpolator EASING = new android.view.animation.PathInterpolator(.2f, 0f, 0f, 1f);
-    static boolean motionEnabled() { return android.animation.ValueAnimator.areAnimatorsEnabled(); }
+    static boolean motionEnabled() { return animations && android.animation.ValueAnimator.areAnimatorsEnabled(); }
 
     /** Cross-fades a solid background; a colour already showing, or a view not on screen, switches at once. */
     static void fadeBackground(View view, int to) {
@@ -223,6 +228,12 @@ final class Ui {
         if (!motionEnabled()) { view.animate().cancel(); view.setAlpha(1f); return; }
         view.animate().cancel(); view.setAlpha(.4f);
         view.animate().alpha(1f).setDuration(MOTION_SHORT).setInterpolator(EASING).start();
+    }
+    static void enterDirectory(View view, int direction) {
+        view.animate().cancel(); view.setTranslationX(0f); view.setAlpha(1f);
+        if (direction == 0 || !view.isShown() || !motionEnabled()) return;
+        view.setTranslationX(dp(view.getContext(), 8) * Integer.signum(direction)); view.setAlpha(.82f);
+        view.animate().translationX(0f).alpha(1f).setDuration(MOTION_SHORT).setInterpolator(EASING).start();
     }
 
     static void install(Activity a, LinearLayout root) {

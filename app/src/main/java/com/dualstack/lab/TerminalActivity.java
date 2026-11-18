@@ -38,6 +38,8 @@ public class TerminalActivity extends LabActivity {
     private final ExecutorService control = Executors.newSingleThreadExecutor();
     private long lastBack;
     private TerminalState retained;
+    private String sessionId,sessionTitle;
+    private boolean handedOff;
 
     public static final class TerminalState extends ViewModel {
         TerminalSession session;
@@ -52,6 +54,11 @@ public class TerminalActivity extends LabActivity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        TerminalSessions.Entry parked=TerminalSessions.take(getIntent().getStringExtra("terminal-session"));
+        if(parked!=null)setIntent(new Intent(parked.intent));
+        sessionId=parked!=null?parked.id:saved!=null?saved.getString("terminal-id",UUID.randomUUID().toString()):UUID.randomUUID().toString();
+        sessionTitle=parked!=null?parked.title:saved!=null?saved.getString("terminal-title","终端"):getIntent().getBooleanExtra("interactive",false)?"Shell":"执行终端";
+        if (FileManagerSettings.prefs(this).getBoolean("terminal-awake", false)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         retained = new ViewModelProvider(this).get(TerminalState.class);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -109,7 +116,11 @@ public class TerminalActivity extends LabActivity {
         body.setBackgroundColor(Color.BLACK);
         body.getChildAt(0).setBackgroundColor(Color.BLACK);
         blackBars();
-        if (retained.session != null) {
+        if(parked!=null){
+            session=parked.session;prepared=parked.prepared;pidFile=parked.marker;outputLog=parked.outputLog;cwd=parked.cwd;arguments=parked.arguments;
+            useRoot=parked.root;pipe=parked.pipe;stopped=parked.stopped;session.updateTerminalSessionClient(callbacks);terminal.attachSession(session);loading.setVisibility(View.GONE);
+            if(!running())finished(session);
+        } else if (retained.session != null) {
             session = retained.session; prepared = retained.prepared; pidFile = retained.marker;
             outputLog = retained.outputLog; cwd = retained.cwd; arguments = retained.arguments;
             useRoot = retained.root; pipe = retained.pipe; stopped = retained.stopped;
@@ -117,7 +128,8 @@ public class TerminalActivity extends LabActivity {
             session.updateTerminalSessionClient(callbacks);
             terminal.attachSession(session); loading.setVisibility(View.GONE);
             if (!running()) finished(session);
-        } else if (saved == null) prepare();
+        } else if (saved == null && getIntent().getBooleanExtra("interactive", false)) runFile();
+        else if (saved == null) prepare();
         else loading.setText("原会话已离开此页面，可返回目录；需要重新执行时请使用终端菜单。");
     }
 
@@ -200,6 +212,7 @@ public class TerminalActivity extends LabActivity {
         });
     }
     private void runFile() {
+        if (getIntent().getBooleanExtra("interactive", false)) { if (!running()) startSession("exec /system/bin/sh -i", ""); return; }
         if (preparing || running() || prepared == null) return;
         if (prepared.elf() != null && prepared.elf().needsRoot() && !useRoot) {
             startSession("printf '%s\\n' " + FileStore.quote("此 ELF 需要 ROOT 权限，请在执行设置中开启 ROOT") + "; exit 1", "");
@@ -219,6 +232,8 @@ public class TerminalActivity extends LabActivity {
             Map<String, String> env = new LinkedHashMap<>(System.getenv());
             env.put("PATH", "/system/bin:/system/xbin:" + env.getOrDefault("PATH", ""));
             env.put("TERM", "xterm-256color"); env.put("COLORTERM", "truecolor"); env.put("LANG", "C.UTF-8");
+            File home=new File(getFilesDir(),"terminal-home");if(!home.isDirectory()&&!home.mkdirs())throw new IOException("无法创建终端目录");
+            env.put("HOME",home.getAbsolutePath());env.put("ENV",new File(home,".shrc").getAbsolutePath());env.put("HISTFILE",new File(home,".sh_history").getAbsolutePath());
             String[] environment = env.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toArray(String[]::new);
             stopped = false;
             outputLog = null;
@@ -249,12 +264,8 @@ public class TerminalActivity extends LabActivity {
     }
     private void finished(TerminalSession finished) {
         if (disposed || finished != session) return;
-        int exit = finished.getExitStatus();
-        String upstream = "[Process completed" + (exit > 0 ? " (code " + exit + ")" : exit < 0 ? " (signal " + -exit + ")" : "")
-                + " - press Enter]";
-        int lines = (upstream.length() - 1) / finished.getEmulator().mColumns;
-        append("\r" + (lines > 0 ? "\u001b[" + lines + "A" : "") + "\u001b[J"
-                + (stopped ? "已停止" : "exit " + exit) + "\r\n\r\n[进程已结束 - 按回车关闭]");
+        TerminalSessions.localizeFinished(finished,stopped);terminal.onScreenUpdated();
+        if(outputLog!=null)return;
         String text = terminalText();
         Tasks.IO.execute(() -> {
             try {
@@ -297,13 +308,13 @@ public class TerminalActivity extends LabActivity {
     }
     private void menu() {
         terminal.stopTextSelectionMode();
-        new AlertDialog.Builder(this).setItems(new String[]{"执行设置", "重新执行", "停止", "结束输入", "复制输出", "粘贴", "清屏", "打开输出日志", "关闭"},
+        new AlertDialog.Builder(this).setItems(new String[]{"执行设置", "重新执行", "停止", "结束输入", "复制输出", "粘贴", "清屏", "打开输出日志", "关闭", "会话列表", "新建 Shell 会话", "重命名会话", "终端设置", "编辑启动脚本"},
                 (dialog, index) -> {
                     switch (index) {
                         case 0 -> settings();
                         case 1 -> {
                             if (running()) Tasks.toast(this, "请先停止当前进程");
-                            else if (prepared == null) prepare();
+                            else if (prepared == null&&!getIntent().getBooleanExtra("interactive",false)) prepare();
                             else runFile();
                         }
                         case 2 -> stopSession();
@@ -316,9 +327,28 @@ public class TerminalActivity extends LabActivity {
                             Intent intent = new Intent(this, EditorActivity.class); FileStore.local(outputLog).put(intent); startActivity(intent);
                         }
                         case 8 -> finish();
+                        case 9 -> sessions();
+                        case 10 -> switchSession(null);
+                        case 11 -> renameSession();
+                        case 12 -> startActivity(new Intent(this,SettingsActivity.class).putExtra("query","终端"));
+                        case 13 -> startupScript();
                     }
                 }).show();
     }
+    private void startupScript(){Tasks.run(this,()->{File folder=new File(getFilesDir(),"terminal-home");if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("无法创建终端目录");File file=new File(folder,".shrc");if(!file.exists())Files.write(file.toPath(),"# 新建 Shell 会话时加载，可添加 alias 和环境变量\n".getBytes(StandardCharsets.UTF_8));return FileStore.local(file);},node->{Intent intent=new Intent(this,EditorActivity.class);node.put(intent);startActivity(intent);});}
+    private void renameSession(){EditText input=Ui.input(this,"会话名称");input.setText(sessionTitle);new AlertDialog.Builder(this).setTitle("重命名会话").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",(d,n)->{String value=input.getText().toString().trim();if(!value.isEmpty())sessionTitle=value;}).show();}
+    private void sessions(){
+        List<TerminalSessions.Entry> parked=TerminalSessions.list();List<String> labels=new ArrayList<>();labels.add("＋ 新建 Shell 会话");labels.add("当前 · "+sessionTitle+(running()?" · 运行中":" · 已结束"));
+        for(var entry:parked)labels.add(entry.title+(entry.session.isRunning()?" · 运行中":" · 已结束")+"\n"+entry.cwd);
+        ListView list=new ListView(this);list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,labels));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("终端会话").setView(list).setNegativeButton("关闭",null).create();
+        list.setOnItemClickListener((p,v,at,id)->{dialog.dismiss();if(at!=1)switchSession(at==0?null:parked.get(at-2).id);});
+        list.setOnItemLongClickListener((p,v,at,id)->{if(at<2)return true;var entry=parked.get(at-2);if(entry.session.isRunning()){Tasks.toast(this,"切换到该会话后可停止进程");return true;}TerminalSessions.forgetFinished(entry.id);dialog.dismiss();sessions();return true;});dialog.show();
+    }
+    private void park(){if(session==null||handedOff)return;handedOff=true;TerminalSessions.park(new TerminalSessions.Entry(sessionId,sessionTitle,getIntent(),session,prepared,pidFile,outputLog,getFilesDir(),cwd,arguments,useRoot,pipe,stopped));prepared=null;pidFile=null;}
+    private void switchSession(String id){park();Intent intent=new Intent(this,TerminalActivity.class).putExtra("interactive",true).putExtra("cwd",cwd);if(id!=null)intent.putExtra("terminal-session",id);startActivity(intent);finish();}
+    @Override protected void onSaveInstanceState(Bundle state){state.putString("terminal-id",sessionId);state.putString("terminal-title",sessionTitle);super.onSaveInstanceState(state);}
+    @Override protected void onResume(){super.onResume();if(terminal!=null){terminalTextSize=Math.max(10,Math.min(30,getSharedPreferences("terminal-appearance",0).getInt("textSize",13)));applyTerminalTextSize();if(FileManagerSettings.prefs(this).getBoolean("terminal-awake",false))getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}}
     private void settings() {
         if (running()) { Tasks.toast(this, "请先停止当前进程"); return; }
         LinearLayout body = Ui.column(this); body.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
@@ -362,7 +392,9 @@ public class TerminalActivity extends LabActivity {
             retained.outputLog = outputLog; retained.logs = getFilesDir();
             retained.cwd = cwd; retained.arguments = arguments;
             retained.root = useRoot; retained.pipe = pipe; retained.stopped = stopped;
-        } else DetachedTerminal.releaseWhenFinished(session, file, pidFile, getFilesDir());
+        } else if(!handedOff&&session!=null) {
+            handedOff=true;TerminalSessions.park(new TerminalSessions.Entry(sessionId,sessionTitle,getIntent(),session,file,pidFile,outputLog,getFilesDir(),cwd,arguments,useRoot,pipe,stopped));
+        } else if(!handedOff) DetachedTerminal.releaseWhenFinished(session, file, pidFile, getFilesDir());
         control.shutdown();
         super.onDestroy();
     }

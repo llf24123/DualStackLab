@@ -332,7 +332,7 @@ public class TerminalInstrumentedTest {
     }
 
     @Test public void physicalLongPressSelectsAndQuickCopyFinishesSelection() throws Exception {
-        File source = script("physical-selection.sh", "printf 'LONG_PRESS_READY SELECT_WORD\\n'; sleep 20\n");
+        File source = script("physical-selection.sh", "printf 'LONG_PRESS_READY SELECT_WORD\\n'; sleep 120\n");
         launch(source, false, false); output("LONG_PRESS_READY");
         UiObject2 view = device.wait(Until.findObject(By.desc("终端输入与输出")), 5000);
         assertNotNull(view);

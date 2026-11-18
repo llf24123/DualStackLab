@@ -54,6 +54,14 @@ public class InteractionInstrumentedTest {
         }
         fail("Copy not complete: " + file);
     }
+    void awaitMode(File file, int expected) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 10000;
+        while (SystemClock.uptimeMillis() < deadline) {
+            if ((android.system.Os.stat(file.getPath()).st_mode & 07777) == expected) return;
+            SystemClock.sleep(50);
+        }
+        assertEquals(expected, android.system.Os.stat(file.getPath()).st_mode & 07777);
+    }
     File zip() throws Exception {
         File file = new File(left, "external.zip");
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(file))) {
@@ -183,18 +191,22 @@ public class InteractionInstrumentedTest {
             Intent incoming = new Intent(context, MainActivity.class).putExtra("navigatePath", privateWork.getPath());
             scenario = ActivityScenario.launch(incoming); find(By.text("mode.txt")).longClick();
             find(By.desc("文件操作 属性")).click();
+            find(By.text("更多").clazz(android.widget.Button.class)).click(); find(By.text("文件权限")).click();
             UiObject2 octal = find(By.desc("八进制权限")); octal.setText("900");
             assertFalse(find(By.text("保存权限")).isEnabled());
             octal.setText("600"); find(By.desc("所有者执行")).click();
             assertEquals("700", find(By.desc("八进制权限")).getText());
             capture("permissions-file-069"); find(By.text("保存权限")).click();
             assertTrue(device.wait(Until.gone(By.desc("八进制权限")), 5000));
-            assertEquals(0700, android.system.Os.stat(file.getPath()).st_mode & 07777);
+            awaitMode(file, 0700);
+            find(By.text("关闭").clazz(android.widget.Button.class)).click();
             find(By.text("mode-folder")).longClick(); find(By.desc("文件操作 属性")).click();
+            find(By.text("更多").clazz(android.widget.Button.class)).click(); find(By.text("文件权限")).click();
             find(By.desc("八进制权限")).setText("750"); capture("permissions-folder-069");
             find(By.text("保存权限")).click();
             assertTrue(device.wait(Until.gone(By.desc("八进制权限")), 5000));
-            assertEquals(0750, android.system.Os.stat(folder.getPath()).st_mode & 07777);
+            awaitMode(folder, 0750);
+            find(By.text("关闭").clazz(android.widget.Button.class)).click();
         } finally { new FileStore(context).delete(FileStore.local(privateWork)); }
     }
     @Test public void mainArchiveMenuExtractsIntoOtherPaneAndSelectedFolderWorks() throws Exception {
@@ -234,7 +246,7 @@ public class InteractionInstrumentedTest {
         awaitContents(new File(destination, "one.txt"), "one");
         assertTrue(device.wait(Until.gone(By.text("单窗口复制")), 5000));
         assertEquals("one", new String(Files.readAllBytes(new File(destination, "one.txt").toPath())));
-        find(By.desc("选择 one.txt")).click(); find(By.desc("选择 two.txt")).click(); find(By.desc("操作")).click();
+        swipeRow(true, "one.txt", true); swipeRow(true, "two.txt", true); find(By.desc("操作")).click();
         assertFalse(find(By.desc("文件操作 重命名")).isEnabled());
         assertTrue(find(By.desc("文件操作 分享")).isEnabled()); find(By.desc("文件操作 移动")).click();
         deadline = SystemClock.uptimeMillis() + 10000;
@@ -276,20 +288,20 @@ public class InteractionInstrumentedTest {
         assertTrue("Deliberate swipe", device.swipe(x, y, bounds.left + bounds.width() * 86 / 100, y, 18));
         find(By.desc("取消"));
     }
-    @Test public void horizontalThenVerticalStrokeSelectsRangeAndCanClearIt() throws Exception {
+    @Test public void horizontalThenVerticalStrokeTogglesOnlyTheStartingFile() throws Exception {
         for (int i = 0; i < 3; i++) Files.write(new File(left, "row-" + i + ".txt").toPath(), ("row" + i).getBytes());
         main(); find(By.text("row-2.txt"));
         android.graphics.Rect bounds = find(By.desc("左窗口文件列表")).getVisibleBounds();
         int x = bounds.left + bounds.width() * 28 / 100, end = bounds.left + bounds.width() * 85 / 100;
         int top = find(By.text("row-0.txt")).getVisibleBounds().centerY();
         int bottom = find(By.text("row-2.txt")).getVisibleBounds().centerY();
-        for (int count : new int[]{3, 0}) {
+        for (int count : new int[]{1, 0}) {
             assertTrue(device.swipe(new android.graphics.Point[]{new android.graphics.Point(x, top),
                     new android.graphics.Point(end, top), new android.graphics.Point(end, bottom)}, 14));
             if (count > 0) {
-                capture("range-first-stroke");
+                capture("single-file-stroke");
                 assertTrue(find(By.textContains("已选择 ")).getText(),
-                        device.hasObject(By.textContains("已选择 3 项")));
+                        device.hasObject(By.textContains("已选择 1 项")));
             }
             else assertTrue(device.wait(Until.gone(By.desc("取消")), 5000));
         }
@@ -344,11 +356,10 @@ public class InteractionInstrumentedTest {
         });
         assertTrue(device.hasObject(By.desc("双栈 Lab · " + left.getPath())));
     }
-    @Test public void selectionStrokeAutoScrollsToReachOffscreenFiles() throws Exception {
+    @Test public void selectionStrokeDoesNotSelectNeighboursOrAutoScroll() throws Exception {
         for (int i = 0; i < 100; i++) Files.write(new File(left, String.format("range-%03d.txt", i)).toPath(), new byte[]{65});
         main(); find(By.text("range-000.txt"));
         UiObject2 pane = find(By.desc("左窗口文件列表"));
-        int initiallyVisible = pane.findObjects(By.descStartsWith("选择 ")).size();
         android.graphics.Rect bounds = pane.getVisibleBounds();
         int x = bounds.left + bounds.width() * 28 / 100, endX = bounds.left + bounds.width() * 85 / 100;
         int y = find(By.text("range-000.txt")).getVisibleBounds().centerY();
@@ -359,9 +370,9 @@ public class InteractionInstrumentedTest {
         String selected = find(By.textContains("已选择 ")).getText();
         java.util.regex.Matcher count = java.util.regex.Pattern.compile("已选择 (\\d+) 项").matcher(selected);
         assertTrue(selected, count.find());
-        assertTrue("Selection did not scroll past " + initiallyVisible + " rows: " + selected,
-                Integer.parseInt(count.group(1)) > initiallyVisible);
-        capture("swipe-range-autoscroll"); find(By.desc("取消")).click();
+        assertEquals("A sideways stroke selects only its starting row", 1, Integer.parseInt(count.group(1)));
+        assertNotNull(pane.findObject(By.text("range-000.txt")));
+        capture("swipe-single-no-autoscroll"); find(By.desc("取消")).click();
         assertTrue(device.wait(Until.gone(By.desc("取消")), 5000));
     }
     @Test public void fileActionsFollowDarkThemeAndFitLandscape() throws Exception {

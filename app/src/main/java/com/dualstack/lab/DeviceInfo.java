@@ -31,6 +31,9 @@ final class DeviceInfo {
         out.add("标识符", "Android ID（本应用/用户/签名作用域）",
                 Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID));
         out.add("标识符", "序列号（系统 API）", serial());
+        Oaid.Result oaid = Oaid.read(context);
+        out.add("标识符", "OAID", oaid.value() == null ? oaid.status() : oaid.value());
+        if (!oaid.source().isEmpty()) out.add("标识符", "OAID 来源", oaid.source());
         out.add("系统", "Android", Build.VERSION.RELEASE);
         out.add("系统", "API", Build.VERSION.SDK_INT); out.add("系统", "安全补丁", Build.VERSION.SECURITY_PATCH);
         out.add("系统", "构建 ID", Build.ID); out.add("系统", "显示版本", Build.DISPLAY);
@@ -130,19 +133,27 @@ final class DeviceInfo {
             root = id.exitCode() == 0 && !id.timedOut() && id.output().trim().equals("0");
         } catch (Exception ignored) { }
         out.add("访问状态", "ROOT", root ? "已授权，补充受限信息" : "不可用或未授权，显示普通权限信息");
+        Map<String, String> properties = new TreeMap<>();
         try {
             ShellRunner.Result props = new ShellRunner().run("getprop", null, root, 6000, null, false);
-            Map<String, String> properties = new TreeMap<>();
+            if (props.timedOut() || props.exitCode() != 0) throw new IOException("系统属性读取失败或超时");
             for (String line : props.output().split("\n")) {
                 int split = line.indexOf("]: [");
                 if (line.startsWith("[") && split > 0 && line.endsWith("]"))
                     properties.put(line.substring(1, split), line.substring(split + 4, line.length() - 1));
             }
-            for (String key : new String[]{"ro.serialno", "ro.boot.serialno", "ro.product.model", "ro.product.manufacturer",
-                    "ro.build.id", "ro.build.display.id", "ro.build.version.release", "ro.build.version.incremental",
-                    "ro.build.version.security_patch", "ro.build.fingerprint", "ro.soc.model", "gsm.version.baseband"})
-                out.add("常用系统属性", key, properties.get(key));
         } catch (Exception e) { out.add("访问状态", "系统属性", "读取失败：" + e.getMessage()); }
+        for (String key : new String[]{"ro.serialno", "ro.boot.serialno", "ro.boot.cpuid", "ro.product.model", "ro.product.manufacturer",
+                "ro.build.id", "ro.build.display.id", "ro.build.version.release", "ro.build.version.incremental",
+                "ro.build.version.security_patch", "ro.build.fingerprint", "ro.soc.model", "gsm.version.baseband"})
+            out.add("常用系统属性", key, properties.get(key));
+        try {
+            ShellRunner.Result result = new ShellRunner().run(ufsCommand(), null, root, 4000, null, false);
+            UfsSerial serial = !result.timedOut() && result.exitCode() == 0 ? parseUfsSerial(result.output()) : null;
+            out.add("标识符", "UFS Serial", serial == null
+                    ? result.timedOut() ? "读取超时" : "设备未提供 UFS 序列号节点，或访问受限" : serial.value());
+            if (serial != null) out.add("标识符", "UFS Serial 来源", serial.path());
+        } catch (Exception error) { out.add("标识符", "UFS Serial", "不可读取（" + error.getClass().getSimpleName() + "）"); }
         if (root) {
             for (String[] item : new String[][]{
                     {"Android ID（ROOT shell 设置视图，非本应用 ID）", "settings --user " + (android.os.Process.myUid() / 100000) + " get secure android_id"},
@@ -157,6 +168,29 @@ final class DeviceInfo {
             }
         }
         return out.fields;
+    }
+    record UfsSerial(String value, String path) { }
+    static String ufsCommand() {
+        return "for p in /sys/bus/platform/devices/*ufs*/string_descriptors/serial_number "
+                + "/sys/devices/platform/soc/*ufs*/string_descriptors/serial_number "
+                + "/sys/devices/platform/*ufs*/string_descriptors/serial_number "
+                + "/sys/class/scsi_host/host*/device/string_descriptors/serial_number; do\n"
+                + "[ -r \"$p\" ] || continue\n"
+                + "v=$(head -c 512 \"$p\" 2>/dev/null) || continue\n"
+                + "[ -n \"$v\" ] && printf '%s\\t%s\\n' \"$p\" \"$v\"\n"
+                + "done\nexit 0";
+    }
+    static UfsSerial parseUfsSerial(String output) {
+        for (String line : output.split("\n")) {
+            int separator = line.indexOf('\t');
+            if (separator < 0) continue;
+            String path = line.substring(0, separator), value = line.substring(separator + 1).trim();
+            if (!path.startsWith("/sys/") || !path.endsWith("/string_descriptors/serial_number")
+                    || value.isEmpty() || value.length() > 512 || value.matches(".*\\p{Cntrl}.*")
+                    || value.equalsIgnoreCase("unknown") || value.equalsIgnoreCase("null") || value.matches("0+")) continue;
+            return new UfsSerial(value, path);
+        }
+        return null;
     }
     private static String read(String path, int limit) {
         try (InputStream in = new FileInputStream(path)) { return new String(FileStore.readBytes(in, limit), StandardCharsets.UTF_8); }

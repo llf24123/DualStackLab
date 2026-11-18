@@ -37,7 +37,7 @@ public class ArchiveFormatsInstrumentedTest {
         File text = new File(nested, "说明.txt");
         byte[] expected = "streaming TAR 中文内容".getBytes(StandardCharsets.UTF_8);
         Files.write(text.toPath(), expected);
-        for (String format : List.of("tar", "tar.gz")) {
+        for (String format : List.of("tar", "tar.gz", "tar.bz2", "tar.xz", "tar.lz4")) {
             File archive = new File(work, "sample." + format);
             ArchiveFormats.pack(store, List.of(FileStore.local(source)), archive, format);
             assertTrue(ArchiveFormats.supported(archive));
@@ -139,6 +139,44 @@ public class ArchiveFormatsInstrumentedTest {
         File output = new File(work, "seven-extract");
         ArchiveFormats.extract(archive, "", output, false);
         assertArrayEquals(expected, Files.readAllBytes(new File(output, "seven/目录/note.txt").toPath()));
+    }
+
+    @Test public void archiveByteCountsMatchPayloadAndSevenZCannotPackIntoItself() throws Exception {
+        byte[] bytes = new byte[300_123]; new java.util.Random(41).nextBytes(bytes);
+        File source = new File(work, "payload.bin"); Files.write(source.toPath(), bytes);
+        for (String format : List.of("tar", "tar.bz2", "7z")) {
+            File archive = new File(work, "count." + format);
+            Tasks.Progress packing = new Tasks.Progress();
+            packing.run(() -> { ArchiveFormats.pack(store, List.of(FileStore.local(source)), archive, format); return null; });
+            assertEquals(format + " pack bytes", bytes.length, packing.transferred.get());
+            Tasks.Progress extracting = new Tasks.Progress(); File target = new File(work, "count-" + format);
+            extracting.run(() -> { ArchiveFormats.extract(archive, "", target, false); return null; });
+            assertEquals(format + " extract bytes", bytes.length, extracting.transferred.get());
+            assertArrayEquals(bytes, Files.readAllBytes(new File(target, "payload.bin").toPath()));
+        }
+        File nested = new File(work, "inside.7z");
+        try { ArchiveFormats.pack(store, List.of(FileStore.local(work)), nested, "7z"); fail("Self-inclusion accepted"); }
+        catch (IOException expected) { assertTrue(expected.getMessage().contains("内部")); }
+        assertFalse(nested.exists());
+    }
+
+    @Test public void cancellingLargeBzipEntryRollsBackPartialOutput() throws Exception {
+        File source = new File(work, "large.bin");
+        try (RandomAccessFile file = new RandomAccessFile(source, "rw")) { file.setLength(32L * 1024 * 1024); }
+        File archive = new File(work, "large.tar.bz2");
+        ArchiveFormats.pack(store, List.of(FileStore.local(source)), archive, "tar.bz2");
+        File destination = new File(work, "cancelled"); Tasks.Progress progress = new Tasks.Progress();
+        java.util.concurrent.atomic.AtomicReference<Throwable> result = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread worker = new Thread(() -> { try { progress.run(() -> { ArchiveFormats.extract(archive, "", destination, false); return null; }); }
+            catch (Throwable error) { result.set(error); } }); worker.start();
+        long deadline = android.os.SystemClock.uptimeMillis() + 10000;
+        while (worker.isAlive() && progress.transferred.get() == 0 && android.os.SystemClock.uptimeMillis() < deadline) Thread.sleep(1);
+        assertTrue("No payload processed", progress.transferred.get() > 0);
+        progress.cancelled.set(true); worker.join(5000);
+        assertFalse("Cancellation did not finish", worker.isAlive());
+        assertTrue(String.valueOf(result.get()), result.get() instanceof Tasks.CancelledException);
+        assertFalse("Partial output retained", destination.exists());
+        assertEquals(32L * 1024 * 1024, source.length());
     }
 
     private static TarArchiveOutputStream output(File file) throws IOException {

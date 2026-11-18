@@ -64,8 +64,9 @@ final class DirectorySheet {
             public View getView(int i, View convert, ViewGroup parent) {
                 Row row = convert == null ? new Row() : (Row) convert.getTag();
                 DirectoryPlaces.Entry entry = visible.get(i);
-                row.title.setText(entry.label()); row.path.setText(entry.displayPath());
-                row.row.setContentDescription("目录快捷项 " + entry.label());
+                row.title.setText(entry.label()); row.path.setText((SettingsBackup.needsGrant(activity, entry) ? "需重新授权 · " : "")
+                        + (entry.directory() ? "" : "文件 · ") + entry.displayPath());
+                row.row.setContentDescription((entry.directory() ? "目录快捷项 " : "文件书签 ") + entry.label());
                 return row.row;
             }
         };
@@ -271,6 +272,7 @@ final class DirectorySheet {
         void setDragCallbacks(Runnable start, Consumer<Float> progress, Consumer<Boolean> end) {
             dragStart = start; dragProgress = progress; dragEnd = end;
         }
+        float startFraction() { int[] location = new int[2]; getLocationOnScreen(location); return getWidth() == 0 ? 0 : (x - location[0]) / getWidth(); }
         @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
             return persistentInsets ? insets : super.onApplyWindowInsets(insets);
         }

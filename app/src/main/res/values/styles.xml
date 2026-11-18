@@ -24,4 +24,8 @@
         <item name="android:windowEnterAnimation">@anim/drawer_enter</item>
         <item name="android:windowExitAnimation">@anim/drawer_exit</item>
     </style>
+    <style name="ActionMenuAnimation">
+        <item name="android:windowEnterAnimation">@anim/action_menu_enter</item>
+        <item name="android:windowExitAnimation">@anim/action_menu_exit</item>
+    </style>
 </resources>

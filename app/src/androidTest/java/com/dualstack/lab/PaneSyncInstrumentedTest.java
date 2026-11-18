@@ -42,7 +42,7 @@ public class PaneSyncInstrumentedTest {
         context.getSharedPreferences("MainActivity", 0).edit().clear().commit();
         device.unfreezeRotation();
     }
-    @Test public void bottomLastActionSyncsLeftToRightAndKeepsSourceAndHistory() throws Exception {
+    @Test public void syncActionKeepsSourceAndHistoryWithUpAsLastAction() throws Exception {
         Files.write(new File(left, "source.ini").toPath(), new byte[]{65});
         launch(); sync(); ready(false, left);
         scenario.onActivity(activity -> {
@@ -50,7 +50,8 @@ public class PaneSyncInstrumentedTest {
             assertEquals(left.getPath(), node(pane(activity, true)).path());
             LinearLayout bar = (LinearLayout) get(activity, "actions");
             assertEquals(5, bar.getChildCount());
-            assertEquals("同步另一窗口", bar.getChildAt(4).getContentDescription());
+            assertEquals("同步另一窗口", bar.getChildAt(3).getContentDescription());
+            assertEquals("上一级", bar.getChildAt(4).getContentDescription());
             assertEquals(1, ((Deque<?>) get(pane(activity, false), "backHistory")).size());
         });
         scenario.onActivity(activity -> invoke(pane(activity, false), "back")); ready(false, right);
@@ -67,11 +68,12 @@ public class PaneSyncInstrumentedTest {
             assertSame(get(activity, "right"), get(activity, "active"));
             assertEquals(right.getPath(), node(pane(activity, false)).path());
             assertEquals(1, ((Deque<?>) get(pane(activity, true), "backHistory")).size());
-            assertEquals(180f, ((LinearLayout) get(activity, "actions")).getChildAt(4).getRotation(), .01f);
+            assertEquals("同步另一窗口", ((LinearLayout) get(activity, "actions")).getChildAt(3).getContentDescription());
         });
         capture("sync-right");
     }
     @Test public void syncPreservesRootAndCompleteAndroidDataListing() throws Exception {
+        Assume.assumeTrue("Requires a rooted test device", RootAccess.available());
         launch();
         File data = new File("/storage/emulated/0/Android/data");
         navigate(true, FileStore.directory(data, false)); ready(true, data);
@@ -86,7 +88,7 @@ public class PaneSyncInstrumentedTest {
         });
         capture("sync-android-data");
     }
-    @Test public void syncPreservesArchiveSubdirectoryAndSystemBack() throws Exception {
+    @Test public void archiveSyncLocatesContainerAndSystemBackOnlyChangesSource() throws Exception {
         File zip = new File(left, "sync.zip");
         try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip.toPath()))) {
             out.putNextEntry(new ZipEntry("folder/inside.ini")); out.write(65); out.closeEntry();
@@ -94,11 +96,11 @@ public class PaneSyncInstrumentedTest {
         launch();
         FileStore.Node directory = FileStore.archiveNode(FileStore.local(zip), "folder/", true, 0, 0);
         navigate(true, directory); readyKey(true, directory.key());
-        sync(); readyKey(false, directory.key());
-        assertNotNull(find(By.desc("右窗口文件列表")).findObject(By.text("inside.ini")));
+        sync(); ready(false, left);
+        assertNotNull(find(By.desc("右窗口文件列表")).findObject(By.text("sync.zip")));
         device.pressBack();
         readyKey(true, FileStore.archiveNode(FileStore.local(zip), "", true, 0, 0).key());
-        readyKey(false, directory.key()); capture("sync-archive");
+        ready(false, left); capture("sync-archive");
     }
     @Test public void cachedRestrictedNavigationAndSyncDoNotWaitForBrowseWorkers() throws Exception {
         launch();
@@ -121,7 +123,7 @@ public class PaneSyncInstrumentedTest {
                 assertTrue(((View) get(pane(activity, false), "list")).isEnabled());
             });
         } finally {
-            release.countDown(); new FileStore(context).delete(FileStore.directory(data, true));
+            release.countDown(); new FileStore(context).delete(FileStore.local(data, RootAccess.known()));
         }
     }
     @Test public void queuedNavigationRetainsFrameDisablesOldRowsAndLatestResultWins() throws Exception {
@@ -170,6 +172,7 @@ public class PaneSyncInstrumentedTest {
         assertNotNull(find(By.desc("右窗口文件列表")).findObject(By.text("added.ini")));
     }
     @Test public void rootReadChannelSerializesRequestsRecoversAfterFailureAndHandlesQuotedPaths() throws Exception {
+        Assume.assumeTrue("Requires a rooted test device", RootAccess.available());
         File folder = new File(work, "quote'and|pipe"); assertTrue(folder.mkdir());
         assertTrue(new File(folder, "a|b.ini").createNewFile());
         ExecutorService workers = Executors.newFixedThreadPool(2);

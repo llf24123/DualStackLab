@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 final class FileStore {
+    enum ConflictPolicy { KEEP_BOTH, SKIP, OVERWRITE }
     static final class Node {
         final String name;
         final File file;
@@ -27,6 +28,7 @@ final class FileStore {
         final String entry;
         volatile String identity, parentIdentity, directoryIdentity;
         boolean identityFollowsLinks = true;
+        int unixMode=-1;
         private String cachedKey;
         Node(String name, File file, Uri uri, boolean directory, boolean root, long size, long modified) {
             this(name, file, uri, directory, root, size, modified, null, null);
@@ -44,7 +46,8 @@ final class FileStore {
                     .appendQueryParameter("dir", directory ? "1" : "0").build().toString();
             return cachedKey = uri != null ? uri.toString() : (root ? "root:" : "") + file.getAbsolutePath();
         }
-        String path() { return container != null ? container.path() + "!/" + entry : file != null ? file.getAbsolutePath() : name; }
+        String path() { return container != null ? container.path() + "!/" + entry : file != null ? file.getAbsolutePath()
+                : DataDocumentsProvider.owns(uri) ? DataDocumentsProvider.path(uri) : name; }
         void put(Intent i) {
             if (container != null) { i.putExtra("archiveKey", key()).putExtra("name", name); return; }
             i.putExtra("name", name).putExtra("root", root);
@@ -53,10 +56,11 @@ final class FileStore {
         }
     }
     private final Context context;
-    private final Map<String, File> archiveSnapshots = new HashMap<>();
+    private final Map<String, File> archiveSnapshots = new java.util.concurrent.ConcurrentHashMap<>();
     private final ThreadLocal<ArchiveReads> copyingArchives = new ThreadLocal<>();
     private final ThreadLocal<Boolean> freshArchiveReads = new ThreadLocal<>();
     FileStore(Context c) { context = c.getApplicationContext(); }
+    Context context() { return context; }
     static Node local(File f) { return local(f, false); }
     static Node local(File f, boolean root) {
         Node node;
@@ -80,6 +84,7 @@ final class FileStore {
                 stat = android.system.Os.lstat(node.path()); node.identityFollowsLinks = false;
             }
             node.identity = fileIdentity(stat);
+            node.unixMode=stat.st_mode;
             if (android.system.OsConstants.S_ISDIR(stat.st_mode)) node.directoryIdentity = node.identity;
             File parent = node.file.getParentFile();
             if (parent != null) node.parentIdentity = fileIdentity(android.system.Os.stat(parent.getAbsolutePath()));
@@ -121,6 +126,11 @@ final class FileStore {
             int slash = value.lastIndexOf('/');
             return archiveNode(node.container, slash < 0 ? "" : value.substring(0, slash + 1), true, 0, 0);
         }
+        if (DataDocumentsProvider.owns(node.uri)) {
+            File path = new File(DataDocumentsProvider.path(node.uri)), parent = path.getParentFile();
+            if (AndroidDataAccess.path(parent) == null) return directory(parent, false);
+            return new Node(parent.getName(), null, DataDocumentsProvider.uri(parent.getPath()), true, false, 0, 0);
+        }
         if (node.file == null || node.file.getParentFile() == null) return null;
         Node parent = directory(node.file.getParentFile(), node.root);
         if (node.parentIdentity != null) { parent.identity = node.parentIdentity; parent.directoryIdentity = node.parentIdentity; }
@@ -144,6 +154,42 @@ final class FileStore {
         } catch (Exception e) { throw new IOException("目录授权失效或不可读取：" + e.getMessage(), e); }
     }
     List<Node> list(Node parent) throws IOException {
+        return list(parent, null);
+    }
+    /** Conflict preflight needs names only; avoid stat and sorting every ordinary directory entry. */
+    Set<String> listNames(Node requested) throws IOException {
+        Node parent = RootAccess.automatic(requested);
+        Set<String> names = new HashSet<>();
+        if (parent.container == null && parent.uri != null) {
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(parent.uri, DocumentsContract.getDocumentId(parent.uri));
+            try (Cursor cursor = context.getContentResolver().query(children,
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                if (cursor == null) throw new IOException("存储提供方没有返回目录");
+                while (cursor.moveToNext()) { Tasks.Progress.check(); names.add(cursor.getString(0)); }
+            } catch (RuntimeException error) { throw new IOException("目录读取失败：" + error.getMessage(), error); }
+        } else if (parent.container == null && !parent.root && parent.file != null) {
+            try (var entries = Files.newDirectoryStream(parent.file.toPath())) {
+                for (var entry : entries) { Tasks.Progress.check(); names.add(entry.getFileName().toString()); }
+            }
+        } else for (Node child : list(parent)) names.add(child.name);
+        return names;
+    }
+    /** Small ordinary transfers probe only requested names; uncertain metadata falls back to listing. */
+    Set<String> transferNames(Node requested, Collection<Node> sources) throws IOException {
+        Node parent = RootAccess.automatic(requested);
+        if (sources.size() > 8 || parent.root || parent.uri != null || parent.container != null || parent.file == null)
+            return listNames(parent);
+        for (Node source : sources) {
+            if (source.name.contains("/") || source.name.equals("..") || source.name.equals(".")) return listNames(parent);
+            try { android.system.Os.lstat(new File(parent.file, source.name).getPath()); return listNames(parent); }
+            catch (android.system.ErrnoException error) {
+                if (error.errno != android.system.OsConstants.ENOENT) return listNames(parent);
+            }
+        }
+        return new HashSet<>();
+    }
+    List<Node> list(Node parent, android.os.CancellationSignal signal) throws IOException {
+        if (signal != null) signal.throwIfCanceled();
         parent = RootAccess.automatic(parent);
         List<Node> out = new ArrayList<>();
         if (parent.container != null) {
@@ -158,12 +204,15 @@ final class FileStore {
             try (Cursor c = context.getContentResolver().query(children, new String[]{
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                     DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
-                    DocumentsContract.Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED}, null, null, null, signal)) {
                 if (c == null) throw new IOException("存储提供方没有返回目录");
-                while (c.moveToNext()) out.add(new Node(c.getString(1), null,
+                while (c.moveToNext()) {
+                    if (signal != null) signal.throwIfCanceled();
+                    out.add(new Node(c.getString(1), null,
                         DocumentsContract.buildDocumentUriUsingTree(parent.uri, c.getString(0)),
                         DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)),
                         false, c.isNull(3) ? 0 : c.getLong(3), c.isNull(4) ? 0 : c.getLong(4)));
+                }
             } catch (Exception e) { throw new IOException("目录读取失败：" + e.getMessage(), e); }
         } else if (parent.root) {
             RootDirectoryReader.Listing snapshot = RootDirectoryReader.snapshot(parent.path());
@@ -182,7 +231,7 @@ final class FileStore {
                 else throw new IOException("无法读取 " + parent.path() + "，请检查存储权限");
             } else for (File f : files) out.add(local(f));
         }
-        out.sort((a, b) -> a.directory != b.directory ? (a.directory ? -1 : 1) : a.name.compareToIgnoreCase(b.name));
+        out.sort((a, b) -> a.directory != b.directory ? (a.directory ? -1 : 1) : NaturalOrder.compare(a.name, b.name));
         return out;
     }
     static String rootListCommand(String path) { return rootListCommand(path, true); }
@@ -220,6 +269,7 @@ final class FileStore {
                 Node node = new Node(f.getName(), f, null, (mode & 0xf000) == 0x4000,
                         true, Long.parseLong(fields[1]), Long.parseLong(fields[2]) * 1000);
                 node.identity = Long.parseLong(fields[3]) + ":" + Long.parseLong(fields[4]);
+                node.unixMode=mode;
                 node.identityFollowsLinks = (mode & 0xf000) != 0xa000;
                 if (node.directory) node.directoryIdentity = node.identity;
                 out.add(node);
@@ -229,6 +279,21 @@ final class FileStore {
     }
     InputStream read(Node requested) throws IOException {
         return read(requested, null);
+    }
+    InputStream readForSearch(Node requested, android.os.CancellationSignal signal) throws IOException {
+        signal.throwIfCanceled();
+        Node node = RootAccess.automatic(requested);
+        if (node.container != null || node.uri == null) return read(node);
+        android.content.res.AssetFileDescriptor descriptor = context.getContentResolver()
+                .openAssetFileDescriptor(node.uri, "r", signal);
+        if (descriptor == null) throw new IOException("无法打开文件");
+        try {
+            signal.throwIfCanceled();
+            return descriptor.createInputStream();
+        } catch (IOException | RuntimeException error) {
+            try { descriptor.close(); } catch (IOException ignored) { }
+            throw error;
+        }
     }
     private InputStream read(Node requested, String rootIdentity) throws IOException {
         Node node = RootAccess.automatic(requested);
@@ -258,7 +323,12 @@ final class FileStore {
             FileInputStream local = new FileInputStream(node.file);
             try {
                 String expected = rootIdentity == null ? identity(node) : rootIdentity;
-                if (statIdentity(android.system.Os.fstat(local.getFD())).equals(expected))
+                android.system.StructStat opened = android.system.Os.fstat(local.getFD());
+                String dataIdentity = fileIdentity(opened) + ":" + opened.st_size + ":" + opened.st_mtime;
+                // FUSE can expose different mode/owner mappings in the app and ROOT views.
+                // Data must still belong to the same inode and version. fingerprint() separately
+                // rechecks ROOT's complete metadata before and after hashing that data.
+                if (expected.startsWith(dataIdentity + ":"))
                     return new BufferedInputStream(local);
             } catch (android.system.ErrnoException | IOException error) {
                 local.close(); throw error;
@@ -281,9 +351,9 @@ final class FileStore {
         node = RootAccess.automatic(node);
         if (node.file == null) return;
         if (node.root) {
-            String path = quote(node.path());
-            shell("if [ -L " + path + " ]; then printf '%s\\n' '不能直接保存符号链接，请打开真实文件' >&2; exit 1; fi; "
-                    + "test -f " + path, true);
+            int mode = Integer.parseUnsignedInt(RootDirectoryReader.stat(node.path(), "%f", false), 16);
+            if (android.system.OsConstants.S_ISLNK(mode)) throw new IOException("不能直接保存符号链接，请打开真实文件");
+            if (!android.system.OsConstants.S_ISREG(mode)) throw new IOException("保存目标不是普通文件");
         } else FileState.metadata(node.file);
     }
     String fingerprint(Node requested) throws IOException {
@@ -300,6 +370,7 @@ final class FileStore {
         }
     }
     String identity(Node node) throws IOException {
+        if (node.container != null) return identity(node.container) + "!/" + node.entry;
         if (node.file != null) {
             if (!node.root) {
                 try { return statIdentity(android.system.Os.stat(node.path())); }
@@ -327,7 +398,7 @@ final class FileStore {
         }
         return value.toString();
     }
-    private void checkRevision(Node node, String expected) throws IOException {
+    void checkRevision(Node node, String expected) throws IOException {
         if (expected != null && !expected.equals(fingerprint(node)))
             throw new IOException("原文件已在外部改变，请刷新或重新打开后合并修改");
     }
@@ -380,6 +451,9 @@ final class FileStore {
         }
     }
     private String applyRoot(InputStream payload, long size, Node node, String expected) throws IOException {
+        if (expected != null && size >= 0) {
+            try (InputStream input = payload) { return RootMutations.replace(context, node, input, size, expected); }
+        }
         String temporary = node.path() + ".dualstack-" + UUID.randomUUID();
         String command = rootWriteCommand(context.getApplicationInfo().sourceDir, node.path(), temporary, size, expected);
         try (InputStream input = payload) {
@@ -412,8 +486,12 @@ final class FileStore {
             return document(u);
         }
         File f = new File(parent.file, name);
-        if (parent.root) return StorageNavigation.appManagedStorage(parent.file)
-                ? RootMutations.createShared(parent, name, directory) : RootMutations.create(context, parent, name, directory);
+        if (parent.root) try {
+            return RootMutations.create(context, parent, name, directory);
+        } catch (IOException error) {
+            throw new IOException("无法在目标目录创建" + (directory ? "文件夹" : "文件") + "：" + f.getPath()
+                    + "\n" + error.getMessage(), error);
+        }
         if (!(directory ? f.mkdir() : f.createNewFile())) throw new IOException("无法创建 " + name);
         return local(f);
     }
@@ -439,6 +517,27 @@ final class FileStore {
         if (to.exists()) throw new IOException("同名文件已存在");
         Files.move(node.file.toPath(), to.toPath());
         return local(to);
+    }
+    List<Node> renameArchiveBatch(Map<Node, String> requests, String expected) throws IOException {
+        if (requests.isEmpty()) return List.of();
+        Node container = requests.keySet().iterator().next().container;
+        synchronized (archiveLock(container)) {
+            checkWritable(container); checkRevision(container, expected);
+            Map<String, String> renames = new LinkedHashMap<>(); List<Node> outputs = new ArrayList<>();
+            for (var request : requests.entrySet()) {
+                Node source = request.getKey(); checkName(request.getValue()); checkRemoval(source);
+                if (source.container == null || !container.key().equals(source.container.key()) || source.entry.isEmpty()) throw new IOException("归档来源不一致");
+                String entry = parent(source).entry + request.getValue() + (source.directory ? "/" : "");
+                renames.put(source.entry, entry); outputs.add(archiveNode(container, entry, source.directory, source.size, source.modified));
+            }
+            File archive = File.createTempFile("archive-renames-", "-" + container.name.replaceAll("[^a-zA-Z0-9.]", "_"), context.getCacheDir());
+            try {
+                try (InputStream in = read(container); OutputStream out = new FileOutputStream(archive)) { pump(in, out); }
+                if (container.file != null) ArchiveOps.copyPassword(container.file, archive);
+                checkRevision(container, expected); ArchiveOps.renameAll(archive, renames); write(container, archive, expected);
+                return outputs;
+            } finally { release(container, archive); }
+        }
     }
     void delete(Node node) throws IOException {
         Tasks.Progress.check();
@@ -511,6 +610,130 @@ final class FileStore {
             }
         });
     }
+    void validateCopy(Node source, Node target) throws IOException { checkCopy(source, target); }
+    List<Node> executePlan(TransferPlan plan, boolean move) throws IOException {
+        try (ArchiveReads reads = new ArchiveReads()) {
+            for (TransferPlan.Item item : plan.items) {
+                if (plan.settled.contains(item.source().key())) continue;
+                if (move) checkRemoval(item.source());
+                checkCopy(item.source(), item.parent());
+                if (plan.published.containsKey(item.source().key())) {
+                    OutputVersion version = plan.versions.get(item.source().key());
+                    OutputVersion current = outputVersion(plan.published.get(item.source().key()));
+                    if (version == null && contentSignature(item.source(), new HashSet<>()).equals(current.content)) {
+                        plan.versions.put(item.source().key(), current); version = current;
+                    }
+                    if (version == null || !version.equals(current))
+                        throw new IOException("已写入的文件发生变化，请检查后重新操作：" + item.source().name);
+                } else if (item.existing() != null && !Objects.equals(item.expected(), identity(item.existing())))
+                    throw new IOException("目标在确认后发生变化，请重新选择：" + item.existing().name);
+                if (move && item.source().container != null && !plan.removedArchives.contains(item.source().container.key())) {
+                    String key = item.source().container.key();
+                    if (!plan.archiveRevisions.containsKey(key)) plan.archiveRevisions.put(key, fingerprint(item.source().container));
+                }
+            }
+            Map<String, List<TransferPlan.Item>> targetArchives = new LinkedHashMap<>();
+            Map<String, Set<String>> names = new HashMap<>();
+            plan.directoryNames.forEach((key, value) -> names.put(key, new HashSet<>(value)));
+            for (TransferPlan.Item item : plan.items) {
+                if (plan.published.containsKey(item.source().key())) continue;
+                if (item.parent().container != null) { targetArchives.computeIfAbsent(item.parent().container.key(), k -> new ArrayList<>()).add(item); continue; }
+                Node output = copy(item.source(), item.parent(), move && item.source().container == null, names, item.policy(), item.existing(), item.expected());
+                if (output != null) {
+                    plan.published.put(item.source().key(), output);
+                    if (move && item.source().container != null) plan.versions.put(item.source().key(), outputVersion(output));
+                    else plan.settled.add(item.source().key());
+                }
+            }
+            // Publication invalidates cached ZIP readers. Release them before replacing any archive.
+            reads.close();
+            for (List<TransferPlan.Item> group : targetArchives.values()) {
+                Map<String, Node> outputs = copyPlanIntoArchive(group, move);
+                // Same-archive publication already removed its sources atomically. Record that
+                // before any later verification can fail, so retries never re-copy those entries.
+                plan.published.putAll(outputs);
+                for (TransferPlan.Item item : group) {
+                    boolean same = item.source().container != null && item.source().container.key().equals(item.parent().container.key());
+                    if (!move || same) { plan.settled.add(item.source().key()); if (move) plan.removedSources.add(item.source().key()); }
+                    else plan.versions.put(item.source().key(), outputVersion(outputs.get(item.source().key())));
+                }
+            }
+            if (move) {
+                plan.retainedEmptyDirectories = 0;
+                Map<String, List<Node>> removals = new LinkedHashMap<>();
+                for (TransferPlan.Item item : plan.items) {
+                    Node source = item.source(); Node output = plan.published.get(source.key());
+                    boolean deferred = source.container != null || item.parent().container != null;
+                    if (!deferred || output == null || plan.settled.contains(source.key()) || plan.removedSources.contains(source.key()) || source.container != null && plan.removedArchives.contains(source.container.key())) continue;
+                    OutputVersion version = plan.versions.get(source.key());
+                    if (!version.equals(outputVersion(output)) || !contentSignature(source, new HashSet<>()).equals(version.content))
+                        throw new IOException("移动输出或来源内容发生变化，来源保留：" + source.name);
+                    if (source.container == null) { delete(source); plan.removedSources.add(source.key()); plan.settled.add(source.key()); }
+                    else removals.computeIfAbsent(source.container.key(), k -> new ArrayList<>()).add(source);
+                }
+                for (List<Node> entries : removals.values()) {
+                    Node container = entries.get(0).container;
+                    removeArchiveEntries(container, entries, plan.archiveRevisions.get(container.key())); plan.removedArchives.add(container.key());
+                    for (Node entry : entries) plan.settled.add(entry.key());
+                }
+                // Keep a merged source directory whenever skipped or newly added children remain.
+                List<Node> directories = new ArrayList<>(plan.merged); Collections.reverse(directories);
+                Map<String, List<Node>> emptyArchiveDirs = new LinkedHashMap<>();
+                Map<String, String> emptyArchiveRevisions = new HashMap<>();
+                for (Node directory : directories) {
+                    if (plan.removedSources.contains(directory.key())) continue;
+                    if (directory.container != null && !emptyArchiveRevisions.containsKey(directory.container.key()))
+                        emptyArchiveRevisions.put(directory.container.key(), fingerprint(directory.container));
+                    if (!list(directory).isEmpty()) continue;
+                    if (directory.container != null) emptyArchiveDirs.computeIfAbsent(directory.container.key(), k -> new ArrayList<>()).add(directory);
+                    else if (directory.file != null && !directory.root) {
+                        // delete() fails if another writer added a child after the check.
+                        Files.delete(directory.file.toPath()); plan.removedSources.add(directory.key());
+                    }
+                    else if (directory.root) { RootMutations.removeEmpty(context, directory); plan.removedSources.add(directory.key()); }
+                    else plan.retainedEmptyDirectories++;
+                }
+                for (var empty : emptyArchiveDirs.values()) {
+                    removeArchiveEntries(empty.get(0).container, empty, emptyArchiveRevisions.get(empty.get(0).container.key()));
+                    for (Node directory : empty) plan.removedSources.add(directory.key());
+                }
+            }
+            return new ArrayList<>(plan.published.values());
+        } catch (IOException | RuntimeException error) {
+            if (!plan.published.isEmpty()) throw new TransferPlan.Incomplete(plan, error);
+            throw error;
+        }
+    }
+    private Map<String, Node> copyPlanIntoArchive(List<TransferPlan.Item> items, boolean move) throws IOException {
+        Node container = items.get(0).parent().container;
+        synchronized (archiveLock(container)) {
+            String baseline = fingerprint(container);
+            Map<String, Set<String>> names = new HashMap<>(); Map<String, File> additions = new LinkedHashMap<>();
+            Map<Node, File> staged = new LinkedHashMap<>(); Set<String> removals = new LinkedHashSet<>();
+            Map<String, Node> outputs = new LinkedHashMap<>();
+            try {
+                for (TransferPlan.Item item : items) {
+                    Node source = item.source(), parent = item.parent(); Tasks.Progress.check(); checkCopy(source, parent);
+                    Set<String> used = names.get(parent.key());
+                    if (used == null) { used = new HashSet<>(listNames(parent)); names.put(parent.key(), used); }
+                    boolean overwrite = item.policy() == ConflictPolicy.OVERWRITE && used.contains(source.name);
+                    if (overwrite) {
+                        if (item.existing() == null || source.directory || item.existing().directory) throw new IOException("只能覆盖同名普通文件");
+                        checkContainerOverwrite(source, item.existing());
+                    }
+                    String name = overwrite ? source.name : unique(used, source.name); used.add(name);
+                    String entry = parent.entry + name + (source.directory ? "/" : "");
+                    archiveAdditions(source, entry, additions, staged, new HashSet<>());
+                    if (move && source.container != null && source.container.key().equals(container.key())) removals.add(source.entry);
+                    outputs.put(source.key(), archiveNode(container, entry, source.directory, source.size, source.modified));
+                }
+                for (String removal : removals) for (String addition : additions.keySet())
+                    if (addition.equals(removal) || removal.endsWith("/") && addition.startsWith(removal)) throw new IOException("移动目标位于待移除的归档目录内");
+                editArchive(container, null, null, additions, baseline, removals);
+                return outputs;
+            } finally { for (var entry : staged.entrySet()) release(entry.getKey(), entry.getValue()); }
+        }
+    }
     Node copy(Node source, Node parent, boolean move) throws IOException {
         try (ArchiveReads reads = move ? null : new ArchiveReads()) {
             return copy(source, parent, move, new HashMap<>());
@@ -518,6 +741,11 @@ final class FileStore {
         }
     }
     List<Node> copyAll(Collection<Node> sources, Node parent, boolean move) throws IOException {
+        return copyAll(sources, parent, move, ConflictPolicy.KEEP_BOTH, null);
+    }
+    List<Node> copyAll(Collection<Node> sources, Node parent, boolean move, ConflictPolicy conflicts,
+                       Set<String> existingNames) throws IOException {
+        existingNames = existingNames == null ? null : new HashSet<>(existingNames);
         try (ArchiveReads reads = move ? null : new ArchiveReads()) {
             Node first = null; boolean archiveSources = true;
             if (move) for (Node source : sources) {
@@ -525,18 +753,43 @@ final class FileStore {
                 if (first == null) first = source;
                 if (source.container == null || first.container == null || !source.container.key().equals(first.container.key())) archiveSources = false;
             }
-            if (move && first != null && archiveSources && canBatchArchiveMove(first, parent))
-                return moveArchiveBatch(new ArrayList<>(sources), parent, node -> {});
-            if (parent.container != null && (!move || sources.stream().allMatch(source -> source.container != null
-                    && source.container.key().equals(parent.container.key())))) return copyIntoArchive(sources, parent, move);
+            if (move && conflicts == ConflictPolicy.KEEP_BOTH && first != null && archiveSources && canBatchArchiveMove(first, parent))
+                return moveArchiveBatch(new ArrayList<>(sources), parent, null, existingNames, node -> {});
+            if (parent.container != null && (!move || sources.stream().allMatch(source ->
+                    source.container != null && source.container.key().equals(parent.container.key()))))
+                return copyIntoArchive(sources, parent, move, conflicts, existingNames);
             Map<String, Set<String>> names = new HashMap<>();
-            List<Node> copied = new ArrayList<>();
-            for (Node source : sources) copied.add(copy(source, parent, move, names));
+            if (existingNames != null) names.put(RootAccess.automatic(parent).key(), new HashSet<>(existingNames));
+            List<Node> items = new ArrayList<>(sources), copied = new ArrayList<>();
+            for (int index = 0; index < items.size(); index++) {
+                Node source = items.get(index);
+                try {
+                    Node output = copy(source, parent, move, names, conflicts);
+                    if (output != null) copied.add(output);
+                }
+                catch (IOException | RuntimeException error) {
+                    if (!(error instanceof Tasks.CancelledException) && !copied.isEmpty())
+                        throw new Tasks.PartialTransferException(copied, items.subList(index, items.size()), error);
+                    throw error;
+                }
+            }
             return copied;
 
         }
     }
     Node copy(Node source, Node parent, boolean move, Map<String, Set<String>> names) throws IOException {
+        return copy(source, parent, move, names, ConflictPolicy.KEEP_BOTH);
+    }
+    private Node copy(Node source, Node parent, boolean move, Map<String, Set<String>> names,
+                      ConflictPolicy conflicts) throws IOException {
+        return copy(source, parent, move, names, conflicts, null, null);
+    }
+    private Node copy(Node source, Node parent, boolean move, Map<String, Set<String>> names,
+                       ConflictPolicy conflicts, Node knownTarget, String confirmedIdentity) throws IOException {
+        return copy(source, parent, move, names, conflicts, knownTarget, confirmedIdentity, null);
+    }
+    private Node copy(Node source, Node parent, boolean move, Map<String, Set<String>> names,
+                      ConflictPolicy conflicts, Node knownTarget, String confirmedIdentity, MessageDigest digest) throws IOException {
         Tasks.Progress.check();
         if (move) checkRemoval(source);
         source = RootAccess.automatic(source);
@@ -547,8 +800,55 @@ final class FileStore {
         Set<String> used = names.get(parent.key());
         if (used == null) {
             used = new HashSet<>();
-            for (Node child : list(parent)) used.add(child.name);
+            used.addAll(listNames(parent));
             names.put(parent.key(), used);
+        }
+        if (parent.container != null) {
+            boolean sameArchive = source.container != null && source.container.key().equals(parent.container.key());
+            String sourceVersion = !move || sameArchive ? null : source.container == null ? identity(source) : fingerprint(source);
+            String sourceContent = !move || sameArchive ? null : contentSignature(source, new HashSet<>());
+            List<Node> output = copyIntoArchive(List.of(source), parent, move && sameArchive, conflicts, used);
+            if (move && !sameArchive && !output.isEmpty()) {
+                OutputVersion targetVersion = outputVersion(output.get(0));
+                if (!sourceContent.equals(targetVersion.content) || !sourceContent.equals(contentSignature(source, new HashSet<>())))
+                    throw new IOException("移动输出或来源内容发生变化，来源保留");
+                String current = source.container == null ? identity(source) : fingerprint(source);
+                if (!sourceVersion.equals(current) || !targetVersion.equals(outputVersion(output.get(0))))
+                    throw new IOException("移动输出或来源版本发生变化，来源保留");
+                if (source.container != null) removeArchiveEntries(source.container, List.of(source), sourceVersion);
+                else delete(source);
+            }
+            return output.isEmpty() ? null : output.get(0);
+        }
+        if (conflicts == ConflictPolicy.SKIP && used.contains(source.name)) return null;
+        if (conflicts == ConflictPolicy.OVERWRITE && used.contains(source.name)) {
+            Node existing = knownTarget;
+            if (existing == null) for (Node child : list(parent)) if (child.name.equals(source.name)) { existing = child; break; }
+            if (existing == null) throw new IOException("目标项目已变化，请刷新后重试");
+            if (confirmedIdentity != null && !confirmedIdentity.equals(identity(existing)))
+                throw new IOException("目标在确认后发生变化，请重新选择：" + existing.name);
+            if (source.directory || existing.directory) throw new IOException("只能覆盖同名普通文件：" + source.name);
+            checkContainerOverwrite(source, existing);
+            if (move && source.key().equals(existing.key())) return existing;
+            String sourceVersion = move ? fingerprint(source) : null;
+            File staged = materialize(source);
+            String outputVersion;
+            try {
+                if (move) checkRevision(source, sourceVersion);
+                String targetRevision = fingerprint(existing);
+                if (confirmedIdentity != null && !targetRevision.startsWith(confirmedIdentity + ":"))
+                    throw new IOException("目标在确认后发生变化，请重新选择：" + existing.name);
+                outputVersion = write(existing, staged, targetRevision);
+            }
+            finally { release(source, staged); }
+            if (move) {
+                checkRevision(existing, outputVersion);
+                checkRevision(source, sourceVersion);
+                if (source.container != null) removeArchiveEntries(source.container, List.of(source), sourceVersion);
+                else delete(source);
+            }
+            FileTimes.copied(context,source,existing);
+            return existing;
         }
         String name = unique(used, source.name);
         used.add(name);
@@ -566,25 +866,12 @@ final class FileStore {
                 }
             } catch (android.system.ErrnoException error) { throw new IOException(error); }
         }
-        if (parent.container != null) {
-            Map<String, File> additions = new LinkedHashMap<>();
-            Map<Node, File> temporary = new LinkedHashMap<>();
-            String entry = parent.entry + name + (source.directory ? "/" : "");
-            try {
-                archiveAdditions(source, entry, additions, temporary, new HashSet<>());
-                editArchive(parent.container, null, null, additions);
-            } finally {
-                for (Map.Entry<Node, File> staged : temporary.entrySet()) release(staged.getKey(), staged.getValue());
-            }
-            if (move) delete(source);
-            return archiveNode(parent.container, entry, source.directory, source.size, source.modified);
-        }
         Node made = createAbsent(parent, name, source.directory);
         used.add(made.name);
         CopyLedger ledger = new CopyLedger();
         try {
             ledger.record(made);
-            copyContent(source, made, new HashSet<>(), ledger);
+            copyContent(source, made, new HashSet<>(), ledger, digest);
         } catch (IOException | RuntimeException e) {
             ledger.rollback(e);
             throw e;
@@ -597,11 +884,21 @@ final class FileStore {
         return copyIntoArchive(sources, parent, move, null);
     }
     private List<Node> copyIntoArchive(Collection<Node> sources, Node parent, boolean move, String expected) throws IOException {
-        synchronized (ArchiveOps.class) {
+        return copyIntoArchive(sources, parent, move, expected, ConflictPolicy.KEEP_BOTH, null);
+    }
+    private List<Node> copyIntoArchive(Collection<Node> sources, Node parent, boolean move, ConflictPolicy conflicts,
+                                       Set<String> existingNames) throws IOException {
+        return copyIntoArchive(sources, parent, move, null, conflicts, existingNames);
+    }
+    private List<Node> copyIntoArchive(Collection<Node> sources, Node parent, boolean move, String expected,
+                                       ConflictPolicy conflicts, Set<String> existingNames) throws IOException {
+        synchronized (archiveLock(parent.container)) {
             String baseline = expected == null ? fingerprint(parent.container) : expected;
             checkRevision(parent.container, baseline);
             Set<String> used = new HashSet<>(), removals = new LinkedHashSet<>();
-            for (Node child : list(parent)) used.add(child.name);
+            Map<String, Node> existing = new HashMap<>();
+            if (existingNames != null) used.addAll(existingNames);
+            for (Node child : list(parent)) { used.add(child.name); existing.put(child.name, child); }
             Map<String, File> additions = new LinkedHashMap<>();
             Map<Node, File> staged = new LinkedHashMap<>();
             Map<String, ArchiveSnapshot> views = new LinkedHashMap<>();
@@ -614,7 +911,13 @@ final class FileStore {
                 for (Node original : sources) {
                     Node source = RootAccess.automatic(original);
                     Tasks.Progress.check(); checkCopy(source, parent);
-                    String name = unique(used, source.name); used.add(name);
+                    if (conflicts == ConflictPolicy.SKIP && used.contains(source.name)) continue;
+                    boolean overwrite = conflicts == ConflictPolicy.OVERWRITE && used.contains(source.name);
+                    Node previous = overwrite ? existing.get(source.name) : null;
+                    if (overwrite && (previous == null || source.directory || previous.directory))
+                        throw new IOException("只能覆盖同名普通文件：" + source.name);
+                    if (overwrite) checkContainerOverwrite(source, previous);
+                    String name = overwrite ? source.name : unique(used, source.name); used.add(name);
                     String entry = parent.entry + name + (source.directory ? "/" : "");
                     archiveAdditions(source, entry, additions, staged, new HashSet<>());
                     if (move) removals.add(source.entry);
@@ -624,8 +927,10 @@ final class FileStore {
                 for (String removal : removals) for (String addition : additions.keySet())
                     if (addition.equals(removal) || removal.endsWith("/") && addition.startsWith(removal))
                         throw new IOException("移动目标位于待移除的归档目录内");
+                if (additions.isEmpty() && removals.isEmpty()) return outputs;
                 for (ArchiveSnapshot view : views.values()) view.verify();
                 editArchive(parent.container, null, null, additions, baseline, removals);
+                if (existingNames != null) { existingNames.clear(); existingNames.addAll(used); }
                 return outputs;
             } finally {
                 for (Map.Entry<Node, File> item : staged.entrySet()) release(item.getKey(), item.getValue());
@@ -634,6 +939,9 @@ final class FileStore {
         }
     }
     void removeArchiveEntries(Node container, Collection<Node> entries, String expected) throws IOException {
+        editArchive(container, null, null, Collections.emptyMap(), expected, archiveRemovals(container, entries));
+    }
+    private Set<String> archiveRemovals(Node container, Collection<Node> entries) throws IOException {
         Set<String> removals = new LinkedHashSet<>();
         for (Node entry : entries) {
             checkRemoval(entry);
@@ -641,7 +949,7 @@ final class FileStore {
                 throw new IOException("归档批量删除来源无效");
             removals.add(entry.entry);
         }
-        editArchive(container, null, null, Collections.emptyMap(), expected, removals);
+        return removals;
     }
     interface Copied { void published(Node node) throws IOException; }
     void copyArchiveBatch(List<Node> sources, Node target, String expected, Copied copied) throws IOException {
@@ -663,28 +971,72 @@ final class FileStore {
         return moveArchiveBatch(sources, target, null, copied);
     }
     List<Node> moveArchiveBatch(List<Node> sources, Node target, String expected, Copied copied) throws IOException {
+        return moveArchiveBatch(sources, target, expected, null, copied);
+    }
+    private List<Node> moveArchiveBatch(List<Node> sources, Node target, String expected, Set<String> existingNames,
+                                        Copied copied) throws IOException {
+        return moveArchiveBatch(new ArchiveMoveRecovery(sources, target, expected), existingNames, copied);
+    }
+    static final class ArchiveMoveRecovery {
+        final List<Node> sources;
+        final Node target;
+        String expected;
+        final Map<String, Node> published = new LinkedHashMap<>();
+        ArchiveMoveRecovery(List<Node> sources, Node target, String expected) {
+            this.sources = List.copyOf(sources); this.target = target; this.expected = expected;
+        }
+    }
+    List<Node> resumeArchiveMove(ArchiveMoveRecovery recovery) throws IOException {
+        return moveArchiveBatch(recovery, null, node -> {});
+    }
+    private List<Node> moveArchiveBatch(ArchiveMoveRecovery recovery, Set<String> existingNames, Copied copied) throws IOException {
+        List<Node> sources = recovery.sources; Node target = recovery.target;
+        if (sources.isEmpty()) return List.of();
         for (Node source : sources) checkRemoval(source);
         Node container = sources.get(0).container;
         if (target.container != null && target.container.key().equals(container.key())) {
-            List<Node> outputs = copyIntoArchive(sources, target, true, expected);
+            List<Node> outputs = copyIntoArchive(sources, target, true, recovery.expected, ConflictPolicy.KEEP_BOTH, existingNames);
             for (Node output : outputs) copied.published(output);
             return outputs;
         }
-        synchronized (ArchiveOps.class) {
-            try (ArchiveSnapshot snapshot = new ArchiveSnapshot(container, expected)) {
+        synchronized (archiveLock(container)) {
+        boolean removed = false;
+        try (ArchiveSnapshot snapshot = new ArchiveSnapshot(container, recovery.expected, target.container == null);
+                    ArchiveReads reads = target.container == null ? new ArchiveReads() : null) {
+                if(ArchiveOps.isSplitZip(snapshot.copy))throw new IOException("分卷 ZIP 当前不支持删除或移动包内条目");
+                recovery.expected = snapshot.revision;
                 Tasks.Progress.phase("传输文件");
                 List<Node> outputs = new ArrayList<>();
                 Map<Node, OutputVersion> versions = new LinkedHashMap<>();
+                Map<Node, String> verifiedLocal = new LinkedHashMap<>();
                 if (target.container != null) {
-                    outputs.addAll(copyIntoArchive(sources, target, false));
+                    // A target archive publishes the complete batch in one rewrite.
+                    if (recovery.published.isEmpty()) {
+                        outputs.addAll(copyIntoArchive(sources, target, false, ConflictPolicy.KEEP_BOTH, existingNames));
+                        for (int i = 0; i < sources.size(); i++) recovery.published.put(sources.get(i).key(), outputs.get(i));
+                    } else for (Node source : sources) outputs.add(recovery.published.get(source.key()));
                 } else {
                     Map<String, Set<String>> names = new HashMap<>();
+                    if (existingNames != null) names.put(RootAccess.automatic(target).key(), new HashSet<>(existingNames));
                     for (Node source : sources) {
                         Tasks.Progress.phase("传输文件");
-                        Node output = copy(source, target, false, names); outputs.add(output);
+                        Node output = recovery.published.get(source.key());
+                        MessageDigest copiedDigest = output == null && !source.directory ? sha256Digest() : null;
+                        if (output == null) {
+                            output = copy(source, target, false, names, ConflictPolicy.KEEP_BOTH, null, null, copiedDigest);
+                            recovery.published.put(source.key(), output);
+                        }
+                        outputs.add(output);
                         Tasks.Progress.phase("校验移动输出");
+                        String before = stableLocalVersion(output);
                         OutputVersion version = outputVersion(output);
-                        if (!contentSignature(source, new HashSet<>()).equals(version.content)) throw new IOException("移动输出内容校验失败，来源保留");
+                        String expected = copiedDigest == null ? contentSignature(source, new HashSet<>())
+                                : "file:" + hexDigest(copiedDigest.digest());
+                        if (!expected.equals(version.content)) throw new IOException("移动输出内容校验失败，来源保留");
+                        if (before != null) {
+                            if (!before.equals(stableLocalVersion(output))) throw new IOException("校验期间目标文件已变化，来源保留");
+                            verifiedLocal.put(output, before);
+                        }
                         versions.put(output, version); copied.published(output);
                     }
                 }
@@ -697,22 +1049,74 @@ final class FileStore {
                             copied.published(outputs.get(i));
                         }
                         targetView.verify();
-                    } else for (Map.Entry<Node, OutputVersion> version : versions.entrySet())
-                        if (!version.getValue().equals(outputVersion(version.getKey()))) throw new IOException("移动输出已被修改或替换，来源保留");
-                    snapshot.verify();
-                    removeArchiveEntries(container, sources, snapshot.revision);
+                    } else for (Map.Entry<Node, OutputVersion> version : versions.entrySet()) {
+                        Node output = version.getKey();
+                        String stamp = verifiedLocal.get(output);
+                        boolean unchanged = stamp != null ? stamp.equals(stableLocalVersion(output))
+                                : version.getValue().equals(outputVersion(output));
+                        if (!unchanged) throw new IOException("移动输出已被修改或替换，来源保留");
+                    }
+                    // removeEntries publishes against snapshot.revision, checking the live source before replacement.
+                    snapshot.removeEntries(sources);
+                    removed = true;
                 }
                 return outputs;
+            } catch (IOException | RuntimeException error) {
+                if (!removed && !recovery.published.isEmpty())
+                    throw new Tasks.PartialTransferException(recovery, error);
+                throw error;
             }
         }
     }
-    private record OutputVersion(String identity, String content) { }
-    private OutputVersion outputVersion(Node node) throws IOException {
+    record OutputVersion(String identity, String content) { }
+    private static String stableLocalVersion(Node node) throws IOException {
+        if (node.directory || node.file == null || node.root || Build.VERSION.SDK_INT < 27) return null;
+        return PropertyChecksums.regularIdentity(node);
+    }
+    private void checkContainerOverwrite(Node source, Node target) throws IOException {
+        for (Node ancestor = source.container; ancestor != null; ancestor = ancestor.container)
+            if (sameStorageObject(ancestor, target))
+                throw new IOException("不能覆盖来源文件所在的压缩包，请选择另存一份");
+    }
+    private boolean sameStorageObject(Node a, Node b) throws IOException {
+        if (a.key().equals(b.key())) return true;
+        if (a.container != null || b.container != null)
+            return a.container != null && b.container != null && a.entry.equals(b.entry)
+                    && sameStorageObject(a.container, b.container);
+        File af = a.file != null ? a.file : DataDocumentsProvider.owns(a.uri) ? new File(DataDocumentsProvider.path(a.uri)) : null;
+        File bf = b.file != null ? b.file : DataDocumentsProvider.owns(b.uri) ? new File(DataDocumentsProvider.path(b.uri)) : null;
+        if (af != null && bf != null) {
+            if (physical(af).equals(physical(bf))) return true;
+            try { return fileIdentity(android.system.Os.stat(af.getPath())).equals(fileIdentity(android.system.Os.stat(bf.getPath()))); }
+            catch (android.system.ErrnoException ignored) { }
+        }
+        if (a.uri != null && b.uri != null && Objects.equals(a.uri.getAuthority(), b.uri.getAuthority())) {
+            try { if (DocumentsContract.getDocumentId(a.uri).equals(DocumentsContract.getDocumentId(b.uri))) return true; }
+            catch (IllegalArgumentException ignored) { }
+        }
+        if (a.uri != null || b.uri != null) {
+            String ai = storageObjectIdentity(a), bi = storageObjectIdentity(b);
+            if (ai != null && ai.equals(bi)) return true;
+        }
+        return false;
+    }
+    private String storageObjectIdentity(Node node) {
+        try {
+            if (node.file != null) return node.root ? RootDirectoryReader.stat(node.path(), "%d:%i", true)
+                    : fileIdentity(android.system.Os.stat(node.path()));
+            try (android.os.ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(node.uri, "r")) {
+                if (descriptor == null) return null;
+                android.system.StructStat stat = android.system.Os.fstat(descriptor.getFileDescriptor());
+                return android.system.OsConstants.S_ISREG(stat.st_mode) ? fileIdentity(stat) : null;
+            }
+        } catch (IOException | android.system.ErrnoException | RuntimeException ignored) { return null; }
+    }
+    OutputVersion outputVersion(Node node) throws IOException {
         String before = identity(node), content = contentSignature(node, new HashSet<>());
         if (!before.equals(identity(node))) throw new IOException("校验期间移动输出发生变化，来源保留");
         return new OutputVersion(before, content);
     }
-    private String contentSignature(Node node, Set<String> seen) throws IOException {
+    String contentSignature(Node node, Set<String> seen) throws IOException {
         Tasks.Progress.check();
         if (!node.directory) try (InputStream input = read(node)) { return "file:" + digest(input); }
         if (!seen.add(node.key())) throw new IOException("目录包含循环引用");
@@ -727,7 +1131,7 @@ final class FileStore {
             try (InputStream input = new ByteArrayInputStream(members.toString().getBytes(StandardCharsets.UTF_8))) { return "dir:" + digest(input); }
         } finally { seen.remove(node.key()); }
     }
-    private void checkCopy(Node source, Node parent) throws IOException {
+    void checkCopy(Node source, Node parent) throws IOException {
         if (source.key().equals(parent.key())) throw new IOException("不能复制到自身");
         for (Node ancestor = parent; ancestor != null; ancestor = ancestor.container) {
             if (source.key().equals(ancestor.key())) throw new IOException("不能将归档放入自身");
@@ -803,7 +1207,11 @@ final class FileStore {
             } catch (IOException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
         }
     }
-    private void copyContent(Node source, Node target, Set<String> seen, CopyLedger ledger) throws IOException {
+    private InputStream readCopy(Node source, MessageDigest digest) throws IOException {
+        InputStream input = read(source);
+        return digest == null ? input : new java.security.DigestInputStream(input, digest);
+    }
+    private void copyContent(Node source, Node target, Set<String> seen, CopyLedger ledger, MessageDigest digest) throws IOException {
         Tasks.Progress.step(source.name);
         String key = source.file != null ? source.file.getCanonicalPath() : source.key();
         if (!seen.add(key)) throw new IOException("目录包含循环引用");
@@ -811,18 +1219,18 @@ final class FileStore {
             for (Node n : list(source)) {
                 Node made = createAbsent(target, n.name, n.directory);
                 ledger.record(made);
-                copyContent(n, made, seen, ledger);
+                copyContent(n, made, seen, ledger, null);
             }
         } else {
             // Targets are newly created; direct streaming needs no second complete cache copy.
             if (target.root) {
-                if (copyCreatedFileLocally(source, target)) {
+                if (copyCreatedFileLocally(source, target, digest)) {
                     // The newly created inode remains the ledger's owned inode.
                 } else {
                     long size = copySourceSize(source);
-                    try (InputStream in = read(source)) { RootMutations.writeEmpty(context, target, in, size); }
+                    try (InputStream in = readCopy(source, digest)) { RootMutations.writeEmpty(context, target, in, size); }
                 }
-            } else try (InputStream in = read(source);
+            } else try (InputStream in = readCopy(source, digest);
                         OutputStream out = target.uri != null
                                 ? context.getContentResolver().openOutputStream(target.uri, "wt")
                                 : new BufferedOutputStream(new FileOutputStream(target.file))) {
@@ -830,10 +1238,11 @@ final class FileStore {
                 pump(in, out);
             }
         }
+        FileTimes.copied(context,source,target);
         seen.remove(key);
     }
     /** Fast path for a newly created ROOT target also writable by the app, with ROOT inode guards. */
-    private boolean copyCreatedFileLocally(Node source, Node target) throws IOException {
+    private boolean copyCreatedFileLocally(Node source, Node target, MessageDigest digest) throws IOException {
         if (source.directory || target.file == null
                 || target.identity == null || target.parentIdentity == null) return false;
         java.io.FileDescriptor descriptor;
@@ -849,7 +1258,7 @@ final class FileStore {
             if (!target.identity.equals(RootDirectoryReader.stat(target.path(), "%d:%i", true)))
                 throw new IOException("新建目标身份已变化，复制已停止");
             long expectedSize = copySourceSize(source);
-            try (InputStream input = read(source)) { pump(input, output); }
+            try (InputStream input = readCopy(source, digest)) { pump(input, output); }
             output.flush(); output.getFD().sync();
             if (expectedSize >= 0 && android.system.Os.fstat(output.getFD()).st_size != expectedSize)
                 throw new IOException("来源长度在复制期间发生变化");
@@ -888,7 +1297,7 @@ final class FileStore {
         parent = RootAccess.automatic(parent);
         Node output = create(parent, unique(parent, folderName), true);
         File staged = null;
-        try {
+        try (FileTimes.Scope times=new FileTimes.Scope(context)) {
             if (sources.size() == 1 && sources.get(0).container == null) {
                 Node source = sources.get(0);
                 File archive = archiveView(source);
@@ -951,6 +1360,8 @@ final class FileStore {
         ArchiveReads copying = copyingArchives.get();
         if (copying != null && copying.retains(file)) return;
         if (file.equals(archiveSnapshots.get(source.key()))) return;
+        File volumes=splitStaging.remove(file);
+        if(volumes!=null){try(var paths=Files.walk(volumes.toPath())){for(var path:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}ArchiveOps.clearPassword(file);ArchiveOps.forget(file);return;}
         if (source.file == null || !source.file.equals(file)) {
             ArchiveOps.clearPassword(file);
             ArchiveOps.forget(file);
@@ -961,15 +1372,30 @@ final class FileStore {
         ArchiveReads copying = copyingArchives.get();
         return copying == null ? uncachedArchiveView(container) : copying.view(container).file;
     }
+    private final Map<File,File> splitStaging=new java.util.concurrent.ConcurrentHashMap<>();
     private File uncachedArchiveView(Node container) throws IOException {
         File snapshot = Boolean.TRUE.equals(freshArchiveReads.get()) ? null : archiveSnapshots.get(container.key());
         if (snapshot != null) return snapshot;
         Node node = RootAccess.automatic(container);
         if (node.file != null && node.container == null && node.file.isFile() && node.file.canRead()) return node.file;
         // Protected and provider-backed inputs keep private lifetimes; metadata alone cannot prove their freshness.
-        return materialize(node);
+        File staged=materialize(node);
+        if(staged.equals(node.file))return staged;
+        if(!ArchiveOps.isSplitZip(staged))return staged;
+        checkName(node.name);
+        File folder=Files.createTempDirectory(context.getCacheDir().toPath(),"split-archive-").toFile();
+        File main=new File(folder,node.name);
+        try{
+            Files.move(staged.toPath(),main.toPath());ArchiveOps.copyPassword(staged,main);ArchiveOps.clearPassword(staged);ArchiveOps.forget(staged);
+            Map<String,Node> siblings=new HashMap<>();Node parent=parent(node);if(parent==null)throw new IOException("无法定位 ZIP 分卷所在目录");for(Node sibling:list(parent))siblings.put(sibling.name,sibling);
+            try(net.lingala.zip4j.ZipFile zip=new net.lingala.zip4j.ZipFile(main)){
+                for(File part:zip.getSplitZipFiles()){if(part.equals(main))continue;Node sibling=siblings.get(part.getName());if(sibling==null||sibling.directory)throw new IOException("缺少 ZIP 分卷："+part.getName());
+                    try(InputStream in=read(sibling);OutputStream out=new FileOutputStream(part)){pump(in,out);}}
+            }
+            splitStaging.put(main,folder);return main;
+        }catch(IOException|RuntimeException error){try(var paths=Files.walk(folder.toPath())){for(var path:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}Files.deleteIfExists(staged.toPath());throw error;}
     }
-    private final class ArchiveReads implements AutoCloseable {
+    final class ArchiveReads implements AutoCloseable {
         private final boolean owner = copyingArchives.get() == null;
         private final Map<String, Source> sources = new LinkedHashMap<>();
         private final class Source {
@@ -1007,6 +1433,7 @@ final class FileStore {
                 try { release(source.node, source.file); }
                 catch (IOException error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
             }
+            sources.clear();
             if (failure != null) throw failure;
         }
     }
@@ -1014,29 +1441,81 @@ final class FileStore {
     final class ArchiveSnapshot implements AutoCloseable {
         final Node source;
         final String revision;
-        private final File copy;
+        private File copy;
+        private final FileState directState;
+        private final String directVersion;
         ArchiveSnapshot(Node source, String expected) throws IOException {
-            this.source = source; revision = fingerprint(source);
-            if (expected != null && !expected.equals(revision)) throw new IOException("归档来源已变化，请刷新后重新选择");
+            this(source, expected, false);
+        }
+        ArchiveSnapshot(Node source, String expected, boolean allowDirectZip) throws IOException {
+            this.source = source;
+            if (allowDirectZip && source.file != null && !source.root && Build.VERSION.SDK_INT >= 27
+                    && source.name.toLowerCase(Locale.ROOT).endsWith(".zip")
+                    && !Files.isSymbolicLink(source.file.toPath()) && source.file.getParentFile().canWrite()
+                    && !ArchiveOps.isEncrypted(source.file) && !ArchiveOps.isSplitZip(source.file)) {
+                directVersion = PropertyChecksums.regularIdentity(source);
+                directState = FileState.read(source.file);
+                revision = directState.fingerprint();
+                verifyDirect();
+                if (expected != null && !expected.equals(revision)) throw new IOException("归档来源已变化，请刷新后重新选择");
+                copy = source.file;
+                return;
+            }
+            directState = null;
+            directVersion = null;
+            Node identitySource = source;
+            while (identitySource.container != null) identitySource = identitySource.container;
+            identitySource = RootAccess.automatic(identitySource);
+            String before = identity(identitySource);
+            String nestedRevision = source.container == null ? null : fingerprint(source);
             copy = File.createTempFile("archive-snapshot-", "-" + source.name.replaceAll("[^a-zA-Z0-9.]", "_"), context.getCacheDir());
             try {
-                try (InputStream in = read(source); OutputStream out = new FileOutputStream(copy)) { pump(in, out); }
                 String copied;
-                try (InputStream in = new FileInputStream(copy)) { copied = digest(in); }
-                String expectedDigest = revision.substring(revision.lastIndexOf(':') + 1);
-                if (source.container != null) try (InputStream in = read(source)) { expectedDigest = digest(in); }
-                if (!copied.equals(expectedDigest)) throw new IOException("归档副本与来源基线不一致");
-                checkRevision(source, revision);
+                try (InputStream in = read(source); OutputStream out = new FileOutputStream(copy)) { copied = pumpAndDigest(in, out); }
+                if (!before.equals(identity(identitySource))) throw new IOException("读取期间归档来源已变化");
+                revision = nestedRevision == null ? before + ":" + copied : nestedRevision;
+                if (nestedRevision != null) checkRevision(source, nestedRevision);
+                if (expected != null && !expected.equals(revision)) throw new IOException("归档来源已变化，请刷新后重新选择");
                 if (source.file != null) ArchiveOps.copyPassword(source.file, copy);
+                if(ArchiveOps.isSplitZip(copy)) {
+                    checkName(source.name);File folder=Files.createTempDirectory(context.getCacheDir().toPath(),"split-snapshot-").toFile();
+                    File main=new File(folder,source.name);
+                    try {
+                        String completeRevision=ArchiveCopies.copy(FileStore.this,source,main,()->false);
+                        if(!revision.equals(completeRevision))throw new IOException("读取期间归档来源已变化");
+                        release(source,copy);copy=main;splitStaging.put(main,folder);
+                    }catch(IOException|RuntimeException error){try(var paths=Files.walk(folder.toPath())){for(var path:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}catch(IOException cleanup){error.addSuppressed(cleanup);}throw error;}
+                }
                 archiveSnapshots.put(source.key(), copy);
             } catch (IOException | RuntimeException e) { release(source, copy); throw e; }
         }
         void verify() throws IOException { checkRevision(source, revision); }
-        public void close() throws IOException { archiveSnapshots.remove(source.key()); release(source, copy); }
+        private void verifyDirect() throws IOException {
+            if (!directVersion.equals(PropertyChecksums.regularIdentity(source)))
+                throw new IOException("归档来源已变化，请刷新后重新选择");
+        }
+        void removeEntries(Collection<Node> entries) throws IOException {
+            Set<String> removals = archiveRemovals(source, entries);
+            if (directState != null) {
+                ArchiveOps.removeVerified(copy, removals, directState, this::verifyDirect);
+                return;
+            }
+            // Rewrite the verified private snapshot in place; write() still checks the live
+            // source revision before publishing it, including same-size/same-time edits.
+            ArchiveOps.rewriteBatch(copy, Collections.emptyMap(), removals);
+            write(source, copy, revision);
+        }
+        public void close() throws IOException {
+            if (directState == null) { archiveSnapshots.remove(source.key()); release(source, copy); }
+        }
     }
     static void checkRemoval(Node node) throws IOException {
         if (node.file != null && RootAccess.protectedStorageDirectory(node.file))
             throw new IOException("不能删除、移动或重命名存储根目录及 Android/data、Android/obb");
+    }
+    private Object archiveLock(Node node) throws IOException {
+        while (node.container != null) node = node.container;
+        return node.file != null ? ArchiveOps.lock(node.file) : ArchiveOps.lock(node.key());
     }
     private void editArchive(Node source, String remove, String rename, Map<String, File> additions) throws IOException {
         editArchive(source, remove, rename, additions, null);
@@ -1047,7 +1526,7 @@ final class FileStore {
     private void editArchive(Node source, String remove, String rename, Map<String, File> additions, String expected,
                              Set<String> removals) throws IOException {
         try (Tasks.Progress.Phase stage = Tasks.Progress.stage("准备归档")) {
-            synchronized (ArchiveOps.class) {
+            synchronized (archiveLock(source)) {
                 checkWritable(source);
                 source = RootAccess.automatic(source);
                 String baseline = expected == null ? fingerprint(source) : expected;
@@ -1066,10 +1545,39 @@ final class FileStore {
         }
     }
     static void pump(InputStream in, OutputStream out) throws IOException {
+        pump(in, out, -1);
+    }
+    static void pump(InputStream in, OutputStream out, long expectedSize) throws IOException {
         byte[] buffer = new byte[128 * 1024];
-        int n;
-        while ((n = in.read(buffer)) != -1) if (n > 0) { Tasks.Progress.check(); out.write(buffer, 0, n); Tasks.Progress.bytes(n); }
+        int n; long total = 0;
+        while (true) {
+            Tasks.Progress.check();
+            n = in.read(buffer); if (n == -1) break; if (n == 0) continue;
+            Tasks.Progress.check();
+            if (expectedSize >= 0 && n > expectedSize - total) throw new IOException("来源超过声明长度");
+            out.write(buffer, 0, n); Tasks.Progress.bytes(n); total += n;
+        }
         out.flush();
+        if (expectedSize >= 0 && total != expectedSize) throw new IOException("写入内容长度不完整");
+    }
+    private static String pumpAndDigest(InputStream in, OutputStream out) throws IOException {
+        MessageDigest digest = sha256Digest();
+        byte[] buffer = new byte[128 * 1024]; int count;
+        while ((count = in.read(buffer)) != -1) if (count > 0) {
+            Tasks.Progress.check(); out.write(buffer, 0, count); digest.update(buffer, 0, count); Tasks.Progress.bytes(count);
+        }
+        out.flush(); return hexDigest(digest.digest());
+    }
+    private static MessageDigest sha256Digest() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+    private static String hexDigest(byte[] bytes) {
+        StringBuilder hex = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) {
+            int b = value & 255; hex.append("0123456789abcdef".charAt(b >>> 4)).append("0123456789abcdef".charAt(b & 15));
+        }
+        return hex.toString();
     }
     static byte[] readBytes(InputStream in, int limit) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(limit, 128 * 1024));

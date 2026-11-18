@@ -2,6 +2,8 @@ package com.dualstack.lab;
 
 import com.github.junrar.Archive;
 import com.github.junrar.ArchiveOptions;
+import com.github.junrar.exception.CrcErrorException;
+import com.github.junrar.exception.WrongPasswordException;
 import com.github.junrar.rarfile.FileHeader;
 import com.github.junrar.rarfile.rar5.Rar5Redirection;
 import com.github.junrar.rarfile.rar5.Rar5RedirType;
@@ -74,7 +76,22 @@ final class RarArchiveOps {
                 if (normalize(header.getFileName()).equals(entry)) { match = header; break; }
             }
             if (match == null || match.isDirectory()) throw new IOException("RAR 条目不存在");
-            checkReadable(match);
+            checkReadable(file, match);
+            if (match.isEncrypted() || match.isSplitAfter()) {
+                File temporary = File.createTempFile("rar-member-", ".tmp");
+                try {
+                    extractVerified(file, archive, match, temporary, MAX_EXTRACTED);
+                    archive.close();
+                    return new FilterInputStream(new FileInputStream(temporary)) {
+                        @Override public void close() throws IOException {
+                            try { super.close(); } finally { Files.deleteIfExists(temporary.toPath()); }
+                        }
+                    };
+                } catch (Exception error) {
+                    Files.deleteIfExists(temporary.toPath());
+                    throw error;
+                }
+            }
             InputStream content = archive.getInputStream(match);
             return new FilterInputStream(content) {
                 @Override public void close() throws IOException {
@@ -111,14 +128,12 @@ final class RarArchiveOps {
                     continue;
                 }
                 if (target.exists()) throw new IOException("解压目标已存在：" + relative);
-                checkReadable(header);
+                checkReadable(file, header);
                 File parent = target.getParentFile();
                 if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("创建目录失败");
                 File tmp = File.createTempFile(".extract-", ".tmp", parent);
                 try {
-                    try (InputStream in = archive.getInputStream(header); OutputStream out = new FileOutputStream(tmp)) {
-                        total += copyBounded(in, out, MAX_EXTRACTED - total);
-                    }
+                    total += extractVerified(file, archive, header, tmp, MAX_EXTRACTED - total);
                     Files.move(tmp.toPath(), target.toPath());
                 } finally { Files.deleteIfExists(tmp.toPath()); }
             }
@@ -128,17 +143,30 @@ final class RarArchiveOps {
     }
 
     private static Archive open(File file) throws IOException {
+        char[] value = ArchiveOps.password(file);
+        char[] password = value == null ? null : value.clone();
         try {
-            return new Archive(file, ArchiveOptions.builder().maxDictionarySize(MAX_DICTIONARY).build());
+            var options = ArchiveOptions.builder().maxDictionarySize(MAX_DICTIONARY);
+            if (password != null) options.password(password);
+            return new Archive(file, options.build());
+        } catch (WrongPasswordException wrongPassword) {
+            ArchiveOps.clearPassword(file);
+            throw new ArchiveOps.PasswordRequired(file);
         } catch (Exception error) {
             throw io("不是可读取的 RAR/RAR5 文件，或归档已损坏", error);
-        }
+        } finally { if (password != null) Arrays.fill(password, '\0'); }
     }
 
-    private static void checkReadable(FileHeader header) throws IOException {
+    static boolean encrypted(File file) {
+        try (Archive archive = open(file)) { return archive.isPasswordProtected(); }
+        catch (ArchiveOps.PasswordRequired required) { return true; }
+        catch (Exception error) { return false; }
+    }
+
+    private static void checkReadable(File file, FileHeader header) throws IOException {
         checkNoLink(header);
-        if (header.isEncrypted()) throw new IOException("此 RAR 条目受密码保护，当前版本暂不支持密码输入");
-        if (header.isSplitBefore() || header.isSplitAfter()) throw new IOException("此条目属于分卷 RAR，请将所有分卷放在同一目录后重试");
+        if (header.isEncrypted() && !ArchiveOps.hasPassword(file)) throw new ArchiveOps.PasswordRequired(file);
+        if (header.isSplitBefore()) throw new IOException("请从第一卷打开 RAR");
     }
 
     private static void checkNoLink(FileHeader header) throws IOException {
@@ -155,14 +183,31 @@ final class RarArchiveOps {
         return normalized;
     }
 
-    private static long copyBounded(InputStream in, OutputStream out, long remaining) throws IOException {
-        byte[] buffer = new byte[131072]; long total = 0; int count;
-        while ((count = in.read(buffer)) >= 0) {
-            total += count;
-            if (total > remaining) throw new IOException("本次解压超过 4 GiB 上限");
-            out.write(buffer, 0, count);
+    private static long extractVerified(File file, Archive archive, FileHeader header, File output, long limit) throws Exception {
+        if (header.getFullUnpackSize() > limit) throw new IOException("本次解压超过 4 GiB 上限");
+        long[] bytes = {0};
+        try (OutputStream target = new BufferedOutputStream(new FileOutputStream(output))) {
+            archive.extractFile(header, new OutputStream() {
+                @Override public void write(int value) throws IOException { write(new byte[]{(byte) value}, 0, 1); }
+                @Override public void write(byte[] data, int start, int count) throws IOException {
+                    Tasks.Progress.check();
+                    if (count > limit - bytes[0]) throw new IOException("本次解压超过 4 GiB 上限");
+                    target.write(data, start, count);
+                    bytes[0] += count;
+                    Tasks.Progress.bytes(count);
+                }
+            });
+        } catch (WrongPasswordException wrongPassword) {
+            ArchiveOps.clearPassword(file);
+            throw new ArchiveOps.PasswordRequired(file);
+        } catch (CrcErrorException checksumFailure) {
+            String message = header.isEncrypted() && header.isSplitAfter()
+                    ? "加密 RAR 跨卷条目校验失败，请检查分卷是否完整。部分加密分卷目前无法解压"
+                    : "RAR 条目校验失败，请检查归档和密码";
+            throw new IOException(message, checksumFailure);
         }
-        return total;
+        if (bytes[0] != header.getFullUnpackSize()) throw new IOException("RAR 条目不完整，请检查所有分卷与密码");
+        return bytes[0];
     }
 
     private static void sort(List<ArchiveOps.Item> items) {

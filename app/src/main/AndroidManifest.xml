@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:allowBackup="false"
         android:label="@string/app_name"
@@ -14,7 +15,25 @@
         android:theme="@style/Theme.DualStack"
         android:icon="@drawable/ic_app"
         android:usesCleartextTraffic="false">
+        <activity android:name=".SettingsActivity" android:exported="false" />
+        <activity android:name=".ArchiveToolsActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".HexActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".FileCompareActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <provider android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku" android:multiprocess="false"
+            android:enabled="true" android:exported="true" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <provider android:name=".DataDocumentsProvider" android:authorities="${applicationId}.androiddata"
+            android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
         <activity android:name=".DeviceInfoActivity" android:exported="false" />
+        <activity android:name=".OpenMethodsActivity" android:exported="false" />
+        <activity android:name=".StorageAnalysisActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".RemoteStorageActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".BackupActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".DirectoryCompareActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".SplitInstallActivity" android:exported="false" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_paths" />

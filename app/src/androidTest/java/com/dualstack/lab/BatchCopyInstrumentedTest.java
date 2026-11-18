@@ -63,6 +63,23 @@ public class BatchCopyInstrumentedTest {
             assertTrue(inputs.get(i).file.exists());
         }
     }
+    @Test public void confirmedBatchOverwriteReusesDestinationListing() throws Exception {
+        List<FileStore.Node> sources = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            String name = "replace-" + i + ".txt";
+            seed("root", name, false, "old"); sources.add(FileStore.local(file(work, name, "new-" + i)));
+        }
+        Map<String, FileStore.Node> existing = new HashMap<>();
+        for (FileStore.Node node : store.list(documents)) existing.put(node.name, node);
+        TransferPlan plan = new TransferPlan(); plan.directoryNames.put(documents.key(), new HashSet<>(existing.keySet()));
+        for (FileStore.Node source : sources) {
+            FileStore.Node target = existing.get(source.name);
+            plan.items.add(new TransferPlan.Item(source, documents, FileStore.ConflictPolicy.OVERWRITE, target, store.identity(target)));
+        }
+        List<FileStore.Node> outputs = store.executePlan(plan, false); assertEquals(20, outputs.size());
+        assertEquals("Confirmed destinations must not be enumerated for every overwrite", 1, call("stats", null).getInt("childQueries"));
+        for (int i = 0; i < outputs.size(); i++) assertEquals("new-" + i, nodeText(outputs.get(i)));
+    }
     @Test public void providerArchiveBatchReusesOneVerifiedSourceSnapshot() throws Exception {
         List<FileStore.Node> inputs = new ArrayList<>();
         for (int i = 0; i < 20; i++) inputs.add(FileStore.local(file(work, "source-" + i, "payload-" + i)));
@@ -99,6 +116,16 @@ public class BatchCopyInstrumentedTest {
         Files.write(new File(InstrumentationRegistry.getInstrumentation().getTargetContext().getExternalFilesDir(null), "archive-copy-" + run + ".json").toPath(), timing.toString(2).getBytes(StandardCharsets.UTF_8));
         for (int i = 0; i < outputs.size(); i++) assertEquals("payload-" + i, localText(outputs.get(i).file));
         if (!run.equals("baseline")) assertEquals("The provider ZIP should be opened once for the whole copy", 1, reads);
+    }
+    @Test public void moveIntoProviderArchiveVerifiesTheFreshTargetBeforeRemovingSource() throws Exception {
+        File payload = file(work, "moved.txt", "moved bytes"), source = new File(work, "source.zip"), target = new File(work, "target.zip");
+        ArchiveOps.pack(store, List.of(FileStore.local(payload)), source); ArchiveOps.pack(store, List.of(), target);
+        Bundle seed = new Bundle(); seed.putString("name", "target.zip"); seed.putByteArray("bytes", Files.readAllBytes(target.toPath())); call("seed", seed);
+        FileStore.Node provider = store.list(documents).get(0);
+        List<FileStore.Node> outputs = store.copyAll(List.of(FileStore.archiveNode(FileStore.local(source), "moved.txt", false, 0, 0)),
+                FileStore.archiveNode(provider, "", true, 0, 0), true);
+        assertEquals("moved bytes", nodeText(outputs.get(0)));
+        assertTrue(ArchiveOps.entryNames(source).isEmpty());
     }
     @Test public void nestedProviderArchiveDirectoryReusesViewsAndCleansTemporaryFiles() throws Exception {
         File tree = directory(work, "tree"), nested = directory(tree, "nested"); directory(nested, "empty");
@@ -298,7 +325,7 @@ public class BatchCopyInstrumentedTest {
             if (String.valueOf(error.getMessage()).contains(expected)) return true;
         return false;
     }
-    private Bundle grantFixture(Context context) throws Exception {
+    static Bundle grantFixture(Context context) throws Exception {
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<Bundle> result = new AtomicReference<>();
         AtomicInteger code = new AtomicInteger(Activity.RESULT_CANCELED);

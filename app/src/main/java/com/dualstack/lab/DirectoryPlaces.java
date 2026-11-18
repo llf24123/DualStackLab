@@ -10,29 +10,54 @@ import java.util.*;
 
 final class DirectoryPlaces {
     static final int RECENT_LIMIT = 50;
-    record Entry(String key, String label, String path, String uri, boolean root) {
+    record Destination(FileStore.Node directory, String focusKey, String focusName) { }
+    record Entry(String key, String label, String path, String uri, boolean root, boolean directory, String parentKey) {
+        Entry(String key, String label, String path, String uri, boolean root) {
+            this(key, label, path, uri, root, true, "");
+        }
         static Entry from(FileStore.Node node) {
+            return from(node, null);
+        }
+        static Entry from(FileStore.Node node, FileStore.Node parent) {
             String label = node.file != null && node.path().equals(Environment.getExternalStorageDirectory().getAbsolutePath())
                     ? "内部存储" : node.name;
-            return new Entry(node.key(), label, node.path(), node.uri == null ? "" : node.uri.toString(), node.root);
+            return new Entry(node.key(), label, node.path(), node.uri == null ? "" : node.uri.toString(), node.root,
+                    node.directory, parent == null ? "" : parent.key());
         }
         String displayPath() { return uri.isEmpty() ? path : uri; }
         FileStore.Node resolve(FileStore store) throws IOException {
+            if (!directory) return store.fromKey(key);
             if (key.startsWith("zip:")) return store.fromKey(key);
             if (!uri.isEmpty()) return store.document(Uri.parse(uri));
-            FileStore.Node directory = RootAccess.automatic(FileStore.directory(new File(path), root));
-            if (!directory.root && !directory.file.isDirectory()) throw new IOException("目录不存在或无访问权限：" + path);
-            return directory;
+            File directory = new File(path);
+            return StorageNavigation.jump(directory);
+        }
+        Destination destination(FileStore store) throws IOException {
+            if (directory) return new Destination(resolve(store), null, null);
+            FileStore.Node parent;
+            if (!parentKey.isEmpty()) {
+                parent = store.fromKey(parentKey);
+            } else parent = store.parent(resolve(store));
+            if (parent == null) throw new IOException("此文件没有可定位的上级目录");
+            if (parent.file != null) parent = StorageNavigation.jump(parent.file);
+            String name = path.substring(path.lastIndexOf('/') + 1);
+            return new Destination(parent, key, name);
         }
     }
     private final SharedPreferences preferences;
+    private final Context context;
     DirectoryPlaces(Context context) {
+        this.context = context.getApplicationContext();
         preferences = context.getSharedPreferences("directory-places", Context.MODE_PRIVATE);
         if (!preferences.contains("bookmarks")) {
             List<Entry> defaults = new ArrayList<>();
             File base = Environment.getExternalStorageDirectory();
-            for (String name : new String[]{"Download", "Documents"})
-                defaults.add(Entry.from(FileStore.directory(new File(base, name), false)));
+            for (String path : new String[]{
+                    "/storage/emulated/0/Android/data/com.tencent.mobileqq/Tencent/QQfile_recv",
+                    "/storage/emulated/0/Download", "/data/adb",
+                    "/storage/emulated/0/Android/data/tw.nekomimi.nekogram/files/Telegram/Telegram Files",
+                    new File(base, "Documents").getPath()})
+                defaults.add(Entry.from(FileStore.directory(new File(path), path.equals("/data/adb"))));
             save("bookmarks", defaults);
         }
     }
@@ -45,7 +70,7 @@ final class DirectoryPlaces {
                 String key = item.optString("key"), path = item.optString("path");
                 if (key.isEmpty() || path.isEmpty()) continue;
                 entries.add(new Entry(key, item.optString("label", path), path,
-                        item.optString("uri"), item.optBoolean("root")));
+                        item.optString("uri"), item.optBoolean("root"), item.optBoolean("directory", true), item.optString("parent")));
             }
         } catch (JSONException ignored) { }
         return entries;
@@ -60,13 +85,14 @@ final class DirectoryPlaces {
     void bookmark(Entry entry) {
         List<Entry> items = entries(true);
         if (items.stream().anyMatch(e -> e.key.equals(entry.key))) return;
-        items.add(entry); save("bookmarks", items);
+        if (FileManagerSettings.prefs(context).getBoolean("bookmarks-top", false)) items.add(0, entry); else items.add(entry);
+        save("bookmarks", items);
     }
     void rename(String key, String label) {
         List<Entry> items = entries(true);
         for (int i = 0; i < items.size(); i++) {
             Entry old = items.get(i);
-            if (old.key.equals(key)) items.set(i, new Entry(old.key, label, old.path, old.uri, old.root));
+            if (old.key.equals(key)) items.set(i, new Entry(old.key, label, old.path, old.uri, old.root, old.directory, old.parentKey));
         }
         save("bookmarks", items);
     }
@@ -89,7 +115,8 @@ final class DirectoryPlaces {
         for (Entry entry : items) {
             try {
                 array.put(new JSONObject().put("key", entry.key).put("label", entry.label)
-                        .put("path", entry.path).put("uri", entry.uri).put("root", entry.root));
+                        .put("path", entry.path).put("uri", entry.uri).put("root", entry.root)
+                        .put("directory", entry.directory).put("parent", entry.parentKey));
             } catch (JSONException e) { throw new IllegalStateException(e); }
         }
         preferences.edit().putString(key, array.toString()).apply();

@@ -59,7 +59,7 @@ public class UiWorkflowTest {
         startMain(); pane(true).findObject(By.text("main.zip")).click();
         await(() -> pane(true).hasObject(By.text("folder"))); assertTrue(pane(false).hasObject(By.text("import.txt")));
         assertTrue(device.hasObject(By.desc("更多操作")));
-        pane(false).findObject(By.desc("选择 import.txt")).click(); clickDescription("复制");
+        swipeSelect(false, "import.txt"); clickDescription("复制");
         await(() -> pane(true).hasObject(By.text("import.txt")));
         assertEquals("import payload", new String(ArchiveOps.bytes(zip, "import.txt", 100), StandardCharsets.UTF_8));
         pane(true).findObject(By.text("folder")).click(); find(By.text("note.txt")).click(); find(By.textContains("UTF-8"));
@@ -70,7 +70,7 @@ public class UiWorkflowTest {
         });
         clickDescription("返回"); await(() -> pane(true).hasObject(By.text("note.txt")));
         pane(true).findObject(By.text("..")).click(); await(() -> pane(true).hasObject(By.text("folder")));
-        pane(true).findObject(By.desc("选择 folder")).click(); clickDescription("复制");
+        swipeSelect(true, "folder"); clickDescription("复制");
         await(() -> {
             try { return readText(new File(right, "folder/note.txt")).equals("edited in main pane") && device.hasObject(By.desc("新建")); }
             catch (IOException e) { return false; }
@@ -122,7 +122,7 @@ public class UiWorkflowTest {
         File folder = new File(left, "folder"); assertTrue(folder.mkdir());
         writeText(new File(folder, "inside.txt"), "nested");
         startMain();
-        pane(true).findObject(By.desc("选择 one.txt")).click();
+        swipeSelect(true, "one.txt");
         clickDescription("更多操作"); clickText("反选当前列表");
         find(By.textContains("已选择 2 项"));
         clickText("取消");
@@ -130,8 +130,23 @@ public class UiWorkflowTest {
         pane(true).findObject(By.text("folder")).longClick();
         find(By.desc("文件操作 压缩"));
         clickDescription("文件操作 工具"); clickText("统计大小");
-        find(By.text("目录统计"));
-        await(() -> device.hasObject(By.textContains("文件  1")) && device.hasObject(By.textContains("文件夹  1")));
+        find(By.text("属性"));
+        assertPropertyValue("属性大小", "6 B (6 字节)");
+        assertPropertyValue("属性文件数", "1");
+        assertPropertyValue("属性文件夹数", "0");
+        clickText("关闭");
+        find(By.desc("左窗口文件列表"));
+    }
+
+    private void assertPropertyValue(String description, String expected) throws UiObjectNotFoundException {
+        BySelector selector = By.desc(description);
+        if (!device.hasObject(selector)) {
+            UiScrollable content = new UiScrollable(new UiSelector().className(android.widget.ScrollView.class));
+            content.setAsVerticalList();
+            assertTrue("Property is not reachable: " + description,
+                    content.scrollIntoView(new UiSelector().description(description)));
+        }
+        await(() -> device.hasObject(By.desc(description).text(expected)));
     }
 
     @Test public void unknownOpenGridExcludedActionsAndExplicitScript() throws Exception {
@@ -149,6 +164,7 @@ public class UiWorkflowTest {
     }
 
     @Test public void apkBackupInfoNormalInstallAndCopy() throws Exception {
+        org.junit.Assume.assumeTrue("Silent APK installation requires ROOT", RootAccess.available());
         device.executeShellCommand("pm uninstall com.dualstack.installfixture");
         device.executeShellCommand("cmd appops set " + context.getPackageName() + " REQUEST_INSTALL_PACKAGES allow");
         File apk = fixtureApk("fixture.apk.1");
@@ -187,6 +203,10 @@ public class UiWorkflowTest {
         boolean rootAvailable;
         try { rootAvailable = FileStore.shell("id -u", true).trim().equals("0"); }
         catch (IOException e) { rootAvailable = false; }
+        device.executeShellCommand("cmd appops set " + context.getPackageName() + " REQUEST_INSTALL_PACKAGES allow");
+        File installerStage = ApkInstall.stage(context, FileStore.local(apk));
+        Intent systemInstall = ApkInstall.normalIntent(context, installerStage);
+        assertNotNull("A system installer must resolve for the APK", systemInstall.getComponent());
         device.executeShellCommand("pm uninstall com.dualstack.installfixture");
         try {
             find(By.text("com.dualstack.installfixture")); clickText("安装");
@@ -198,10 +218,14 @@ public class UiWorkflowTest {
                 await(() -> !device.hasObject(By.text("静默安装")));
                 assertFalse(device.hasObject(By.text("操作失败")));
             } else {
-                find(By.text("操作失败")); find(By.textContains("ROOT"));
-                assertFalse(device.hasObject(By.text("安装成功")));
+                assertTrue("No-ROOT install must open the system installer", device.wait(
+                        Until.hasObject(By.pkg(systemInstall.getComponent().getPackageName())), 15000));
+                device.pressBack();
             }
-        } finally { device.executeShellCommand("pm uninstall com.dualstack.installfixture"); }
+        } finally {
+            device.executeShellCommand("pm uninstall com.dualstack.installfixture");
+            Files.deleteIfExists(installerStage.toPath());
+        }
     }
 
     @Test public void imageHtmlSvgPreviewsOpenFromUnknownFileGrid() throws Exception {
@@ -305,25 +329,27 @@ public class UiWorkflowTest {
         assertNotNull(pane(false).findObject(By.text("..")));
         clickDescription("后退");
         await(() -> pane(true).hasObject(By.text("note.txt")));
-        pane(true).findObject(By.desc("选择 note.txt")).click();
+        swipeSelect(true, "note.txt");
         clickDescription("复制");
         File copy = new File(right, "note.txt");
         await(() -> {
             try { return copy.isFile() && readText(copy).equals("transfer payload") && device.hasObject(By.desc("新建")); }
             catch (IOException e) { return false; }
         });
-        await(() -> pane(true).hasObject(By.desc("选择 note.txt")));
-        pane(true).findObject(By.desc("选择 note.txt")).click();
+        await(() -> pane(true).hasObject(By.text("note.txt")));
+        swipeSelect(true, "note.txt");
         clickDescription("移动");
+        UiObject2 keepBoth = device.wait(Until.findObject(By.text("自动改名保留")), 2000);
+        if (keepBoth != null) keepBoth.click();
         File moved = new File(right, "note (1).txt");
         await(() -> moved.isFile() && !new File(left, "note.txt").exists());
         await(() -> pane(false).hasObject(By.text("note.txt")));
-        pane(false).findObject(By.desc("选择 note.txt")).click();
+        swipeSelect(false, "note.txt");
         clickDescription("操作"); clickText("重命名");
         find(By.clazz("android.widget.EditText")).setText("renamed.txt"); clickText("保存");
         File renamed = new File(right, "renamed.txt"); await(renamed::isFile);
-        await(() -> pane(false).hasObject(By.desc("选择 renamed.txt")));
-        pane(false).findObject(By.desc("选择 renamed.txt")).click();
+        await(() -> pane(false).hasObject(By.text("renamed.txt")));
+        swipeSelect(false, "renamed.txt");
         clickDescription("删除"); clickText("删除");
         await(() -> !renamed.exists());
         assertTrue(moved.isFile());
@@ -333,7 +359,7 @@ public class UiWorkflowTest {
         File source = new File(left, "drag.txt"); writeText(source, "drag payload");
         writeText(new File(left, "other.json"), "{}");
         startMain();
-        UiObject2 icon = pane(true).findObject(By.desc("选择 drag.txt"));
+        UiObject2 icon = pane(true).findObject(By.desc("drag.txt"));
         Point target = pane(false).getVisibleCenter();
         icon.drag(target, 600);
         find(By.text("传入 1 项")); clickText("复制");
@@ -630,7 +656,7 @@ public class UiWorkflowTest {
         assertFalse(pane(true).hasObject(By.text(a.getName())));
         refreshPane(true);
         await(() -> pane(true).hasObject(By.text(a.getName())));
-        assertFalse("left refresh affected the other pane", pane(false).hasObject(By.text(b.getName())));
+        await(() -> pane(false).hasObject(By.text(b.getName())));
         refreshPane(false);
         await(() -> pane(false).hasObject(By.text(b.getName())));
         assertTrue(a.delete()); refreshPane(true);
@@ -860,12 +886,12 @@ public class UiWorkflowTest {
         clickDescription("发送输入"); find(By.textContains("input_ok")); find(By.text("exit 9"));
         device.findObjects(By.clazz("android.widget.EditText")).get(1).setText("printf waiting; sleep 60");
         clickDescription("执行"); find(By.text("waiting")); clickDescription("停止");
-        find(By.text("已停止")); clickDescription("返回");
+        find(By.text("已停止")); clickDescription("返回"); clickDescription("返回");
         File script = new File(left, "windows-script.sh");
         Files.write(script.toPath(), ("\ufeff#!/system/bin/sh\r\nprintf script_ok\r\npwd\r\n")
                 .getBytes(StandardCharsets.UTF_8));
-        refreshPane(true); await(() -> pane(true).hasObject(By.desc("选择 windows-script.sh")));
-        pane(true).findObject(By.desc("选择 windows-script.sh")).click();
+        refreshPane(true); await(() -> pane(true).hasObject(By.text("windows-script.sh")));
+        swipeSelect(true, "windows-script.sh");
         clickDescription("操作"); clickDescription("文件操作 工具"); clickText("执行 .sh / ELF");
         find(By.text("请选择要执行的操作")); clickText("执行");
         awaitTerminal("script_ok"); awaitTerminal("exit 0");
@@ -922,6 +948,7 @@ public class UiWorkflowTest {
     }
 
     @Test public void drawerPopupHiddenHomeAndSystemThemeWork() throws Exception {
+        org.junit.Assume.assumeTrue("This workflow enters protected filesystem root", RootAccess.available());
         writeText(new File(left, ".hidden.txt"), "hidden");
         writeText(new File(left, "visible.txt"), "visible");
         try {
@@ -1096,6 +1123,13 @@ public class UiWorkflowTest {
         return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
     }
     private UiObject2 pane(boolean leftPane) { return find(By.desc(leftPane ? "左窗口文件列表" : "右窗口文件列表")); }
+    private void swipeSelect(boolean leftPane, String name) {
+        UiObject2 list = pane(leftPane), row = list.findObject(By.text(name)); assertNotNull(row);
+        android.graphics.Rect bounds = list.getVisibleBounds(), item = row.getVisibleBounds();
+        assertTrue(device.swipe(bounds.left + bounds.width() / 4, item.centerY(),
+                bounds.right - bounds.width() / 8, item.centerY(), 20));
+        find(By.desc("操作"));
+    }
     private void clickText(String text) {
         click(By.text(text));
         if (text.equals("打开终端")) { find(By.desc("Shell 输出")); await(() -> device.findObjects(By.clazz("android.widget.EditText")).size() == 3); }

@@ -92,12 +92,19 @@ public class AppDirectoryIconsInstrumentedTest {
     @Test public void appBadgesAppearOnBothPanesAndHideWhileSelected() {
         await(() -> badgeVisible(true, context.getPackageName()) && badgeVisible(false, context.getPackageName()));
         assertFalse(badgeVisible(true, missing)); assertFalse(badgeVisible(true, "ordinary-folder"));
-        find(By.desc("左窗口文件列表")).findObject(By.desc("选择 " + context.getPackageName())).click();
+        swipeSelect(context.getPackageName());
         find(By.desc("取消")); await(() -> !badgeVisible(true, context.getPackageName()));
         find(By.desc("取消")).click(); await(() -> badgeVisible(true, context.getPackageName()));
         File evidence = new File(context.getExternalFilesDir(null), "app-icons-tablet-evidence");
         assertTrue(evidence.isDirectory() || evidence.mkdirs());
         assertTrue(device.takeScreenshot(new File(evidence, "package-directory-badges.png")));
+    }
+    private void swipeSelect(String name) {
+        UiObject2 list = find(By.desc("左窗口文件列表")), row = list.findObject(By.text(name)); assertNotNull(row);
+        android.graphics.Rect bounds = list.getVisibleBounds(), item = row.getVisibleBounds();
+        assertTrue(device.swipe(bounds.left + bounds.width() / 4, item.centerY(),
+                bounds.right - bounds.width() / 8, item.centerY(), 20));
+        find(By.desc("取消"));
     }
 
     @Test public void recycledRowsNeverKeepThePreviousPackageIcon() {

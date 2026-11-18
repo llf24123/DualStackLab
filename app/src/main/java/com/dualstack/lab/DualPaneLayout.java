@@ -22,9 +22,9 @@ final class DualPaneLayout extends LinearLayout {
         edge = w / 2;
         spread = Ui.dp(getContext(), 5);
         light = new LinearGradient(edge - spread, 0, edge, 0,
-                new int[]{0x00000000, 0x04000000, 0x0d000000}, null, Shader.TileMode.CLAMP);
+                new int[]{0x00000000, 0x10000000, 0x39000000}, null, Shader.TileMode.CLAMP);
         dark = new LinearGradient(edge - spread, 0, edge, 0,
-                new int[]{0x00000000, 0x12000000, 0x30000000}, null, Shader.TileMode.CLAMP);
+                new int[]{0x00000000, 0x22000000, 0x65000000}, null, Shader.TileMode.CLAMP);
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {

@@ -92,6 +92,29 @@ public class SharedStorageTransferInstrumentedTest {
         assertTrue(new File(movedFolder.file, "child").isDirectory()); assertFalse(folder.exists());
     }
 
+    @Test public void crossDeviceMoveCopiesVerifiedBytesBeforeRemovingSource() throws Exception {
+        File source = Files.createTempFile(context.getCacheDir().toPath(), "cross-device-", ".bin").toFile();
+        File destination = new File(context.getExternalFilesDir(null), work.getName() + "-move");
+        try {
+            Files.write(source.toPath(), payload);
+            assertTrue(destination.mkdir());
+            Assume.assumeTrue("Requires distinct data and external devices",
+                    android.system.Os.stat(source.getPath()).st_dev != android.system.Os.stat(destination.getPath()).st_dev);
+            RootMutations.Session helper = new RootMutations.Session(context, false);
+            set(RootMutations.class, "cached", helper); set(RootMutations.class, "cachedRoot", true);
+            FileStore.Node parent = FileStore.directory(destination, true);
+            FileStore.Node output = store.copy(FileStore.local(source, true), parent, true, names(parent));
+            assertFalse(source.exists());
+            assertArrayEquals(payload, Files.readAllBytes(output.file.toPath()));
+            assertEquals(FileStore.local(output.file).identity, output.identity);
+            assertArrayEquals(new String[]{output.file.getName()}, destination.list());
+        } finally {
+            RootAccess.reset();
+            Files.deleteIfExists(source.toPath());
+            store.delete(FileStore.local(destination));
+        }
+    }
+
     @Test public void measureSmallSharedTransfers() throws Exception {
         boolean legacy = InstrumentationRegistry.getArguments().getString("legacyHelper", "false").equals("true");
         File archive = archive(), copied = new File(work, "copied"), moved = new File(work, "moved");

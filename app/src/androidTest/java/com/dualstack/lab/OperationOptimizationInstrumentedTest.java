@@ -131,6 +131,17 @@ public class OperationOptimizationInstrumentedTest {
         assertEquals("A", entry(target, "a (1)"));
         assertEquals("B", entry(target, "b"));
     }
+    @Test public void movingIntoNestedArchiveVerifiesTheFreshPublishedMember() throws Exception {
+        File source = zip("nested-move-source.zip", Map.of("moved.txt", "moved bytes", "keep.txt", "kept"));
+        File inner = zip("nested-move-inner.zip", Map.of("inside.txt", "inside"));
+        File sibling = file(work, "sibling.txt", "sibling"); File outer = new File(work, "nested-move-outer.zip");
+        ArchiveOps.pack(store, List.of(FileStore.local(inner), FileStore.local(sibling)), outer);
+        FileStore.Node embedded = member(FileStore.local(outer), inner.getName());
+        List<FileStore.Node> moved = store.copyAll(List.of(member(FileStore.local(source), "moved.txt")),
+                FileStore.archiveNode(embedded, "", true, 0, 0), true);
+        try (InputStream input = store.read(moved.get(0))) { assertEquals("moved bytes", new String(input.readAllBytes(), StandardCharsets.UTF_8)); }
+        assertEquals(List.of("keep.txt"), ArchiveOps.entryNames(source)); assertEquals("sibling", entry(outer, "sibling.txt"));
+    }
     @Test public void cancelledArchiveCopyKeepsCompletedOutputAndSource() throws Exception {
         File archive = zip("copy-out.zip", Map.of("a", "A", "b", "B"));
         FileStore.Node container = FileStore.local(archive);

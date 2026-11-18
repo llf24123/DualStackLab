@@ -76,7 +76,21 @@ public class SearchActivity extends LabActivity {
         ListView list = new ListView(this); list.setContentDescription("搜索结果列表"); list.setDivider(null);
         adapter = new ResultAdapter(); list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, position, id) -> open(nodes.get(position)));
-        list.setOnItemLongClickListener((parent, view, position, id) -> { copyPath(nodes.get(position)); return true; });
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            FileStore.Node node = nodes.get(position);
+            SearchJob.Hit hit = job == null ? null : job.hit(node);
+            if (hit == null || hit.line() < 1) copyPath(node);
+            else new android.app.AlertDialog.Builder(this).setTitle(node.name)
+                    .setItems(new String[]{"打开命中行（第 " + hit.line() + " 行）", "复制路径"}, (dialog, item) -> {
+                        if (item == 1) copyPath(node);
+                        else {
+                            Intent editor = new Intent(this, EditorActivity.class).putExtra("searchHitLine", hit.line());
+                            node.put(editor);
+                            startActivity(editor);
+                        }
+                    }).show();
+            return true;
+        });
         frame.addView(list, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout placeholder = Ui.column(this); placeholder.setPadding(Ui.dp(this, 20), Ui.dp(this, 24), Ui.dp(this, 20), 0);
         empty = Ui.text(this, "", 14, Ui.MUTED); empty.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -214,11 +228,13 @@ public class SearchActivity extends LabActivity {
         }
         if (recent.isEmpty()) return;
         LinearLayout heading = Ui.row(this);
-        heading.addView(Ui.text(this, "最近搜索", 13, Ui.MUTED), new LinearLayout.LayoutParams(0, Ui.dp(this, 36), 1));
+        heading.addView(Ui.text(this, "最近搜索", 13, Ui.MUTED), new LinearLayout.LayoutParams(0, -2, 1));
         TextView clear = Ui.text(this, "清除", 13, Ui.ACCENT); clear.setGravity(Gravity.CENTER);
-        clear.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 4), 0); clear.setBackground(Ui.ripple(Ui.SURFACE));
+        clear.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+        clear.setMinWidth(Ui.dp(this, 48)); clear.setMinHeight(Ui.dp(this, 48)); clear.setFocusable(true);
+        clear.setContentDescription("清除搜索历史"); clear.setBackground(Ui.ripple(Ui.SURFACE));
         clear.setOnClickListener(v -> { preferences.edit().remove("history").apply(); showHistory(); });
-        heading.addView(clear, new LinearLayout.LayoutParams(-2, Ui.dp(this, 36)));
+        heading.addView(clear, new LinearLayout.LayoutParams(-2, -2));
         history.addView(heading);
         for (String value : recent) {
             LinearLayout row = Ui.row(this); row.setBackground(Ui.ripple(Ui.SURFACE));
@@ -261,7 +277,7 @@ public class SearchActivity extends LabActivity {
                 + (state.error() == null ? "" : " · " + state.error()));
         history.removeAllViews();
         empty.setText(running ? "正在查找“" + job.query + "”…" : "没有找到“" + job.query + "”" +
-                (job.contents ? "\n内容搜索只检查常见文本文件" : "\n可改用内容搜索或关闭区分大小写"));
+                (job.contents ? "\n仅检查常见文本文件，大文件按行匹配" : "\n可改用内容搜索或关闭区分大小写"));
     }
     private void open(FileStore.Node node) {
         Intent intent = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);

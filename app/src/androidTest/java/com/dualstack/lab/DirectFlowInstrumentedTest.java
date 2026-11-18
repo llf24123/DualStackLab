@@ -83,18 +83,23 @@ public class DirectFlowInstrumentedTest {
     @Test public void workerStartsBeforeProgressAndRecreationClosesItsOldWindow() throws Exception {
         CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1), ended = new CountDownLatch(1);
         AtomicBoolean secondJobRan = new AtomicBoolean();
+        MainActivity[] previous = {null};
         screen = ActivityScenario.launch(MainActivity.class);
         try {
-            screen.onActivity(activity -> mutate(activity, () -> {
+            screen.onActivity(activity -> { previous[0] = activity; mutate(activity, () -> {
                 started.countDown();
                 try { assertTrue(release.await(15, TimeUnit.SECONDS)); return true; }
                 finally { ended.countDown(); }
-            }));
+            }); });
             assertTrue("The file job must begin immediately", started.await(2, TimeUnit.SECONDS));
             find(By.text("正在处理"));
             screen.recreate();
-            find(By.desc("左窗口文件列表"));
-            assertFalse(device.hasObject(By.text("正在处理")));
+            // A running operation now reattaches its progress to the recreated page.
+            // The destroyed page must release its own window without releasing the writer lock.
+            find(By.text("正在处理"));
+            assertTrue(previous[0].isDestroyed());
+            assertNull(Iteration38InstrumentedTest.field(previous[0], "closeMutation"));
+            screen.onActivity(activity -> assertNotNull(Iteration38InstrumentedTest.field(activity, "closeMutation")));
             screen.onActivity(activity -> mutate(activity, () -> { secondJobRan.set(true); return true; }));
             SystemClock.sleep(100);
             assertFalse("Recreation must not permit concurrent file writers", secondJobRan.get());
@@ -125,7 +130,9 @@ public class DirectFlowInstrumentedTest {
             device.pressBack();
             await(() -> shell.getState() == androidx.lifecycle.Lifecycle.State.DESTROYED);
             assertTrue("Closing the Shell page must keep its command alive", process[0].isAlive());
-            await(done::exists);
+            // Shell redirection creates the file before printf writes its bytes.
+            assertTrue("Detached command must finish", process[0].waitFor(10, TimeUnit.SECONDS));
+            assertTrue(done.isFile());
             assertEquals("continued", new String(Files.readAllBytes(done.toPath()), StandardCharsets.UTF_8));
         }
     }
@@ -160,13 +167,17 @@ public class DirectFlowInstrumentedTest {
     }
     private void select() {
         UiObject2 pane = find(By.desc("左窗口文件列表"));
-        UiObject2 item = pane.findObject(By.desc("选择 item.txt"));
+        UiObject2 item = pane.findObject(By.text("item.txt"));
         long until = SystemClock.uptimeMillis() + 10000;
         while (item == null && SystemClock.uptimeMillis() < until) {
             SystemClock.sleep(40); pane = find(By.desc("左窗口文件列表"));
-            item = pane.findObject(By.desc("选择 item.txt"));
+            item = pane.findObject(By.text("item.txt"));
         }
-        assertNotNull(item); item.click(); find(By.desc("操作")).click();
+        assertNotNull(item);
+        android.graphics.Rect bounds = pane.getVisibleBounds(), row = item.getVisibleBounds();
+        assertTrue(device.swipe(bounds.left + bounds.width() / 4, row.centerY(),
+                bounds.right - bounds.width() / 8, row.centerY(), 20));
+        find(By.desc("操作")).click();
     }
     private UiObject2 find(BySelector selector) {
         UiObject2 item = device.wait(Until.findObject(selector), 10000);

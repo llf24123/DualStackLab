@@ -146,7 +146,8 @@ public class CoreInstrumentedTest {
         assertTrue(result.stream().anyMatch(n -> n.name.equals("linked") && n.directory && n.root));
         assertTrue(result.stream().anyMatch(n -> n.name.equals("broken") && !n.directory && n.root));
         assertTrue(result.stream().anyMatch(n -> n.name.equals("pipe|name.txt") && n.size == 9 && !n.directory));
-        assertTrue("ROOT is the default for filesystem panes", RootAccess.directory(directory, false).root);
+        assertEquals("Filesystem pane ROOT state follows available authorization", RootAccess.available(),
+                RootAccess.directory(directory, false).root);
     }
 
     @Test public void rootNamespaceOptionsPreserveCommandsAndProtectPrivateContainers() {
@@ -595,7 +596,7 @@ public class CoreInstrumentedTest {
         context.getSharedPreferences("directory-places", 0).edit().clear().commit();
         DirectoryPlaces places = new DirectoryPlaces(context);
         try {
-            assertEquals(2, places.entries(true).size()); places.clear(true);
+            assertEquals(5, places.entries(true).size()); places.clear(true);
             for (int i = 0; i < 60; i++) places.visit(FileStore.directory(new File(work, "dir" + i), false));
             assertEquals(50, places.entries(false).size());
             FileStore.Node latest = FileStore.directory(work, false);

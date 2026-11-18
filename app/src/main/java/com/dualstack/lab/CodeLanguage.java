@@ -104,6 +104,8 @@ final class CodeLanguage extends EmptyLanguage {
     }
 
     final Kind kind;
+    boolean tabs;
+    @Override public boolean useTab() { return tabs; }
     private final Analyzer analyzer;
 
     CodeLanguage() { this(Kind.GENERIC); }

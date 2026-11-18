@@ -63,7 +63,7 @@ public class SearchPresentationInstrumentedTest {
         main(() -> activity.startActivity(new Intent(activity, SearchActivity.class)));
         find(By.text(target.getName())).click();
         await(() -> ready(folder) && marked().equals(target.getPath()));
-        assertNotNull(find(By.desc("选择 " + target.getName())));
+        assertNotNull(find(By.text(target.getName())));
         main(() -> {
             Object pane = get(activity, "left");
             assertTrue(((Set<?>) get(pane, "selected")).isEmpty());
@@ -80,7 +80,7 @@ public class SearchPresentationInstrumentedTest {
 
     @Test public void tappingAnotherPaneFileClearsTheNameTint() {
         locate();
-        find(By.desc("选择 other.txt")).click();
+        find(By.desc("右窗口文件列表")).findObject(By.text("..")).click();
         await(() -> marked().isEmpty());
         main(() -> assertEquals(Ui.TEXT, findText((View) get(get(activity, "left"), "list"), target.getName()).getCurrentTextColor()));
     }
@@ -134,7 +134,7 @@ public class SearchPresentationInstrumentedTest {
     }
 
     @Test public void conditionalMenuIsCenteredAndContainsAllSevenRules() {
-        find(By.desc("选择 nested")).click(); find(By.desc("连选")).longClick();
+        swipeSelect("nested"); find(By.desc("连选")).longClick();
         for (String text : List.of("选择同一天文件", "选择同一周文件", "选择同一月文件", "选择同一年文件",
                 "按文件时间选择…", "按文件大小选择…", "按关键词选择…")) find(By.text(text));
         main(() -> {
@@ -176,7 +176,14 @@ public class SearchPresentationInstrumentedTest {
     private void locate() {
         main(() -> activity.onNewIntent(new Intent(activity, MainActivity.class).putExtra("searchResult", target.getPath())));
         await(() -> ready(folder) && marked().equals(target.getPath()));
-        find(By.desc("选择 " + target.getName()));
+        find(By.text(target.getName()));
+    }
+    private void swipeSelect(String name) {
+        UiObject2 list = find(By.desc("左窗口文件列表")), row = list.findObject(By.text(name)); assertNotNull(row);
+        android.graphics.Rect bounds = list.getVisibleBounds(), item = row.getVisibleBounds();
+        assertTrue(device.swipe(bounds.left + bounds.width() / 4, item.centerY(),
+                bounds.right - bounds.width() / 8, item.centerY(), 20));
+        find(By.desc("操作"));
     }
     private String marked() {
         String[] value = {""}; main(() -> { Object mark = get(get(activity, "left"), "marked"); value[0] = mark == null ? "" : mark.toString(); }); return value[0];

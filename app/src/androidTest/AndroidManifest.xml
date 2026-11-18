@@ -1,6 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application>
+        <activity android:name="com.dualstack.lab.OpenTargetActivity" android:label="外部验证" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <receiver android:name="com.dualstack.lab.CountingDocumentsProvider$GrantReceiver"
             android:exported="true" />
         <provider android:name="com.dualstack.lab.CountingDocumentsProvider"

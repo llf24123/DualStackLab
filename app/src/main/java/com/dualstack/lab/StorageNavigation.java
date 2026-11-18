@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.attribute.BasicFileAttributes;
 
@@ -20,6 +21,9 @@ final class StorageNavigation {
                     return location(FileStore.directory(path, false));
             } catch (NoSuchFileException | NotDirectoryException missing) {
                 // Permission failures are surfaced instead of changing to an unrelated directory.
+            } catch (AccessDeniedException denied) {
+                if (AndroidDataAccess.path(path) != null) return FileStore.directory(path, false);
+                throw denied;
             }
             path = path.getParentFile();
         }
@@ -41,21 +45,35 @@ final class StorageNavigation {
     /** Paths whose metadata the media provider owns; writes must run with the app's own identity there. */
     static boolean ordinaryStorage(File path) {
         String value = normalized(path);
-        return value.startsWith("/storage/emulated/") || value.startsWith("/storage/self/primary")
+        return value.startsWith("/storage/")
                 || value.startsWith("/mnt/user/") || value.equals("/sdcard") || value.startsWith("/sdcard/");
     }
 
     /** The app owns normal shared-storage writes; virtual ownership is supplied by the mounted filesystem. */
     static boolean appManagedStorage(File path) {
-        if (!ordinaryStorage(path) || !path.canRead() || !path.canWrite()) return false;
+        if (!ordinaryStorage(path) || otherUserStorage(path) || !path.canRead() || !path.canWrite()) return false;
         try {
             File canonical = path.getCanonicalFile();
+            if (otherUserStorage(canonical)) return false;
             // Android's Java provider does not implement Files.getFileStore. Ask the storage
             // service about the resolved volume instead of inferring ownership from a prefix.
-            return Environment.isExternalStorageEmulated(canonical);
+            return Environment.isExternalStorageEmulated(canonical) || Environment.isExternalStorageRemovable(canonical);
         } catch (IOException | IllegalArgumentException | UnsupportedOperationException | SecurityException error) {
             return false;
         }
+    }
+
+    /** All-files access belongs to one Android user, not every emulated-storage mount. */
+    static boolean otherUserStorage(File path) {
+        return otherUserStorage(path, android.os.Process.myUid() / 100000);
+    }
+    static boolean otherUserStorage(File path, int currentUser) {
+        String value = normalized(path);
+        java.util.regex.Matcher match = java.util.regex.Pattern.compile(
+                "^/(?:storage/emulated|mnt/user|mnt/runtime/(?:default|read|write|full)/emulated)/(\\d+)(?:/|$)").matcher(value);
+        if (!match.find()) return false;
+        try { return Long.parseLong(match.group(1)) != currentUser; }
+        catch (NumberFormatException invalid) { return true; }
     }
 
     static boolean storageContainer(File path) {

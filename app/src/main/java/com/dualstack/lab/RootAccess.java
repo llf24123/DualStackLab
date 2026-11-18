@@ -9,9 +9,12 @@ final class RootAccess {
     private static volatile long grantedUntil;
     private static volatile long checkedAt = -1;
     private static volatile boolean available;
+    private static volatile boolean automatic = true;
+    static void setAutomatic(boolean value) { if (automatic != value) { automatic=value; reset(); } }
 
     /** Whether su currently returns UID 0. Cached briefly so navigation stays cheap. */
     static boolean available() {
+        if (!automatic) return false;
         long now = SystemClock.elapsedRealtime();
         if (checkedAt >= 0 && now - checkedAt < 30000) return available;
         synchronized (RootAccess.class) {
@@ -29,11 +32,12 @@ final class RootAccess {
 
     /** The last probe verdict without spawning su; safe to call from the UI thread. */
     static boolean known() {
-        return checkedAt >= 0 && available;
+        return automatic && checkedAt >= 0 && available;
     }
 
     /** Filesystem directories open as ROOT by default; only unreadable paths stop the probe early. */
     static FileStore.Node directory(File path, boolean preferRoot) throws IOException {
+        if (!automatic && !preferRoot) return FileStore.directory(path, false);
         if (!preferRoot && !available()) {
             if (StorageNavigation.storageContainer(path) || readable(path)) return FileStore.directory(path, false);
         }
@@ -88,7 +92,8 @@ final class RootAccess {
         String normalized = path.toPath().toAbsolutePath().normalize().toString();
         return normalized.equals("/") || StorageNavigation.storageContainer(path) || privateDataContainer(normalized) || normalized.matches(
                 "(?:/storage/emulated/\\d+|/sdcard|/storage/self/primary|/mnt/user/\\d+/primary)"
-                        + "(?:/Android/(?:data|obb))?");
+                        + "(?:/Android/(?:data|obb))?") || normalized.matches(
+                "/storage/[^/]+|/mnt/media_rw(?:/[^/]+)?|/mnt/runtime/(?:default|read|write|full)(?:/[^/]+)?|/mnt/user(?:/\\d+(?:/[^/]+)?)?");
     }
     private static boolean restrictedStorage(File path) {
         String normalized = path.toPath().toAbsolutePath().normalize().toString();

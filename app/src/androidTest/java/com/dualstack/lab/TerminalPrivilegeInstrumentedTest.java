@@ -103,6 +103,7 @@ public class TerminalPrivilegeInstrumentedTest {
             fixtureId = fixtureCall("seed", directory).getString("id");
             assertNotNull(fixtureId);
             fixtureDirectory = DocumentsContract.buildDocumentUri(CountingDocumentsProvider.AUTHORITY, fixtureId);
+            Bundle grant=new Bundle();grant.putString("id",fixtureId);fixtureCall("grant",grant);
         }
         Bundle document = new Bundle();
         document.putString("parent", fixtureId);
@@ -110,6 +111,7 @@ public class TerminalPrivilegeInstrumentedTest {
         document.putByteArray("bytes", Files.readAllBytes(source.toPath()));
         String id = fixtureCall("seed", document).getString("id");
         assertNotNull(id);
+        Bundle grant=new Bundle();grant.putString("id",id);fixtureCall("grant",grant);
         return new FileStore(context).document(DocumentsContract.buildDocumentUri(CountingDocumentsProvider.AUTHORITY, id));
     }
 
@@ -292,11 +294,11 @@ public class TerminalPrivilegeInstrumentedTest {
 
     private void recreated() {
         State before = state();
-        File oldDirectory = before.prepared.file().getParentFile();
-        File oldPid = before.pidFile;
         scenario.recreate();
-        state();
-        await("Recreation leaked the previous prepared resources", () -> !oldDirectory.exists() && !oldPid.exists());
+        State after = state();
+        assertSame("Configuration recreation must retain the executing session", before.session, after.session);
+        assertSame("The retained session must keep its prepared executable", before.prepared, after.prepared);
+        assertEquals("The retained session must keep its PID marker", before.pidFile, after.pidFile);
     }
 
     private void closeTerminal() {

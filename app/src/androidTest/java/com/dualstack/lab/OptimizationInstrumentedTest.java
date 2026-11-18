@@ -184,12 +184,15 @@ public class OptimizationInstrumentedTest {
         } finally { RootAccess.reset(); RootDirectoryReader.close(); RootMutations.close(); }
     }
 
-    @Test public void deviceInventoryOmitsSensorsAndKeepsTwelveCommonProperties() {
+    @Test public void deviceInventoryOmitsSensorsAndKeepsRequestedCommonProperties() {
         List<DeviceInfo.Field> basic = DeviceInfo.basic(context);
         assertTrue(basic.stream().noneMatch(item -> item.section().equals("传感器") || item.section().equals("系统特性")));
         List<DeviceInfo.Field> extra = DeviceInfo.privileged();
         List<DeviceInfo.Field> properties = extra.stream().filter(item -> item.section().equals("常用系统属性")).toList();
-        assertEquals(12, properties.size());
+        assertEquals(13, properties.size());
+        assertTrue(properties.stream().anyMatch(item -> item.name().equals("ro.boot.cpuid")));
+        assertTrue(extra.stream().anyMatch(item -> item.name().equals("UFS Serial")));
+        assertTrue(basic.stream().anyMatch(item -> item.name().equals("OAID")));
         assertTrue(properties.stream().anyMatch(item -> item.name().equals("ro.serialno")));
         assertTrue(properties.stream().anyMatch(item -> item.name().equals("ro.build.fingerprint")));
         assertTrue(extra.stream().noneMatch(item -> item.section().equals("完整系统属性")));

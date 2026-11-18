@@ -10,6 +10,8 @@ import java.io.*;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -27,9 +29,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * escape through renamed ancestors. Do not describe these checks as atomic compare-and-delete.
  */
 public final class RootFileOps {
-    static final int VERSION = 2, MAX_REQUEST = 8 * 1024 * 1024, MAX_EVENT = 256 * 1024, PAYLOAD_LIMIT = 128 * 1024;
-    static final int READY = 1, PREPARED = 2, STEP = 3, OK = 4, ERROR = 5, CANCELLED = 6, READ_PAYLOAD = 7;
-    static final int CREATE = 1, RENAME = 2, MOVE = 3, DELETE = 4, CHMOD = 5, DELETE_EMPTY = 6, WRITE_EMPTY = 7;
+    static final int VERSION = 4, MAX_REQUEST = 8 * 1024 * 1024, MAX_EVENT = 256 * 1024, PAYLOAD_LIMIT = 128 * 1024;
+    static final int READY = 1, PREPARED = 2, STEP = 3, OK = 4, ERROR = 5, CANCELLED = 6, READ_PAYLOAD = 7, VERIFY = 8;
+    static final int CREATE = 1, RENAME = 2, MOVE = 3, DELETE = 4, CHMOD = 5, DELETE_EMPTY = 6, WRITE_EMPTY = 7, REPLACE = 8;
+    static final int OWNER = 9, TIMES = 10;
     static final int O_PATH = 010000000; // Linux UAPI, stable on all Android architectures.
     private static final int MAX_ITEMS = 16384, MAX_DEPTH = 256;
     // A shorter self-deadline than the client's 30s wait prevents a surviving su ART child.
@@ -57,19 +60,28 @@ public final class RootFileOps {
         final boolean directory;
         final List<Spec> items;
         final long size;
+        final Long uid, gid, modified, accessed;
         private Request(int operation, Spec source, Spec parent, String name, boolean directory, int mode, List<Spec> items) {
             this(operation, source, parent, name, directory, mode, items, -1);
         }
         private Request(int operation, Spec source, Spec parent, String name, boolean directory, int mode, List<Spec> items, long size) {
+            this(operation, source, parent, name, directory, mode, items, size, null, null, null, null);
+        }
+        private Request(int operation, Spec source, Spec parent, String name, boolean directory, int mode, List<Spec> items,
+                        long size, Long uid, Long gid, Long modified, Long accessed) {
             this.operation = operation; this.source = source; this.parent = parent; this.name = name;
             this.directory = directory; this.mode = mode; this.items = items; this.size = size;
+            this.uid = uid; this.gid = gid; this.modified = modified; this.accessed = accessed;
         }
         static Request create(Spec parent, String name, boolean directory) { return new Request(CREATE, null, parent, name, directory, 0, List.of()); }
         static Request rename(Spec source, Spec parent, String name, boolean move) { return new Request(move ? MOVE : RENAME, source, parent, name, false, 0, List.of()); }
         static Request delete(Collection<Spec> items) { return new Request(DELETE, null, null, "", false, 0, new ArrayList<>(items)); }
         static Request deleteEmpty(Collection<Spec> items) { return new Request(DELETE_EMPTY, null, null, "", false, 0, new ArrayList<>(items)); }
         static Request chmod(Spec source, int mode) { return new Request(CHMOD, source, null, "", false, mode, List.of()); }
+        static Request owner(Spec source, Long uid, Long gid) { return new Request(OWNER, source, null, "", false, 0, List.of(), -1, uid, gid, null, null); }
+        static Request times(Spec source, Long modified, Long accessed) { return new Request(TIMES, source, null, "", false, 0, List.of(), -1, null, null, modified, accessed); }
         static Request writeEmpty(Spec target, long size) { return new Request(WRITE_EMPTY, target, null, "", false, 0, List.of(), size); }
+        static Request replace(Spec target, long size, String expected) { return new Request(REPLACE, target, null, expected, false, 0, List.of(), size); }
         byte[] encode() throws IOException {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream out = new DataOutputStream(bytes)) {
@@ -81,7 +93,10 @@ public final class RootFileOps {
                         if (items.size() > MAX_ITEMS) throw new IOException("删除批次超过 16384 项");
                         out.writeInt(items.size()); for (Spec spec : items) spec.write(out); break;
                     case CHMOD: source.write(out); out.writeInt(mode); break;
+                    case OWNER: source.write(out); optionalLong(out, uid); optionalLong(out, gid); break;
+                    case TIMES: source.write(out); optionalLong(out, modified); optionalLong(out, accessed); break;
                     case WRITE_EMPTY: source.write(out); out.writeLong(size); break;
+                    case REPLACE: source.write(out); out.writeLong(size); out.writeUTF(name); break;
                     default: throw new IOException("未知操作");
                 }
             }
@@ -96,7 +111,10 @@ public final class RootFileOps {
                     case CREATE: result = create(Spec.read(in), in.readUTF(), in.readBoolean()); break;
                     case RENAME: case MOVE: result = rename(Spec.read(in), Spec.read(in), in.readUTF(), operation == MOVE); break;
                     case CHMOD: result = chmod(Spec.read(in), in.readInt()); break;
+                    case OWNER: result = owner(Spec.read(in), optionalLong(in), optionalLong(in)); break;
+                    case TIMES: result = times(Spec.read(in), optionalLong(in), optionalLong(in)); break;
                     case WRITE_EMPTY: result = writeEmpty(Spec.read(in), in.readLong()); break;
+                    case REPLACE: result = replace(Spec.read(in), in.readLong(), in.readUTF()); break;
                     case DELETE: case DELETE_EMPTY:
                         int count = in.readInt(); if (count < 0 || count > MAX_ITEMS) throw new IOException("无效批次数量");
                         List<Spec> items = new ArrayList<>(count);
@@ -108,6 +126,8 @@ public final class RootFileOps {
                 return result;
             }
         }
+        private static void optionalLong(DataOutputStream out, Long value) throws IOException { out.writeBoolean(value != null); if (value != null) out.writeLong(value); }
+        private static Long optionalLong(DataInputStream in) throws IOException { return in.readBoolean() ? in.readLong() : null; }
     }
 
     static final class Result {
@@ -148,7 +168,7 @@ public final class RootFileOps {
                         pid = in.readInt(); uid = in.readInt(); break;
                     case PREPARED: case STEP: case ERROR: text = in.readUTF(); break;
                     case OK: if (in.readBoolean()) result = Result.read(in); break;
-                    case CANCELLED: case READ_PAYLOAD: break;
+                    case CANCELLED: case READ_PAYLOAD: case VERIFY: break;
                     default: throw new IOException("未知 ROOT 响应");
                 }
                 if (in.available() != 0) throw new IOException("ROOT 响应边界损坏");
@@ -210,17 +230,42 @@ public final class RootFileOps {
     private interface ProgressGate { void step(String name) throws IOException; }
 
     /** Local shared-storage entry points never enter chmod or credential switching paths. */
+    static final class SharedPreparationFailure extends IOException {
+        SharedPreparationFailure(String path, Exception cause) { super("应用挂载视图无法固定共享目录：" + path + "\n" + cause.getMessage(), cause); }
+    }
     static Result createShared(Request request) throws IOException {
         if (request.operation != CREATE) throw new IOException("本地创建请求类型错误");
         try (Scope scope = new Scope()) {
-            return new Prepared(request, scope).create(Tasks.Progress::step, true);
-        } catch (ErrnoException error) { throw new IOException(error); }
+            Prepared prepared;
+            try { prepared = new Prepared(request, scope, true); }
+            catch (IOException | ErrnoException error) { throw new SharedPreparationFailure(request.parent.path, error); }
+            // After preparation, no failure is eligible for an elevated retry: a name may exist.
+            return prepared.create(Tasks.Progress::step, true);
+        } catch (ErrnoException error) {
+            throw new IOException("共享目录创建失败：" + request.parent.path + "\n" + error.getMessage(), error);
+        }
     }
     static Result moveShared(Request request) throws IOException {
+        return moveShared(request, Os::rename);
+    }
+    interface Renamer { void rename(String source, String destination) throws ErrnoException; }
+    interface Linker { void link(String source, String destination) throws ErrnoException; }
+    static Result moveShared(Request request, Renamer renamer) throws IOException {
         if (request.operation != MOVE) throw new IOException("本地移动请求类型错误");
+        return renameLocal(request, renamer, Os::link);
+    }
+    static Result renameLocal(Request request, Renamer renamer, Linker linker) throws IOException {
+        if (request.operation != MOVE && request.operation != RENAME) throw new IOException("本地重命名请求类型错误");
+        try (Scope scope = new Scope()) {
+            return new Prepared(request, scope).rename(Tasks.Progress::step, renamer, linker);
+        } catch (ErrnoException error) { throw new IOException(error); }
+    }
+    /** Same descriptor and identity checks as the helper, using only the application's own UID. */
+    static Result attributesLocal(Request request) throws IOException {
+        if (request.operation != OWNER && request.operation != TIMES) throw new IOException("本地属性请求类型错误");
         try (Scope scope = new Scope()) {
             return new Prepared(request, scope).run(Tasks.Progress::step);
-        } catch (ErrnoException error) { throw new IOException(error); }
+        } catch (ErrnoException error) { throw new IOException("修改属性失败：" + error.getMessage(), error); }
     }
 
     private static final class Channel implements ProgressGate {
@@ -255,6 +300,28 @@ public final class RootFileOps {
             input.readFully(buffer, 0, count);
             return count;
         }
+        void verify() throws IOException {
+            send(VERIFY, "", null);
+            boolean proceed = input.readBoolean(); touched.set(SystemClock.elapsedRealtime());
+            if (!proceed) throw new Cancelled();
+        }
+        InputStream payload() {
+            return new InputStream() {
+                final byte[] buffer = new byte[PAYLOAD_LIMIT];
+                int offset, count;
+                @Override public int read(byte[] output, int start, int length) throws IOException {
+                    if (length == 0) return 0;
+                    if (offset == count) { count = readPayload(buffer); offset = 0; }
+                    if (count == -1) return -1;
+                    int size = Math.min(length, count - offset);
+                    System.arraycopy(buffer, offset, output, start, size); offset += size; return size;
+                }
+                @Override public int read() throws IOException {
+                    if (offset == count) { count = readPayload(buffer); offset = 0; }
+                    return count == -1 ? -1 : buffer[offset++] & 255;
+                }
+            };
+        }
     }
 
     private static final class Prepared {
@@ -265,11 +332,22 @@ public final class RootFileOps {
         final List<Entry> items = new ArrayList<>();
         final Set<String> critical;
         Prepared(Request request, Scope scope) throws IOException, ErrnoException {
+            this(request, scope, false);
+        }
+        Prepared(Request request, Scope scope, boolean sharedCreate) throws IOException, ErrnoException {
             this.request = request; this.scope = scope;
-            critical = request.operation == CREATE || request.operation == WRITE_EMPTY ? Collections.emptySet() : criticalIdentities();
+            critical = request.operation == CREATE || request.operation == WRITE_EMPTY || request.operation == REPLACE
+                    || request.operation == OWNER || request.operation == TIMES ? Collections.emptySet() : criticalIdentities();
             switch (request.operation) {
                 case CREATE:
-                    checkName(request.name); parent = pinDirectory(request.parent, scope);
+                    checkName(request.name);
+                    // A scoped mount may expose /storage/emulated/0 while hiding its container.
+                    // This request already carries a ROOT-observed directory identity. Pin that
+                    // directory directly, without demanding access to /storage/emulated itself.
+                    if (sharedCreate) {
+                        if (request.parent.directoryIdentity == null) throw new IOException("共享目录缺少身份信息");
+                        parent = rawDirectory(normalized(request.parent.path), request.parent.directoryIdentity, scope);
+                    } else parent = pinDirectory(request.parent, scope);
                     absent(parent.child(request.name)); break;
                 case RENAME: case MOVE:
                     checkName(request.name); rejectProtected(request.source.path);
@@ -314,6 +392,16 @@ public final class RootFileOps {
                     requireSame(path.stat, writable.stat);
                     if (!regularOrDirectory(writable.stat)) throw new IOException("chmod 目标类型已改变");
                     break;
+                case OWNER: case TIMES:
+                    if (request.operation == OWNER) {
+                        validateOwner(request.uid, request.gid);
+                    } else validateTimes(request.modified, request.accessed);
+                    source = entry(request.source, scope);
+                    if (!regularOrDirectory(source.stat)) throw new IOException("属性修改仅支持普通文件和目录，不支持链接、设备或 FIFO");
+                    writable = scope.open(source.path(), O_PATH | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK);
+                    requireSame(source.stat, writable.stat);
+                    if (!regularOrDirectory(writable.stat)) throw new IOException("属性目标类型已改变");
+                    break;
                 case WRITE_EMPTY:
                     if (request.size < -1 || request.source.identity == null || request.source.parentIdentity == null || request.source.follows)
                         throw new IOException("新文件写入缺少固定身份或长度无效");
@@ -325,6 +413,12 @@ public final class RootFileOps {
                     writable = scope.open(empty.proc(), OsConstants.O_WRONLY | OsConstants.O_NONBLOCK);
                     requireSame(source.stat, writable.stat); requireEmpty(writable.stat); source.requireCurrent();
                     break;
+                case REPLACE:
+                    if (request.size < 0 || request.source.identity == null || request.source.parentIdentity == null
+                            || !request.name.startsWith(request.source.identity + ":")) throw new IOException("版本化写入缺少来源基线");
+                    source = entry(request.source, scope);
+                    if (!OsConstants.S_ISREG(source.stat.st_mode)) throw new IOException("保存目标不是普通文件");
+                    break;
                 default: throw new IOException("未知操作");
             }
         }
@@ -334,6 +428,14 @@ public final class RootFileOps {
                 case WRITE_EMPTY:
                     if (!(channel instanceof Channel)) throw new IOException("新文件写入需要数据通道");
                     return writeEmpty((Channel) channel);
+                case REPLACE:
+                    if (!(channel instanceof Channel)) throw new IOException("版本化写入需要数据通道");
+                    source.requireCurrent();
+                    Channel writer = (Channel) channel;
+                    File target = new File(source.path()), temporary = new File(source.parent.proc(), ".dualstack-" + UUID.randomUUID());
+                    Result result = RootWriter.write(target, temporary, request.size, request.name, writer.payload(), writer::verify);
+                    return new Result(request.source.path, result.identity, result.parentIdentity, result.directoryIdentity,
+                            result.mode, result.uid, result.gid, result.size, result.modified);
                 case CHMOD:
                     channel.step(source.name); source.requireCurrent();
                     Os.fchmod(writable.fd(), request.mode);
@@ -341,6 +443,28 @@ public final class RootFileOps {
                     if ((actual.st_mode & 07777) != request.mode)
                         throw new IOException("文件系统没有应用此权限（实际 " + Integer.toOctalString(actual.st_mode & 07777) + "）；不模拟 FUSE chmod 成功");
                     source.requireCurrent(); return new Result(request.source.path, actual, id(source.parent.stat));
+                case OWNER: case TIMES:
+                    channel.step(source.name); source.requireCurrent();
+                    if (request.operation == OWNER) {
+                        // This magic link names our O_PATH descriptor, never an untrusted pathname.
+                        // It also permits an owner to operate on a mode-000 regular file.
+                        Os.chown(writable.proc(), request.uid == null ? -1 : request.uid.intValue(),
+                                request.gid == null ? -1 : request.gid.intValue());
+                    } else {
+                        BasicFileAttributeView view = Files.getFileAttributeView(new File(writable.proc()).toPath(), BasicFileAttributeView.class);
+                        if (view == null) throw new IOException("文件系统不支持修改时间");
+                        view.setTimes(request.modified == null ? null : FileTime.fromMillis(request.modified),
+                                request.accessed == null ? null : FileTime.fromMillis(request.accessed), null);
+                    }
+                    StructStat attributes = Os.fstat(writable.fd()); requireSame(source.stat, attributes);
+                    source.requireCurrent();
+                    if (request.operation == OWNER) {
+                        if (request.uid != null && attributes.st_uid != request.uid || request.gid != null && attributes.st_gid != request.gid)
+                            throw new IOException("文件系统没有应用所选所有者/用户组，实际 UID=" + attributes.st_uid + "，GID=" + attributes.st_gid);
+                    } else if (request.modified != null && attributes.st_mtime != request.modified / 1000L
+                            || request.accessed != null && attributes.st_atime != request.accessed / 1000L)
+                        throw new IOException("文件系统没有精确应用所选时间，请刷新核对（可能仅支持较低时间精度）");
+                    return new Result(request.source.path, attributes, id(source.parent.stat));
                 case RENAME: case MOVE: return rename(channel);
                 case DELETE:
                     for (Entry item : items) remove(item, channel, 0, critical);
@@ -387,14 +511,18 @@ public final class RootFileOps {
         private Result create(ProgressGate channel, boolean appIdentity) throws IOException, ErrnoException {
             channel.step(request.name);
             String destination = parent.child(request.name);
+            // FUSE/sdcardfs and removable FAT-like filesystems synthesize owner and mode.
+            // A successful chown there is not a promise that fstat will match the parent.
+            // Classify the pinned device in THIS helper's mount namespace, never a path prefix.
+            boolean mappedOwner = appIdentity || filesystemMapsOwner(parent.stat.st_dev);
             if (request.directory) {
-                if (appIdentity) Os.mkdir(destination, 0755);
+                if (mappedOwner) Os.mkdir(destination, 0755);
                 else createDirectoryAsOwner(parent, request.name);
                 // No path-based chown, not even on a supposedly fresh mkdir result.
                 try (Scope opened = new Scope()) {
                     Handle directory = opened.open(destination, O_PATH | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK);
                     StructStat actual = directory.stat;
-                    if (!OsConstants.S_ISDIR(actual.st_mode) || !appIdentity && (actual.st_uid != parent.stat.st_uid || actual.st_gid != parent.stat.st_gid))
+                    if (!OsConstants.S_ISDIR(actual.st_mode) || !mappedOwner && (actual.st_uid != parent.stat.st_uid || actual.st_gid != parent.stat.st_gid))
                         throw new IOException("新目录的 owner/type 不符合父目录映射；未对路径执行 chown/chmod");
                     // mkdir's mode is a request, not an explicit chmod contract. FUSE/default ACLs
                     // may map 0755 to e.g. 2770; return the actual mode rather than reject or fake it.
@@ -415,10 +543,10 @@ public final class RootFileOps {
                     if (!OsConstants.S_ISREG(file.stat.st_mode)) throw new IOException("新文件不是普通文件");
                     channel.step("created:" + request.name);
                     StructStat born = Os.fstat(file.fd()); requireSame(file.stat, born);
-                    if (!appIdentity && (born.st_uid != parent.stat.st_uid || born.st_gid != parent.stat.st_gid))
+                    if (!mappedOwner && (born.st_uid != parent.stat.st_uid || born.st_gid != parent.stat.st_gid))
                         Os.fchown(file.fd(), parent.stat.st_uid, parent.stat.st_gid);
                     StructStat actual = Os.fstat(file.fd()); requireSame(file.stat, actual);
-                    if (!OsConstants.S_ISREG(actual.st_mode) || !appIdentity && (actual.st_uid != parent.stat.st_uid || actual.st_gid != parent.stat.st_gid))
+                    if (!OsConstants.S_ISREG(actual.st_mode) || !mappedOwner && (actual.st_uid != parent.stat.st_uid || actual.st_gid != parent.stat.st_gid))
                         throw new IOException("文件系统没有应用新文件的父目录 owner 映射");
                     requireEntry(destination, actual);
                     result = new Result(join(request.parent.path, request.name), actual, id(parent.stat));
@@ -436,7 +564,13 @@ public final class RootFileOps {
             }
         }
         private Result rename(ProgressGate channel) throws IOException, ErrnoException {
-            // This fast path NEVER copies, not even when rename/link later returns EXDEV.
+            return rename(channel, Os::rename);
+        }
+        private Result rename(ProgressGate channel, Renamer renamer) throws IOException, ErrnoException {
+            return rename(channel, renamer, Os::link);
+        }
+        private Result rename(ProgressGate channel, Renamer renamer, Linker linker) throws IOException, ErrnoException {
+            // This fast path NEVER copies. EXDEV declines it after owned staging is cleaned.
             if (source.stat.st_dev != parent.stat.st_dev) {
                 if (request.operation == MOVE) return null;
                 throw new IOException("rename 不能跨文件系统");
@@ -444,13 +578,15 @@ public final class RootFileOps {
             channel.step(source.name); source.requireCurrent();
             String destination = parent.child(request.name);
             absent(destination);
+            boolean mappedOwner = filesystemMapsOwner(source.stat.st_dev);
             boolean hardlinked = false;
-            if (OsConstants.S_ISREG(source.stat.st_mode)) {
-                try { Os.link(source.path(), destination); hardlinked = true; }
+            // Shared-storage mounts do not support real hardlinks. Use the guarded rename
+            // path directly; failed link implementations may still leave a destination entry.
+            if (OsConstants.S_ISREG(source.stat.st_mode) && !mappedOwner) {
+                try { linker.link(source.path(), destination); hardlinked = true; }
                 catch (ErrnoException error) {
                     if (error.errno == OsConstants.EXDEV && request.operation == MOVE) return null;
-                    if (error.errno != OsConstants.EPERM && error.errno != OsConstants.EACCES && error.errno != OsConstants.EOPNOTSUPP
-                            && error.errno != OsConstants.ENOSYS && error.errno != OsConstants.EMLINK) throw error;
+                    if (!canRenameAfterLinkFailure(error.errno)) throw error;
                 }
             }
             if (hardlinked) {
@@ -466,23 +602,52 @@ public final class RootFileOps {
             boolean published = false;
             try {
                 source.requireCurrent(); requireEntry(destination, reservation);
-                try { Os.rename(source.path(), destination); }
-                catch (ErrnoException error) {
-                    // A reservation already existed: do NOT report the zero-mutation null verdict.
-                    // Same-dev EXDEV (e.g. distinct bind mounts) is an explicit safe failure instead.
-                    throw error;
+                try {
+                    renamer.rename(source.path(), destination);
+                    published = true;
                 }
-                published = true;
-                requireEntry(destination, source.stat);
-                return resultAt(destination);
+                catch (ErrnoException error) {
+                    // Android/data mount views can share st_dev while rename still returns EXDEV.
+                    // Cross-user FUSE also reports ERANGE when it cannot remap ownership.
+                    // Only MOVE may decline the fast path, after the finally block removes our reservation.
+                    if (request.operation != MOVE || error.errno != OsConstants.EXDEV
+                            && !(error.errno == OsConstants.ERANGE && mappedOwner)) throw error;
+                }
+                if (published) {
+                    requireEntry(destination, source.stat);
+                    return resultAt(destination);
+                }
             } finally {
                 if (!published) removeReservation(destination, reservation);
             }
+            // Cleanup may preserve a foreign replacement. Never start a copying fallback over it.
+            source.requireCurrent();
+            absent(destination);
+            return null;
         }
         private Result resultAt(String destination) throws IOException, ErrnoException {
             StructStat actual = Os.lstat(destination); requireSame(source.stat, actual);
             return new Result(join(request.parent.path, request.name), actual, id(parent.stat));
         }
+    }
+
+    static void validateOwner(Long uid, Long gid) throws IOException {
+        if (uid == null && gid == null) throw new IOException("请至少填写 UID 或 GID");
+        if (uid != null && (uid < 0 || uid > Integer.MAX_VALUE) || gid != null && (gid < 0 || gid > Integer.MAX_VALUE))
+            throw new IOException("UID/GID 必须是 0–2147483647 之间的整数");
+    }
+    static void validateTimes(Long modified, Long accessed) throws IOException {
+        if (modified == null && accessed == null) throw new IOException("请至少填写修改时间或访问时间");
+        for (Long time : new Long[]{modified, accessed}) if (time != null && (time < 0 || time % 1000L != 0))
+            throw new IOException("文件时间须不早于 1970 年，精确到秒");
+    }
+
+    static boolean canRenameAfterLinkFailure(int errno) {
+        // Shared-storage FUSE implementations may reject link through pinned proc-FDs with EBADF or EINVAL.
+        // The fallback still rechecks the source and reserves the destination before rename.
+        return errno == OsConstants.EPERM || errno == OsConstants.EACCES || errno == OsConstants.EOPNOTSUPP
+                || errno == OsConstants.ENOSYS || errno == OsConstants.EMLINK || errno == OsConstants.EBADF
+                || errno == OsConstants.EINVAL;
     }
 
     private static final class Handle implements AutoCloseable {
@@ -531,12 +696,39 @@ public final class RootFileOps {
     private static Handle rawDirectory(String path, String guard, Scope scope) throws IOException, ErrnoException {
         Handle fixed = scope.directories.get(path);
         if (fixed != null) { requireGuard(guard, fixed.stat); return fixed; }
-        StructStat snapshot = Os.stat(path); requireGuard(guard, snapshot);
+        StructStat snapshot;
+        try { snapshot = Os.stat(path); }
+        catch (ErrnoException error) { throw new IOException("无法固定目标目录：" + path + "\n" + error.getMessage(), error); }
+        requireGuard(guard, snapshot);
         Handle directory = scope.open(path, O_PATH | OsConstants.O_NONBLOCK);
         requireSame(snapshot, directory.stat);
         if (!OsConstants.S_ISDIR(directory.stat.st_mode)) throw new IOException("父路径不是目录");
         scope.directories.put(path, directory);
         return directory;
+    }
+
+    private static boolean filesystemMapsOwner(long device) throws IOException {
+        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/mountinfo"))) {
+            return filesystemMapsOwner(device, reader);
+        }
+    }
+    static boolean filesystemMapsOwner(long device, BufferedReader mounts) throws IOException {
+        // Linux dev_t encoding used by stat(2) and /proc/*/mountinfo, including large minors.
+        long major = (device >>> 8 & 0xfffL) | (device >>> 32 & 0xfffff000L);
+        long minor = (device & 0xffL) | (device >>> 12 & 0xffffff00L);
+        String expected = major + ":" + minor, line;
+        while ((line = mounts.readLine()) != null) {
+            int separator = line.indexOf(" - ");
+            if (separator < 0) continue;
+            String[] fields = line.substring(0, separator).split(" ", 4);
+            if (fields.length < 3 || !fields[2].equals(expected)) continue;
+            String type = line.substring(separator + 3).split(" ", 2)[0];
+            return type.equals("fuse") || type.startsWith("fuse.") || type.equals("fuseblk")
+                    || type.equals("sdcardfs") || type.equals("vfat") || type.equals("exfat")
+                    || type.equals("ntfs") || type.equals("ntfs3");
+        }
+        // Unknown/private filesystems keep the strict parent-owner contract.
+        return false;
     }
     private static Handle pinDirectory(Spec spec, Scope scope) throws IOException, ErrnoException {
         String path = normalized(spec.path);
@@ -718,7 +910,22 @@ public final class RootFileOps {
                 "/system", "/vendor", "/product", "/odm", "/apex", "/proc", "/sys", "/dev", "/mnt", "/data/local", "/data/local/tmp"}) {
             try { result.add(id(Os.stat(path))); } catch (ErrnoException ignored) { }
         }
+        // Mounted removable roots have dynamic UUIDs and multiple mount views. Include their
+        // actual identities so a bind alias cannot turn a volume-root delete into a traversal.
+        for (String path : new String[]{"/storage", "/mnt/media_rw", "/mnt/runtime/default", "/mnt/runtime/read",
+                "/mnt/runtime/write", "/mnt/runtime/full"}) addDirectoryChildren(result, new File(path));
+        File[] users = new File("/mnt/user").listFiles();
+        if (users != null) for (File user : users) addDirectoryChildren(result, user);
         return result;
+    }
+    private static void addDirectoryChildren(Set<String> identities, File parent) {
+        try { identities.add(id(Os.stat(parent.getPath()))); } catch (ErrnoException ignored) { }
+        File[] children = parent.listFiles();
+        if (children == null) return;
+        for (File child : children) try {
+            StructStat stat = Os.stat(child.getPath());
+            if (OsConstants.S_ISDIR(stat.st_mode)) identities.add(id(stat));
+        } catch (ErrnoException ignored) { }
     }
     private static void rejectCritical(Entry entry, Set<String> critical) throws IOException, ErrnoException {
         String physicalParent = Os.readlink(entry.parent.proc());

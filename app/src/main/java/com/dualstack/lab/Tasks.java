@@ -11,8 +11,34 @@ final class Tasks {
     static final ExecutorService IO = Executors.newFixedThreadPool(3);
     static final ExecutorService FILES = Executors.newSingleThreadExecutor();
     static final ExecutorService BROWSE = Executors.newFixedThreadPool(2);
+    static final ExecutorService FILTER = Executors.newFixedThreadPool(2, task -> {
+        Thread thread = new Thread(task, "directory-filter"); thread.setDaemon(true); return thread;
+    });
     static final ExecutorService SHELL = Executors.newCachedThreadPool();
     static final ExecutorService CONTROL = Executors.newCachedThreadPool();
+    static final ExecutorService INTEGRITY = Executors.newFixedThreadPool(2);
+    /** Mutation state survives an Activity recreation while the worker continues. */
+    record Transfer(java.util.List<FileStore.Node> sources, FileStore.Node destination,
+                    boolean sourceLeft, boolean targetLeft, boolean move) {
+        Transfer { sources = java.util.List.copyOf(sources); }
+    }
+    static final class Mutation {
+        final Progress progress = new Progress();
+        final java.lang.ref.WeakReference<Activity> owner;
+        volatile boolean finished;
+        volatile Object result;
+        volatile Exception error;
+        Transfer transfer;
+        boolean showProgress;
+        Mutation(Activity owner) { this.owner = new java.lang.ref.WeakReference<>(owner); }
+    }
+    private static volatile Mutation activeMutation;
+    static Mutation activeMutation() { return activeMutation; }
+    static Mutation beginMutation(Activity owner) { Mutation value = new Mutation(owner); activeMutation = value; return value; }
+    static void finishMutation(Mutation value, Object result, Exception error) {
+        value.result = result; value.error = error; value.finished = true;
+    }
+    static void clearMutation(Mutation value) { if (activeMutation == value) activeMutation = null; }
     interface Job<T> { T run() throws Exception; }
     interface Done<T> { void accept(T value); }
     static <T> void run(Activity a, Job<T> work, Done<T> done) {
@@ -43,6 +69,26 @@ final class Tasks {
     /** Raised at an item boundary after the user stops a long operation. */
     static final class CancelledException extends java.io.IOException {
         CancelledException() { super("已取消"); }
+    }
+    static final class PartialTransferException extends java.io.IOException {
+        final java.util.List<FileStore.Node> completed;
+        final java.util.List<FileStore.Node> remaining;
+        final java.util.List<FileStore.Node> published;
+        final FileStore.ArchiveMoveRecovery archiveMove;
+        PartialTransferException(java.util.List<FileStore.Node> completed, java.util.List<FileStore.Node> remaining, Exception cause) {
+            super("已成功 " + completed.size() + " 项，剩余 " + remaining.size() + " 项未完成：" + cause.getMessage(), cause);
+            this.completed = java.util.List.copyOf(completed);
+            this.remaining = java.util.List.copyOf(remaining);
+            this.published = this.completed;
+            this.archiveMove = null;
+        }
+        PartialTransferException(FileStore.ArchiveMoveRecovery recovery, Exception cause) {
+            super("已复制 " + recovery.published.size() + " 项，来源尚未删除，移动未完成：" + cause.getMessage(), cause);
+            this.completed = java.util.List.of();
+            this.remaining = recovery.sources;
+            this.published = java.util.List.copyOf(recovery.published.values());
+            this.archiveMove = recovery;
+        }
     }
     /** Item-level progress for one worker thread; file loops call {@link #step} once per entry they handle. */
     static final class Progress {
@@ -79,6 +125,7 @@ final class Tasks {
             };
         }
         static void check() throws CancelledException {
+            if (Thread.currentThread().isInterrupted()) throw new CancelledException();
             Progress progress = CURRENT.get();
             if (progress != null && progress.cancelled.get()) throw new CancelledException();
         }
@@ -91,8 +138,9 @@ final class Tasks {
         interface Cleanup { void run() throws java.io.IOException; }
         static void cleanup(Cleanup work) throws java.io.IOException {
             Progress previous = CURRENT.get(); CURRENT.remove();
+            boolean interrupted = Thread.interrupted();
             try { work.run(); }
-            finally { if (previous != null) CURRENT.set(previous); }
+            finally { if (previous != null) CURRENT.set(previous); if (interrupted) Thread.currentThread().interrupt(); }
         }
         <T> T run(Job<T> job) throws Exception {
             CURRENT.set(this);

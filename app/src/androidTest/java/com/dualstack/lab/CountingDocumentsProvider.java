@@ -40,6 +40,7 @@ public class CountingDocumentsProvider extends DocumentsProvider {
     private int childQueries, createCalls, deleteCalls, readOpens, writeOpens;
     private String failCreateName, failReadName, renameName, collideName, blockReadName, failDeleteName;
     private String failReadAfterPrefixName, truncateWriteName, corruptWriteName, corruptOnNextRead;
+    private String failRenameName;
     private int writeTruncateBytes = 3;
     private ReadGate readGate;
     private String blockDeleteName;
@@ -107,6 +108,13 @@ public class CountingDocumentsProvider extends DocumentsProvider {
         }
         String requested = displayName.equals(renameName) ? "provider-" + displayName : displayName;
         return id(create(parent, available(parent, requested), DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType), ""));
+    }
+    @Override public synchronized String renameDocument(String documentId, String displayName) throws FileNotFoundException {
+        checkName(displayName);
+        if (displayName.equals(failRenameName)) throw new FileNotFoundException("Injected rename failure");
+        File source = resolve(documentId), target = new File(source.getParentFile(), displayName);
+        try { Files.move(source.toPath(), target.toPath()); return id(target); }
+        catch (IOException error) { throw failure(error); }
     }
     @Override public synchronized ParcelFileDescriptor openDocument(String documentId, String mode,
                                                                     CancellationSignal signal) throws FileNotFoundException {
@@ -234,11 +242,18 @@ public class CountingDocumentsProvider extends DocumentsProvider {
                     failReadAfterPrefixName = truncateWriteName = corruptWriteName = corruptOnNextRead = null;
                     writeTruncateBytes = 3;
                     alternateReadName = null; alternateReadAt = 2; alternateReadHits = 0;
+                    failRenameName = null;
                     Uri tree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root");
                     getContext().grantUriPermission("com.dualstack.lab", tree,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                                     | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
                     result.putString("uri", DocumentsContract.buildDocumentUriUsingTree(tree, "root").toString());
+                }
+                case "grant" -> {
+                    String id=extras.getString("id");resolve(id);
+                    Uri uri=DocumentsContract.buildDocumentUri(AUTHORITY,id);
+                    getContext().grantUriPermission("com.dualstack.lab",uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    result.putString("uri",uri.toString());
                 }
                 case "clearCounters" -> { childQueries = createCalls = deleteCalls = readOpens = writeOpens = 0; }
                 case "readState" -> {
@@ -256,6 +271,7 @@ public class CountingDocumentsProvider extends DocumentsProvider {
                 }
                 case "releaseDelete" -> { if (deleteGate != null) deleteGate.released.countDown(); }
                 case "configure" -> {
+                    failRenameName = extras.getString("failRenameName");
                     alternateReadName = extras.getString("alternateReadName"); alternateReadAt = extras.getInt("alternateReadAt", 2); alternateReadHits = 0;
                     failCreateName = extras.getString("failCreateName");
                     failReadName = extras.getString("failReadName");

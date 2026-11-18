@@ -83,4 +83,17 @@ public class ArchivePasswordInstrumentedTest {
         assertArrayEquals(payload, Files.readAllBytes(copied.file.toPath()));
         ArchiveOps.clearPassword(archive);
     }
+    @Test public void compressionLevelsRoundTripPlainAndEncryptedPayloads() throws Exception {
+        File source=new File(work,"levels.txt");byte[] payload="compressible test payload\n".repeat(4000).getBytes(StandardCharsets.UTF_8);Files.write(source.toPath(),payload);
+        for(int level:List.of(0,1,6,9))for(boolean encrypted:List.of(false,true)){
+            File archive=new File(work,"level-"+level+"-"+encrypted+".zip");char[] password=encrypted?"test-password".toCharArray():new char[0];
+            ArchiveOps.pack(store,List.of(FileStore.local(source)),archive,"zip",password,level);
+            try(ZipFile zip=new ZipFile(archive,password)){
+                var header=zip.getFileHeader("levels.txt");assertEquals(encrypted,header.isEncrypted());
+                try(InputStream input=zip.getInputStream(header)){assertArrayEquals(payload,input.readAllBytes());}
+                if(!encrypted&&level==0)assertEquals(net.lingala.zip4j.model.enums.CompressionMethod.STORE,header.getCompressionMethod());
+                if(level>0)assertTrue(archive.length()<payload.length/2);
+            }
+        }
+    }
 }

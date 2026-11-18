@@ -4,7 +4,6 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
-import android.view.animation.OvershootInterpolator;
 import android.widget.ListView;
 
 final class SwipeSelectListView extends ListView {
@@ -17,30 +16,17 @@ final class SwipeSelectListView extends ListView {
     }
 
     private Selection selection;
-    private final int slop, edgeSize;
+    private final int slop;
     private final float maxPull, refreshAt;
-    private float downX, downY, pointerY, pull;
-    private int start = INVALID_POSITION, last = INVALID_POSITION;
+    private float downX, downY, pull;
+    private int start = INVALID_POSITION;
     private boolean selecting, checked, vertical, pulling;
     private long downTime = -1;
     private ValueAnimator rebound;
-    private final Runnable scrollSelection = new Runnable() {
-        @Override public void run() {
-            if (!selecting) return;
-            int delta = pointerY < getPaddingTop() + edgeSize ? -Ui.dp(getContext(), 7)
-                    : pointerY > getHeight() - getPaddingBottom() - edgeSize ? Ui.dp(getContext(), 7) : 0;
-            if (delta != 0 && canScrollVertically(delta)) {
-                scrollListBy(delta);
-                updateRange();
-            }
-            postOnAnimation(this);
-        }
-    };
 
     SwipeSelectListView(Context context) {
         super(context);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
-        edgeSize = Ui.dp(context, 32);
         maxPull = Ui.dp(context, 132);
         refreshAt = Ui.dp(context, 64);
         setOverScrollMode(OVER_SCROLL_NEVER);
@@ -105,9 +91,9 @@ final class SwipeSelectListView extends ListView {
             finishGesture(); cancelRebound();
             animate().cancel(); setTranslationX(0f); setAlpha(1f); offset(0f);
             downTime = event.getDownTime();
-            downX = event.getRawX(); downY = event.getRawY(); pointerY = event.getY();
+            downX = event.getRawX(); downY = event.getRawY();
             start = pointToPosition((int) event.getX(), (int) event.getY());
-            last = start; vertical = false; pulling = false;
+            vertical = false; pulling = false;
         } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE && !selecting) {
             // Screen coordinates stay stable while the list itself is translated under the finger.
             float dx = Math.abs(event.getRawX() - downX), dy = event.getRawY() - downY;
@@ -122,7 +108,7 @@ final class SwipeSelectListView extends ListView {
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
                 offset(damped(dy));
-            } else if (!vertical && start >= 0 && selection != null
+            } else if (!vertical && start > 0 && selection != null
                     && dx > Math.max(slop * 3, Ui.dp(getContext(), 40)) && dx > Math.abs(dy) * 2.2f) {
                 // A deliberate, mostly horizontal stroke starts selection; a slanted scroll does not.
                 selecting = true; checked = !selection.selected(start);
@@ -132,7 +118,6 @@ final class SwipeSelectListView extends ListView {
                 getParent().requestDisallowInterceptTouchEvent(true);
                 selection.gesture(true);
                 selection.change(start, start, checked);
-                postOnAnimation(scrollSelection);
             }
         }
     }
@@ -152,10 +137,7 @@ final class SwipeSelectListView extends ListView {
             return true;
         }
         if (selecting) {
-            pointerY = event.getY();
-            if (event.getActionMasked() == MotionEvent.ACTION_MOVE) updateRange();
-            else if (event.getActionMasked() == MotionEvent.ACTION_UP) { updateRange(); finishGesture(); }
-            else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL
+            if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL
                     || event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN) finishGesture();
             return true;
         }
@@ -171,20 +153,10 @@ final class SwipeSelectListView extends ListView {
         return super.onTouchEvent(event);
     }
 
-    private void updateRange() {
-        int y = Math.max(getPaddingTop(), Math.min(getHeight() - getPaddingBottom() - 1, (int) pointerY));
-        int position = pointToPosition(getWidth() / 2, y);
-        if (position > 0 && position != last) {
-            selection.change(Math.min(last, position), Math.max(last, position), checked);
-            last = position;
-        }
-    }
-
     void finishGesture() {
-        removeCallbacks(scrollSelection);
         if (selecting && selection != null) selection.gesture(false);
         selecting = false;
-        start = last = INVALID_POSITION;
+        start = INVALID_POSITION;
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
     }
 

@@ -119,7 +119,7 @@ public class MultiSelectionInstrumentedTest {
             Object leftPane = get(activity, "left"); set(leftPane, "sort", 2); invoke(leftPane, "apply");
         });
         pane(true).findObject(By.text("d.txt")).click(); assertSelected(true, "b.txt", "c.log", "d.txt");
-        pane(false).findObject(By.desc("选择 a.txt")).click(); assertSelected(false, "a.txt");
+        swipeSelect(false, "a.txt"); assertSelected(false, "a.txt");
         click("取消"); assertSelected(false); assertSelected(true, "b.txt", "c.log", "d.txt");
         pane(true).click(); find(By.desc("操作"));
     }
@@ -148,7 +148,14 @@ public class MultiSelectionInstrumentedTest {
     }
 
     private void condition(String option) { find(By.desc("连选")).longClick(); find(By.text(option)).click(); }
-    private void select(String name) { pane(true).findObject(By.desc("选择 " + name)).click(); find(By.desc("操作")); }
+    private void select(String name) { swipeSelect(true, name); }
+    private void swipeSelect(boolean left, String name) {
+        UiObject2 list = pane(left), row = list.findObject(By.text(name)); assertNotNull(row);
+        android.graphics.Rect bounds = list.getVisibleBounds(), item = row.getVisibleBounds();
+        assertTrue(device.swipe(bounds.left + bounds.width() / 4, item.centerY(),
+                bounds.right - bounds.width() / 8, item.centerY(), 20));
+        find(By.desc("操作"));
+    }
     private void click(String description) { find(By.desc(description)).click(); }
     private UiObject2 pane(boolean left) { return find(By.desc(left ? "左窗口文件列表" : "右窗口文件列表")); }
     private UiObject2 find(BySelector selector) {

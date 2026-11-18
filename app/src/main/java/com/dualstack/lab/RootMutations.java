@@ -26,13 +26,33 @@ final class RootMutations {
     private static ScheduledFuture<?> idle;
 
     static FileStore.Node create(Context context, FileStore.Node parent, String name, boolean directory) throws IOException {
-        return node(call(context, RootFileOps.Request.create(directorySpec(parent), name, directory)));
+        IOException localFailure = null;
+        if (StorageNavigation.appManagedStorage(parent.file)) try {
+            return createShared(parent, name, directory);
+        } catch (RootFileOps.SharedPreparationFailure unavailable) {
+            // Only a preflight failure can fall back. No create request has run or been replayed.
+            // The root helper checks the original ROOT-observed guards in its own mount view.
+            localFailure = unavailable;
+        }
+        try { return node(call(context, RootFileOps.Request.create(directorySpec(parent), name, directory))); }
+        catch (IOException error) { if (localFailure != null) error.addSuppressed(localFailure); throw error; }
     }
     static void writeEmpty(Context context, FileStore.Node target, InputStream payload, long size) throws IOException {
         RootFileOps.Spec targetSpec = new RootFileOps.Spec(target.path(), target.identity, target.parentIdentity, null, false);
         RootFileOps.Result result = call(context, RootFileOps.Request.writeEmpty(targetSpec, size), true, payload);
         if (result == null || !Objects.equals(target.identity, result.identity) || !Objects.equals(target.parentIdentity, result.parentIdentity))
             throw new IOException("新文件写入返回了不同的目标身份");
+    }
+    static String replace(Context context, FileStore.Node target, InputStream payload, long size, String expected) throws IOException {
+        requireWorker();
+        String[] fields = expected.split(":", 3);
+        if (fields.length != 3 || !fields[0].matches("[0-9]+") || !fields[1].matches("[0-9]+"))
+            throw new IOException("ROOT 保存基线无效");
+        String parent = RootDirectoryReader.stat(target.file.getParent(), "%d:%i", true);
+        RootFileOps.Spec selected = new RootFileOps.Spec(target.path(), fields[0] + ":" + fields[1], parent, null, false);
+        RootFileOps.Result result = call(context, RootFileOps.Request.replace(selected, size, expected), true, payload);
+        if (result == null || result.size != size || !parent.equals(result.parentIdentity)) throw new IOException("ROOT 保存返回无效结果");
+        return result.identity;
     }
     static FileStore.Node createShared(FileStore.Node parent, String name, boolean directory) throws IOException {
         requireWorker();
@@ -65,7 +85,7 @@ final class RootMutations {
     static FileStore.Node rename(Context context, FileStore.Node source, FileStore.Node parent, String name) throws IOException {
         return node(call(context, RootFileOps.Request.rename(spec(source), directorySpec(parent), name, false)), source);
     }
-    /** Returns null ONLY for the non-copying cross-device fast-path verdict. */
+    /** Returns null when the non-copying fast path is unavailable and its owned staging is gone. */
     static FileStore.Node moveIfSameFileSystem(Context context, FileStore.Node source, FileStore.Node parent, String name) throws IOException {
         return node(call(context, RootFileOps.Request.rename(spec(source), directorySpec(parent), name, true)), source);
     }
@@ -95,6 +115,16 @@ final class RootMutations {
         RootFileOps.Result result = call(context, RootFileOps.Request.chmod(spec(source), mode));
         if (result == null) throw new IOException("chmod 响应没有结果");
         return new FilePermissions.State(result.mode & 07777, result.uid, result.gid, true, false);
+    }
+    static void owner(Context context, FileStore.Node source, Long uid, Long gid) throws IOException {
+        RootFileOps.validateOwner(uid, gid);
+        RootFileOps.Result result = call(context, RootFileOps.Request.owner(spec(source), uid, gid));
+        if (result == null) throw new IOException("所有者修改响应没有结果");
+    }
+    static void times(Context context, FileStore.Node source, Long modified, Long accessed) throws IOException {
+        RootFileOps.validateTimes(modified, accessed);
+        RootFileOps.Result result = call(context, RootFileOps.Request.times(spec(source), modified, accessed));
+        if (result == null) throw new IOException("时间修改响应没有结果");
     }
     private static RootFileOps.Spec directorySpec(FileStore.Node node) throws IOException {
         RootFileOps.Spec selected = spec(node);
@@ -134,6 +164,11 @@ final class RootMutations {
             try {
                 if (cached == null) { cached = new Session(context.getApplicationContext(), root); cachedRoot = root; }
                 return cached.execute(request, null, payload);
+            } catch (IOException | RuntimeException failure) {
+                // A failed cross-profile/filesystem operation must not carry helper state into
+                // the next transfer. Do not replay: the failed request may have partly completed.
+                close();
+                throw failure;
             } finally {
                 if (cached != null && !cached.isAlive()) { cached.close(); cached = null; }
                 idle = TIMER.schedule(RootMutations::close, IDLE_MS, TimeUnit.MILLISECONDS);
@@ -218,9 +253,10 @@ final class RootMutations {
         }
         synchronized RootFileOps.Result execute(RootFileOps.Request request, EventHook hook, InputStream payload) throws IOException {
             requireWorker();
-            if (request.operation == RootFileOps.WRITE_EMPTY && payload == null) throw new IOException("写入请求缺少来源流");
+            boolean streaming = request.operation == RootFileOps.WRITE_EMPTY || request.operation == RootFileOps.REPLACE;
+            if (streaming && payload == null) throw new IOException("写入请求缺少来源流");
             byte[] requestBytes = request.encode(); // Serialize completely BEFORE touching the helper's pipe.
-            byte[] buffer = request.operation == RootFileOps.WRITE_EMPTY ? new byte[RootFileOps.PAYLOAD_LIMIT] : null;
+            byte[] buffer = streaming ? new byte[RootFileOps.PAYLOAD_LIMIT] : null;
             if (!isAlive()) throw new IOException("ROOT helper 已关闭；请求未发送");
             boolean prepared = false, cancelling = false;
             IOException callbackFailure = null;
@@ -264,6 +300,14 @@ final class RootMutations {
                             if (count > 0) input.write(buffer, 0, count);
                             input.flush();
                             if (count > 0) Tasks.Progress.bytes(count);
+                            break;
+                        case RootFileOps.VERIFY:
+                            if (!prepared || request.operation != RootFileOps.REPLACE) throw new IOException("ROOT helper 非法校验边界");
+                            if (!cancelling) try {
+                                Tasks.Progress.check(); Tasks.Progress.phase("校验来源");
+                                if (hook != null && !hook.onEvent(event.code, event.text)) cancelling = true;
+                            } catch (IOException error) { callbackFailure = error; cancelling = true; }
+                            input.writeBoolean(!cancelling); input.flush();
                             break;
                         case RootFileOps.ERROR:
                             // A complete ERROR terminates exactly one request; it is not a transport retry.

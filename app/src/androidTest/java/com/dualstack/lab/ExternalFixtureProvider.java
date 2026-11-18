@@ -12,7 +12,14 @@ import java.util.zip.*;
 public class ExternalFixtureProvider extends ContentProvider {
     static final String AUTHORITY = "com.dualstack.lab.test.external";
     @Override public boolean onCreate() { return true; }
-    @Override public String getType(Uri uri) { return "application/zip"; }
+    @Override public String getType(Uri uri) { return "/image".equals(uri.getPath()) ? "image/png" : "application/zip"; }
+    private static byte[] imageBytes() throws IOException {
+        android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(32, 24, android.graphics.Bitmap.Config.ARGB_8888);
+        image.eraseColor(android.graphics.Color.RED);
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out); return out.toByteArray();
+        } finally { image.recycle(); }
+    }
     static byte[] zipBytes() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
@@ -25,7 +32,7 @@ public class ExternalFixtureProvider extends ContentProvider {
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] arguments, String order) {
         MatrixCursor cursor = new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-        cursor.addRow(new Object[]{"provider.zip", null});
+        cursor.addRow(new Object[]{"/image".equals(uri.getPath()) ? "provider.png" : "provider.zip", null});
         return cursor;
     }
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
@@ -45,7 +52,7 @@ public class ExternalFixtureProvider extends ContentProvider {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
             new Thread(() -> {
                 try (OutputStream output = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
-                    output.write(zipBytes());
+                    output.write("/image".equals(uri.getPath()) ? imageBytes() : zipBytes());
                 } catch (IOException ignored) { }
             }, "external-fixture-pipe").start();
             return pipe[0];

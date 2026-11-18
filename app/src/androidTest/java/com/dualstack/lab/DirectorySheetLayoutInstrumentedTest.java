@@ -64,8 +64,11 @@ public class DirectorySheetLayoutInstrumentedTest {
 
     @Test public void portraitPanelKeepsFooterAboveNavigationAndLastBookmarkReachable() {
         open(); assertFits();
-        UiObject2 list = find(By.desc("最近与书签列表"));
-        for (int i = 0; i < 8 && !device.hasObject(By.text("bookmark-27")); i++) list.scroll(Direction.DOWN, .9f);
+        device.waitForIdle();
+        for (int i = 0; i < 16 && !device.hasObject(By.text("bookmark-27")); i++) {
+            find(By.desc("最近与书签列表")).scroll(Direction.DOWN, .9f);
+            device.waitForIdle();
+        }
         find(By.text("bookmark-27")); assertFits();
         capture("bookmarks-portrait-last-entry.png");
         find(By.desc("收起最近与书签")).click();

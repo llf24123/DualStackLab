@@ -8,13 +8,15 @@ import java.util.stream.Collectors;
 
 final class RootShell {
     private static volatile String help;
+    private static volatile String executable = "su";
+    static void configure(String value) { boolean changed; synchronized (RootShell.class) { changed=!executable.equals(value); if (changed) { executable=value; help=null; } } if (changed) RootAccess.reset(); }
 
     static ProcessBuilder command(String command) {
-        return new ProcessBuilder(arguments(command, capabilities()));
+        java.util.ArrayList<String> args = new java.util.ArrayList<>(arguments(command, capabilities())); args.set(0, executable); return new ProcessBuilder(args);
     }
 
     static String shellCommand(String command) {
-        return arguments(command, capabilities()).stream().map(FileStore::quote).collect(Collectors.joining(" "));
+        return command(command).command().stream().map(FileStore::quote).collect(Collectors.joining(" "));
     }
 
     static List<String> arguments(String command, String help) {
@@ -31,7 +33,7 @@ final class RootShell {
             Process probe = null;
             String result = "";
             try {
-                probe = new ProcessBuilder("su", "--help").redirectErrorStream(true).start();
+                probe = new ProcessBuilder(executable, "--help").redirectErrorStream(true).start();
                 probe.getOutputStream().close();
                 if (probe.waitFor(2, TimeUnit.SECONDS) && probe.exitValue() == 0)
                     result = new String(FileStore.readBytes(probe.getInputStream(), 32768), StandardCharsets.UTF_8);

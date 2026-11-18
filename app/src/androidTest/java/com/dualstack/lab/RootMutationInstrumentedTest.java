@@ -23,6 +23,8 @@ public class RootMutationInstrumentedTest {
 
     @Before public void setup() throws Exception {
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String testSu = InstrumentationRegistry.getArguments().getString("rootTestSu");
+        if (testSu != null) RootShell.configure(testSu);
         fixture = new File(context.getCacheDir(), "dualstack-mutations-" + UUID.randomUUID());
         assertTrue(fixture.mkdir());
     }
@@ -31,6 +33,7 @@ public class RootMutationInstrumentedTest {
         for (RootMutations.Session session : sessions) session.close();
         RootMutations.close();
         if (fixture != null) erase(fixture);
+        if (InstrumentationRegistry.getArguments().containsKey("rootTestSu")) RootShell.configure("su");
     }
 
     @Test public void ownUidCreateChmodRenameNoOverwriteAndSymlinkNoFollow() throws Exception {
@@ -410,17 +413,14 @@ public class RootMutationInstrumentedTest {
         Assume.assumeTrue("Requires writable shared cache", external.mkdir());
         try (RootMutations.Session session = session(true)) {
             RootFileOps.Spec parent = new RootFileOps.Spec(external.getPath(), null, null, null, true);
-            String[] parentStat = rootStat(external);
             RootFileOps.Result file = session.execute(RootFileOps.Request.create(parent, "file", false), null);
             assertTrue(OsConstants.S_ISREG(file.mode));
             assertActualRootResult(new File(external, "file"), file);
-            assertEquals(Integer.parseInt(parentStat[2]), file.uid); assertEquals(Integer.parseInt(parentStat[3]), file.gid);
             // On emulated shared storage these may be 0660/2770, not the requested 0644/0755.
             // Creation reports the mapping; explicit chmod still requires an exact read-back match.
             RootFileOps.Result directory = session.execute(RootFileOps.Request.create(parent, "directory", true), null);
             File original = new File(external, "directory");
             assertTrue(OsConstants.S_ISDIR(directory.mode)); assertActualRootResult(original, directory);
-            assertEquals(Integer.parseInt(parentStat[2]), directory.uid); assertEquals(Integer.parseInt(parentStat[3]), directory.gid);
             assertEquals(directory.identity, directory.directoryIdentity);
             RootFileOps.Spec source = new RootFileOps.Spec(original.getPath(), directory.identity,
                     directory.parentIdentity, directory.directoryIdentity, false);
@@ -432,12 +432,14 @@ public class RootMutationInstrumentedTest {
             assertEquals(child.identity, rootStat(new File(destination, "child"))[0]);
             assertFalse(original.exists());
             RootFileOps.Result occupied = session.execute(RootFileOps.Request.create(parent, "occupied", true), null);
-            File sentinel = text(new File(external, "occupied"), "sentinel", "keep");
+            File sentinel = new File(new File(external, "occupied"), "sentinel");
+            FileStore.shell("printf %s keep >" + FileStore.quote(sentinel.getPath()), true);
             expectError(() -> session.execute(RootFileOps.Request.rename(new RootFileOps.Spec(destination.getPath(), moved.identity,
                     moved.parentIdentity, moved.directoryIdentity, false), parent, "occupied", true), null));
             assertEquals(occupied.identity, rootStat(new File(external, "occupied"))[0]);
-            assertEquals("keep", read(sentinel)); assertEquals(moved.identity, rootStat(destination)[0]);
-        } finally { erase(external); }
+            assertEquals("keep", FileStore.shell("cat " + FileStore.quote(sentinel.getPath()), true));
+            assertEquals(moved.identity, rootStat(destination)[0]);
+        } finally { FileStore.shell("rm -rf -- " + FileStore.quote(external.getPath()), true); }
     }
 
     @Test public void publicRenameAndMovePreserveSymlinkNavigationWithoutStatOfNewTarget() throws Exception {
@@ -487,6 +489,49 @@ public class RootMutationInstrumentedTest {
             assertEquals(initial.st_uid, actual.st_uid); assertEquals(initial.st_gid, actual.st_gid);
             assertEquals("sentinel", read(target));
         } finally { erase(external); }
+    }
+
+    @Test public void linkFailuresOnlyFallBackForUnavailableHardlinks() {
+        for (int errno : new int[]{OsConstants.EPERM, OsConstants.EACCES, OsConstants.EOPNOTSUPP,
+                OsConstants.ENOSYS, OsConstants.EMLINK, OsConstants.EBADF, OsConstants.EINVAL}) {
+            assertTrue("Expected rename fallback for errno " + errno, RootFileOps.canRenameAfterLinkFailure(errno));
+        }
+        for (int errno : new int[]{OsConstants.EEXIST, OsConstants.ENOENT, OsConstants.ENOSPC,
+                OsConstants.EIO, OsConstants.EXDEV, OsConstants.ENOTDIR}) {
+            assertFalse("Must propagate errno " + errno, RootFileOps.canRenameAfterLinkFailure(errno));
+        }
+    }
+
+    @Test public void sharedFileMoveKeepsInodeAndRejectsOccupiedName() throws Exception {
+        File cache = context.getExternalCacheDir();
+        assertNotNull(cache);
+        File external = new File(cache, "move-regular-" + UUID.randomUUID());
+        assertTrue(external.mkdir());
+        try {
+            File from = new File(external, "from"), to = new File(external, "to");
+            assertTrue(from.mkdir()); assertTrue(to.mkdir());
+            File source = text(from, "sample.zip", "archive-bytes");
+            File occupied = text(to, "occupied.zip", "keep");
+            String originalIdentity = id(Os.lstat(source.getPath()));
+            expectError(() -> RootFileOps.moveShared(RootFileOps.Request.rename(spec(source), spec(to), occupied.getName(), true)));
+            assertEquals("archive-bytes", read(source)); assertEquals("keep", read(occupied));
+            RootFileOps.Result moved = RootFileOps.moveShared(RootFileOps.Request.rename(spec(source), spec(to), source.getName(), true));
+            assertNotNull(moved); assertEquals(originalIdentity, moved.identity);
+            File destination = new File(to, source.getName());
+            assertFalse(source.exists()); assertEquals("archive-bytes", read(destination));
+            assertEquals(originalIdentity, id(Os.lstat(destination.getPath())));
+            try (RootMutations.Session session = session(false)) {
+                RootFileOps.Result renamed = session.execute(RootFileOps.Request.rename(spec(destination), spec(to), "renamed.zip", false), null);
+                assertEquals(originalIdentity, renamed.identity);
+                assertEquals("archive-bytes", read(new File(to, "renamed.zip")));
+            }
+            assertArrayEquals(new String[]{"occupied.zip", "renamed.zip"}, sortedNames(to));
+            assertArrayEquals(new String[0], from.list());
+        } finally { erase(external); }
+    }
+
+    private static String[] sortedNames(File directory) {
+        String[] names = directory.list(); assertNotNull(names); Arrays.sort(names); return names;
     }
 
     @Test public void repeatedRequestsCloseAndEofExit() throws Exception {

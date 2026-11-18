@@ -32,7 +32,7 @@ public class ArchiveActivity extends LabActivity {
     private int reloadGeneration;
     private final List<ArchiveOps.Item> items = new ArrayList<>();
     private BaseAdapter adapter;
-    private boolean busy, rawDex, rar;
+    private boolean busy, rawDex, rar, splitZip;
     private final Map<String, File> projects = new HashMap<>();
     private LinearLayout tools, browser;
     @Override public void onCreate(Bundle saved) {
@@ -92,7 +92,9 @@ public class ArchiveActivity extends LabActivity {
             final int action = i;
             LinearLayout row = Ui.row(this); row.setPadding(dp(12), 0, dp(16), 0); row.setBackground(Ui.ripple(Ui.SURFACE));
             row.addView(Ui.image(this, icons[i], Ui.ACCENT), lp(36, 44));
-            row.addView(Ui.text(this, labels[i], 14, Ui.TEXT), new LinearLayout.LayoutParams(0, dp(48), 1));
+            TextView toolLabel = Ui.text(this, labels[i], 14, Ui.TEXT);
+            toolLabel.setMinHeight(dp(48)); toolLabel.setPadding(0, dp(6), 0, dp(6));
+            row.addView(toolLabel, new LinearLayout.LayoutParams(0, -2, 1));
             row.setOnClickListener(v -> tool(action)); tools.addView(row); tools.addView(Ui.line(this));
         }
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.addView(tools);
@@ -120,7 +122,8 @@ public class ArchiveActivity extends LabActivity {
                     sourceRevision = copySource(copy, false, "");
                     archive = copy;
                 } catch (Exception error) {
-                    Files.deleteIfExists(copy.toPath()); Files.deleteIfExists(dir.toPath()); throw error;
+                    try(var paths=Files.walk(dir.toPath())){for(var p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
+                    catch(IOException cleanup){error.addSuppressed(cleanup);}throw error;
                 }
             }
             return copy;
@@ -130,7 +133,8 @@ public class ArchiveActivity extends LabActivity {
                 i.putExtra("sourceRevision", sourceRevision);
                 startActivity(i); finish(); return;
             }
-            rar = ArchiveOps.isRar(copy) || ArchiveFormats.supported(copy);
+            try { splitZip=ArchiveOps.isSplitZip(copy); } catch(IOException error) { Tasks.showError(this,error);finish();return; }
+            rar = ArchiveOps.isRar(copy) || ArchiveFormats.supported(copy) || splitZip;
             if (rar) {
                 apk.setVisibility(View.GONE); toolButton.setVisibility(View.GONE);
                 commands.getChildAt(0).setVisibility(View.GONE);
@@ -150,13 +154,16 @@ public class ArchiveActivity extends LabActivity {
         final android.graphics.drawable.GradientDrawable background = Ui.background(Ui.ICON_BG, dp(5));
         ArchiveRow() {
             row.setTag(this); row.setPadding(dp(14), dp(5), dp(14), dp(5));
-            row.setLayoutParams(new AbsListView.LayoutParams(-1, dp(58)));
+            row.setLayoutParams(new AbsListView.LayoutParams(-1, Math.max(dp(58), scaled(42) + dp(10))));
             icon.setPadding(dp(6), dp(6), dp(6), dp(6)); icon.setBackground(background); row.addView(icon, lp(34, 36));
-            LinearLayout text = Ui.column(ArchiveActivity.this); text.addView(name, lp(-1, 25)); text.addView(meta, lp(-1, 17));
+            LinearLayout text = Ui.column(ArchiveActivity.this);
+            text.addView(name, new LinearLayout.LayoutParams(-1, scaled(25)));
+            text.addView(meta, new LinearLayout.LayoutParams(-1, scaled(17)));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1); p.leftMargin = dp(12); row.addView(text, p);
         }
     }
     private int dp(int n) { return Ui.dp(this, n); }
+    private int scaled(int n) { return Math.round(dp(n) * Math.max(1f, getResources().getConfiguration().fontScale)); }
     private LinearLayout.LayoutParams lp(int w, int h) {
         return new LinearLayout.LayoutParams(w < 0 ? w : dp(w), h < 0 ? h : dp(h));
     }
@@ -169,22 +176,23 @@ public class ArchiveActivity extends LabActivity {
     }
     /** Caller holds workspaceLock; publish only bytes observed under one stable source revision. */
     private String copySource(File destination, boolean validate, String current) throws IOException {
-        File staged = File.createTempFile("source-", "-" + destination.getName(), destination.getParentFile());
+        File staging = Files.createTempDirectory(destination.getParentFile().toPath(), "source-").toFile();
+        File staged = new File(staging,destination.getName());
         try {
-            String before = store.fingerprint(source);
-            try (InputStream input = store.read(source); OutputStream output = new FileOutputStream(staged)) {
-                FileStore.pump(input, output);
-            }
-            if (source.file != null) ArchiveOps.copyPassword(source.file, staged);
+            String before = ArchiveCopies.copy(store,source,staged,()->false);
             if (validate && !rawDex) ArchiveOps.list(staged, current);
             if (!before.equals(store.fingerprint(source))) throw revisionConflict();
+            if(ArchiveOps.isSplitZip(staged))try(net.lingala.zip4j.ZipFile zip=new net.lingala.zip4j.ZipFile(staged)) {
+                for(File part:zip.getSplitZipFiles())if(!part.equals(staged))FileStore.replace(part,new File(destination.getParentFile(),part.getName()));
+            }
             FileStore.replace(staged, destination);
             ArchiveOps.forget(destination);
             if (source.file != null) ArchiveOps.copyPassword(source.file, destination);
             return before;
         } finally {
             ArchiveOps.clearPassword(staged); ArchiveOps.forget(staged);
-            Files.deleteIfExists(staged.toPath());
+            try(var paths=Files.walk(staging.toPath())){for(var p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
+            catch(IOException cleanup){android.util.Log.w("ArchiveActivity","清理归档临时文件失败",cleanup);}
         }
     }
     private IOException revisionConflict() {
@@ -222,7 +230,7 @@ public class ArchiveActivity extends LabActivity {
     private void refreshChangedSource() {
         if (archive == null || busy) return;
         Tasks.run(this, () -> {
-            synchronized (workspaceLock) { return !Objects.equals(sourceRevision, store.fingerprint(source)); }
+            synchronized (workspaceLock) { return splitZip || !Objects.equals(sourceRevision, store.fingerprint(source)); }
         }, changed -> { if (changed) reload(true); });
     }
     private void up() {
@@ -231,6 +239,11 @@ public class ArchiveActivity extends LabActivity {
         int slash = p.lastIndexOf('/'); prefix = slash < 0 ? "" : p.substring(0, slash + 1); reload();
     }
     private void open(ArchiveOps.Item item) {
+        if (PreviewActivity.isImageName(item.name())) {
+            FileStore.Node entry = FileStore.archiveNode(source, item.path(), false, item.size(), item.modified());
+            Intent preview = new Intent(this, PreviewActivity.class); entry.put(preview);
+            preview.putExtra("kind", "image"); startActivity(preview); return;
+        }
         if (rar) {
             FileStore.Node entry = FileStore.archiveNode(source, item.path(), false, item.size(), item.modified());
             String name = item.name().toLowerCase(Locale.ROOT);
