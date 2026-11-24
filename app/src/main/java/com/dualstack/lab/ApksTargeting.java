@@ -8,6 +8,19 @@ import java.util.*;
 
 /** Reads bundletool's public commands.proto / targeting.proto, without loading desktop bundletool. */
 final class ApksTargeting {
+    record Profile(Set<String> groups, Integer tier, String countrySet, String countryCode) {
+        static final Profile AUTOMATIC = new Profile(null, null, null, null);
+    }
+    enum Dimension { GROUP, TIER, COUNTRY_SET, COUNTRY_CODE }
+    static final class ProfileRequired extends IOException {
+        final Dimension dimension;
+        final List<String> options;
+        ProfileRequired(Dimension dimension, Collection<String> options) {
+            super("请提供安装包所需的设备或地区条件");
+            this.dimension = dimension;
+            this.options = List.copyOf(options);
+        }
+    }
     record Device(List<String> abis, Set<String> languages, int density, int sdk, Set<Integer> textures) {
         Device(List<String> abis, Set<String> languages, int density, int sdk) {
             this(abis, languages, density, sdk, Set.of());
@@ -57,8 +70,13 @@ final class ApksTargeting {
         }
         Message message(int field) throws IOException { List<Message> list = messages(field); return list.isEmpty() ? new Message(new byte[0]) : list.get(list.size() - 1); }
         int integer(int field) throws IOException {
+            long value = longInteger(field);
+            if (value > Integer.MAX_VALUE) throw new IOException("APKS 数值无效");
+            return (int) value;
+        }
+        long longInteger(int field) throws IOException {
             List<Object> list = fields.get(field); if (list == null) return 0; Object value = list.get(list.size() - 1);
-            if (!(value instanceof Long number) || number > Integer.MAX_VALUE || number < 0) throw new IOException("APKS 数值无效"); return number.intValue();
+            if (!(value instanceof Long number) || number < 0) throw new IOException("APKS 数值无效"); return number;
         }
         List<String> strings(int field) throws IOException {
             List<String> values = new ArrayList<>(); for (Object value : fields.getOrDefault(field, List.of())) {
@@ -69,22 +87,28 @@ final class ApksTargeting {
         boolean has(int field) { return fields.containsKey(field); }
     }
     static Selection select(byte[] toc, Device device, Context context) throws IOException {
+        return select(toc, device, context, Profile.AUTOMATIC);
+    }
+    static Selection select(byte[] toc, Device device, Context context, Profile requested) throws IOException {
         if (toc.length > 8 * 1024 * 1024) throw new IOException("APKS 目录元数据超过 8 MB");
         Message result = new Message(toc); Message selected = null; int priority = -1;
         for (Message variant : result.messages(1)) {
-            if (!matches(variant.message(1), device, true)) continue;
+            if (!matches(variant.message(1), device, true, requested)) continue;
             boolean installable = false;
             for (Message set : variant.messages(2)) for (Message apk : set.messages(2)) if (apk.has(3) || apk.has(4)) installable = true;
             int number = variant.integer(3);
             if (installable && number > priority) { selected = variant; priority = number; }
         }
         if (selected == null) throw new IOException("APKS 没有适合此设备的安装变体");
+        Set<String> groups = requested.groups;
+        if (groups == null && context != null && result.has(9)) groups = resolveGroups(result.message(9), context);
+        Profile profile = new Profile(groups, requested.tier, requested.countrySet, requested.countryCode);
         Map<String, Message> modules = new LinkedHashMap<>(); Set<String> include = new LinkedHashSet<>();
         for (Message set : selected.messages(2)) {
             Message metadata = set.message(1); String name = metadata.text(1);
             if (modules.put(name, set) != null) throw new IOException("APKS 模块重名：" + name);
             if (metadata.integer(3) != 0) continue; // instant-only module
-            if (name.equals("base") || metadata.integer(2) == 0 && metadata.integer(6) != 2 && moduleMatches(metadata.message(5), device, context)) include.add(name);
+            if (name.equals("base") || metadata.integer(2) == 0 && metadata.integer(6) != 2 && moduleMatches(metadata.message(5), device, context, profile)) include.add(name);
         }
         Deque<String> dependencies = new ArrayDeque<>(include);
         while (!dependencies.isEmpty()) {
@@ -99,7 +123,7 @@ final class ApksTargeting {
             Message set = modules.get(module);
             for (Message apk : set.messages(2)) {
                 if (!apk.has(3) && !apk.has(4)) continue;
-                if (!matches(apk.message(1), device, false)) continue;
+                if (!matches(apk.message(1), device, false, profile)) continue;
                 String path = apk.text(2); ArchiveOps.validateEntry(path);
                 if (!path.endsWith(".apk") || !paths.add(path)) throw new IOException("APKS 目录中 APK 路径无效或重复");
             }
@@ -107,16 +131,23 @@ final class ApksTargeting {
         if (paths.isEmpty()) throw new IOException("没有匹配当前设备的 APK");
         return new Selection(Collections.unmodifiableSet(paths), "标准 APKS · 设备变体 " + priority);
     }
-    private static boolean moduleMatches(Message target, Device device, Context context) throws IOException {
+    private static boolean moduleMatches(Message target, Device device, Context context, Profile profile) throws IOException {
         if (!sdk(target.message(1), device.sdk)) return false;
-        for (int field : target.fields.keySet()) if (field != 1 && field != 2) throw new IOException("此 APKS 含暂不支持的模块条件：" + field);
+        for (int field : target.fields.keySet()) if (field != 1 && field != 2 && field != 3 && field != 5)
+            throw new IOException("此 APKS 含暂不支持的模块条件：" + field);
         for (Message feature : target.messages(2)) {
             Message value = feature.message(1); if (context == null || !context.getPackageManager().hasSystemFeature(value.text(1), value.integer(2))) return false;
         }
-        return true;
+        if (!groupsMatch(target.message(5), profile.groups)) return false;
+        Message countries = target.message(3);
+        List<String> values = countries.strings(1);
+        if (values.isEmpty()) return true;
+        if (profile.countryCode == null) throw new ProfileRequired(Dimension.COUNTRY_CODE, List.of());
+        boolean included = values.stream().anyMatch(profile.countryCode::equalsIgnoreCase);
+        return countries.integer(2) == 0 ? included : !included;
     }
-    private static boolean matches(Message target, Device device, boolean variant) throws IOException {
-        Set<Integer> known = variant ? Set.of(1, 2, 3, 4, 5, 6) : Set.of(1, 3, 4, 5, 6, 7, 8);
+    private static boolean matches(Message target, Device device, boolean variant, Profile profile) throws IOException {
+        Set<Integer> known = variant ? Set.of(1, 2, 3, 4, 5, 6) : Set.of(1, 3, 4, 5, 6, 7, 8, 9, 10, 11);
         for (int field : target.fields.keySet()) if (!known.contains(field)) throw new IOException("此 APKS 含暂不支持的设备条件：" + field);
         if (variant && target.has(6) && target.message(6).integer(1) != 0) return false;
         if (!variant && target.has(8) && target.message(8).message(1).integer(1) != 0) return false;
@@ -129,8 +160,70 @@ final class ApksTargeting {
             Message language = target.message(3); List<String> values = language.strings(1), alternatives = language.strings(2);
             if (!values.isEmpty() && values.stream().map(ApksTargeting::language).noneMatch(device.languages::contains)) return false;
             if (values.isEmpty() && !alternatives.isEmpty() && new HashSet<>(alternatives).containsAll(device.languages)) return false;
+            if (!groupsMatch(target.message(11), profile.groups)) return false;
+            if (!tiersMatch(target.message(9), profile.tier)) return false;
+            if (!countriesMatch(target.message(10), profile.countrySet)) return false;
         }
         return true;
+    }
+    private static boolean groupsMatch(Message target, Set<String> groups) throws IOException {
+        List<String> values = target.strings(1), alternatives = target.strings(2);
+        if (values.isEmpty() && alternatives.isEmpty()) return true;
+        if (groups == null) throw new ProfileRequired(Dimension.GROUP, options(values, alternatives));
+        return !Collections.disjoint(values, groups);
+    }
+    private static boolean countriesMatch(Message target, String country) throws IOException {
+        List<String> values = target.strings(1), alternatives = target.strings(2);
+        if (values.isEmpty() && alternatives.isEmpty()) return true;
+        if (!Collections.disjoint(values, alternatives)) throw new IOException("APKS 地区条件相互冲突");
+        if (country == null) throw new ProfileRequired(Dimension.COUNTRY_SET, options(values, alternatives));
+        if (country.isEmpty()) return values.isEmpty();
+        return values.contains(country);
+    }
+    private static boolean tiersMatch(Message target, Integer tier) throws IOException {
+        List<String> values = new ArrayList<>(), alternatives = new ArrayList<>();
+        for (Message value : target.messages(3)) values.add(Integer.toString(value.integer(1)));
+        for (Message value : target.messages(4)) alternatives.add(Integer.toString(value.integer(1)));
+        if (values.isEmpty() && alternatives.isEmpty()) return true;
+        if (!Collections.disjoint(values, alternatives)) throw new IOException("APKS 设备层级条件相互冲突");
+        if (tier == null) throw new ProfileRequired(Dimension.TIER, options(values, alternatives));
+        return values.contains(tier.toString());
+    }
+    private static Collection<String> options(List<String> values, List<String> alternatives) {
+        Set<String> options = new LinkedHashSet<>(values);
+        options.addAll(alternatives);
+        return options;
+    }
+    private static Set<String> resolveGroups(Message config, Context context) throws IOException {
+        var memory = new android.app.ActivityManager.MemoryInfo();
+        var manager = context.getSystemService(android.app.ActivityManager.class);
+        if (manager != null) manager.getMemoryInfo(memory);
+        Set<String> groups = new LinkedHashSet<>();
+        for (Message group : config.messages(1)) {
+            for (Message selector : group.messages(2)) {
+                if (selectorMatches(selector, context, memory.totalMem)) { groups.add(group.text(1)); break; }
+            }
+        }
+        return groups;
+    }
+    private static boolean selectorMatches(Message selector, Context context, long memory) throws IOException {
+        for (int field : selector.fields.keySet()) if (field < 1 || field > 6)
+            throw new IOException("APKS 设备组包含暂不支持的自动识别条件");
+        Message ram = selector.message(1);
+        long minimum = ram.longInteger(1), maximum = ram.longInteger(2);
+        if (memory < minimum || maximum > 0 && memory >= maximum) return false;
+        List<Message> included = selector.messages(2), excluded = selector.messages(3);
+        if ((!included.isEmpty() && !containsDevice(included, Build.BRAND, Build.DEVICE))
+                || containsDevice(excluded, Build.BRAND, Build.DEVICE)) return false;
+        var manager = context.getPackageManager();
+        for (Message item : selector.messages(4)) if (!manager.hasSystemFeature(item.text(1))) return false;
+        for (Message item : selector.messages(5)) if (manager.hasSystemFeature(item.text(1))) return false;
+        List<Message> chips = selector.messages(6);
+        return chips.isEmpty() || Build.VERSION.SDK_INT >= 31 && containsDevice(chips, Build.SOC_MANUFACTURER, Build.SOC_MODEL);
+    }
+    private static boolean containsDevice(List<Message> list, String brand, String model) throws IOException {
+        for (Message device : list) if (brand.equals(device.text(1)) && model.equals(device.text(2))) return true;
+        return false;
     }
     static boolean texture(Message target, Set<Integer> supported) throws IOException {
         Set<Integer> values = new HashSet<>(), alternatives = new HashSet<>();

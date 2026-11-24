@@ -30,7 +30,7 @@ public class StorageAnalysisActivity extends LabActivity {
         start.setOnClickListener(v -> {
             if (scan == null) begin(); else { scan.cancel(); handler.removeCallbacks(tick); start.setEnabled(false); status.setText("正在停止…"); }
         });
-        errors.setOnClickListener(v -> { if (result != null) new AlertDialog.Builder(this).setTitle("未读取的项目")
+        errors.setOnClickListener(v -> { if (result != null) MaterialDialogs.builder(this).setTitle("未读取的项目")
                 .setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, result.errors()), null).setPositiveButton("关闭", null).show(); });
         list = new ListView(this); list.setContentDescription(duplicates ? "重复文件结果" : "目录占用结果");
         body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1)); list.setOnItemClickListener((p, v, index, id) -> open(index)); Ui.install(this, body);
@@ -65,7 +65,7 @@ public class StorageAnalysisActivity extends LabActivity {
         if (!duplicates) { locate(result.entries().get(index).node()); return; }
         var group = result.duplicates().get(index); ListView files = new ListView(this);
         files.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, group.files().stream().map(FileStore.Node::path).toArray(String[]::new)));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(group.files().size() + " 个相同文件").setView(files).setPositiveButton("关闭", null).create();
+        AlertDialog dialog = MaterialDialogs.builder(this).setTitle(group.files().size() + " 个相同文件").setView(files).setPositiveButton("关闭", null).create();
         files.setOnItemClickListener((p, v, pos, id) -> { dialog.dismiss(); locate(group.files().get(pos)); }); dialog.show();
     }
     private void locate(FileStore.Node node) {

@@ -23,6 +23,8 @@ final class SwipeSelectListView extends ListView {
     private boolean selecting, checked, vertical, pulling;
     private long downTime = -1;
     private ValueAnimator rebound;
+    private boolean measuringChromeInsets;
+    private int deferredRow = INVALID_POSITION, deferredOffset;
 
     SwipeSelectListView(Context context) {
         super(context);
@@ -33,6 +35,24 @@ final class SwipeSelectListView extends ListView {
     }
 
     void setSelectionListener(Selection listener) { selection = listener; }
+
+    void setChromeInsets(int top,int bottom) {
+        measuringChromeInsets=true;
+        setClipToPadding(top==0 && bottom==0);setPadding(0,top,0,bottom);
+    }
+    @Override public void setSelectionFromTop(int row,int offset) {
+        // AbsListView resolves the offset against its *last measured* padding. The menu can
+        // change that padding in the same frame as a fast directory listing or a theme switch.
+        if(measuringChromeInsets){deferredRow=row;deferredOffset=offset;requestLayout();return;}
+        super.setSelectionFromTop(row,offset);
+    }
+    @Override protected void onMeasure(int width,int height) {
+        super.onMeasure(width,height);
+        if(measuringChromeInsets){
+            measuringChromeInsets=false;
+            if(deferredRow!=INVALID_POSITION){int row=deferredRow;deferredRow=INVALID_POSITION;super.setSelectionFromTop(row,deferredOffset);}
+        }
+    }
 
     void stopForNavigation() {
         finishGesture(); cancelRebound();

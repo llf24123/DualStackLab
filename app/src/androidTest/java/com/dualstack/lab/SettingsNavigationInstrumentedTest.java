@@ -24,6 +24,24 @@ public class SettingsNavigationInstrumentedTest {
     private View view(SettingsActivity activity,String description){View found=find(activity.getWindow().getDecorView(),description);assertNotNull(description,found);return found;}
     private void idle(){InstrumentationRegistry.getInstrumentation().waitForIdleSync();}
 
+    private void searchFor(ActivityScenario<SettingsActivity> screen, String query) {
+        View[] previousResult = {null};
+        screen.onActivity(a -> {
+            ScrollView scroll = (ScrollView) view(a, "设置内容");
+            previousResult[0] = ((ViewGroup) scroll.getChildAt(0)).getChildAt(0);
+            assertNotNull(previousResult[0]);
+            ((EditText) view(a, "搜索设置输入框")).setText(query);
+        });
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        boolean[] updated = {false};
+        while (SystemClock.uptimeMillis() < deadline) {
+            screen.onActivity(a -> updated[0] = !previousResult[0].isAttachedToWindow());
+            if (updated[0]) return;
+            SystemClock.sleep(20);
+        }
+        fail("搜索结果未更新：" + query);
+    }
+
     @Test public void categoryNavigationAndToolbarBackReturnToHome(){
         try(var screen=ActivityScenario.launch(SettingsActivity.class)){
             screen.onActivity(a->{
@@ -44,9 +62,9 @@ public class SettingsNavigationInstrumentedTest {
             screen.onActivity(a->{
                 view(a,"设置分类：启动与权限").performClick();
                 view(a,"搜索设置").performClick();
-                ((EditText)view(a,"搜索设置输入框")).setText("文件名最大行数");
-                assertNotNull(view(a,"文件名最大行数，"+FileListDisplay.lines(a)+" 行"));
             });
+            searchFor(screen, "文件名最大行数");
+            screen.onActivity(a -> assertNotNull(view(a, "文件名最大行数，" + FileListDisplay.lines(a) + " 行")));
             idle();screen.recreate();idle();
             screen.onActivity(a->{
                 assertEquals("文件名最大行数",((EditText)view(a,"搜索设置输入框")).getText().toString());
@@ -81,10 +99,23 @@ public class SettingsNavigationInstrumentedTest {
     @Test public void mainSearchExcludesEditorPreferencesAndEditorSearchExcludesMainSettings(){
         String backup="编辑时生成备份文件，保存前在同目录生成 .bak；包内编辑备份整个压缩包，重名自动另存";
         try(var screen=ActivityScenario.launch(SettingsActivity.class)){
-            screen.onActivity(a->{view(a,"搜索设置").performClick();EditText search=(EditText)view(a,"搜索设置输入框");search.setText("自动换行不断词");assertNull(find(a.getWindow().getDecorView(),"自动换行不断词"));search.setText("编辑时生成备份文件");assertNull(find(a.getWindow().getDecorView(),backup));});
+            screen.onActivity(a -> view(a, "搜索设置").performClick());
+            searchFor(screen, "自动换行不断词");
+            screen.onActivity(a -> assertNull(find(a.getWindow().getDecorView(), "自动换行不断词")));
+            searchFor(screen, "编辑时生成备份文件");
+            screen.onActivity(a -> assertNull(find(a.getWindow().getDecorView(), backup)));
         }
         try(var screen=ActivityScenario.<SettingsActivity>launch(SettingsActivity.editorIntent(InstrumentationRegistry.getInstrumentation().getTargetContext()))){
-            screen.onActivity(a->{assertNotNull(view(a,"自动换行不断词"));view(a,"搜索设置").performClick();EditText search=(EditText)view(a,"搜索设置输入框");search.setText("编辑时生成备份文件");assertNotNull(view(a,backup));search.setText("请求 Root 权限");assertNull(find(a.getWindow().getDecorView(),"请求 Root 权限，启动时自动获取 Root 权限"));a.getOnBackPressedDispatcher().onBackPressed();assertNotNull(view(a,"自动换行不断词"));assertFalse(a.isFinishing());a.getOnBackPressedDispatcher().onBackPressed();assertTrue(a.isFinishing());});
+            screen.onActivity(a -> { view(a, "自动换行不断词"); view(a, "搜索设置").performClick(); });
+            searchFor(screen, "编辑时生成备份文件");
+            screen.onActivity(a -> view(a, backup));
+            searchFor(screen, "请求 Root 权限");
+            screen.onActivity(a -> {
+                assertNull(find(a.getWindow().getDecorView(), "请求 Root 权限，启动时自动获取 Root 权限"));
+                a.getOnBackPressedDispatcher().onBackPressed();
+                view(a, "自动换行不断词"); assertFalse(a.isFinishing());
+                a.getOnBackPressedDispatcher().onBackPressed(); assertTrue(a.isFinishing());
+            });
         }
     }
 

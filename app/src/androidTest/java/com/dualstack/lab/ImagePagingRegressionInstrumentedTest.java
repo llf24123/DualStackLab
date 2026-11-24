@@ -32,6 +32,32 @@ public class ImagePagingRegressionInstrumentedTest {
         if (screen != null) screen.close();
         new FileStore(context).delete(FileStore.local(work));
     }
+    @Test public void corruptPictureClearsPreviousImageAndStillAllowsNextPage() throws Exception {
+        File first = image("01.png", 80, 60, Color.RED);
+        Files.write(new File(work, "02.png").toPath(), new byte[]{1, 2, 3});
+        image("03.png", 80, 60, Color.BLUE);
+        launch(FileStore.local(first)); idle();
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        boolean[] listed = {false};
+        while (!listed[0] && SystemClock.uptimeMillis() < deadline) {
+            screen.onActivity(a -> listed[0] = ((List<?>)field(a, "pictures")).size() == 3);
+            if (!listed[0]) SystemClock.sleep(20);
+        }
+        assertTrue("Gallery not loaded", listed[0]);
+        screen.onActivity(a -> call(a, "showPicture", new Class<?>[]{int.class}, 1));
+        idle();
+        screen.onActivity(a -> {
+            assertEquals(1, field(a, "pictureIndex"));
+            assertTrue(((TextView)field(a, "status")).getText().toString().contains("无法预览"));
+            assertNull(((ZoomImageView)field(a, "imageView")).getDrawable());
+            assertNull(field(a, "bitmap"));
+            assertNull(field(a, "displayedPicture"));
+            assertTrue(((TextView)field(a, "next")).isEnabled());
+            call(a, "showPicture", new Class<?>[]{int.class}, 2);
+        });
+        awaitPicture(2); idle();
+        screen.onActivity(a -> assertEquals(Color.BLUE, ((Bitmap)field(a, "bitmap")).getPixel(0, 0)));
+    }
     @Test public void zoomLoadsDetailWithoutMovingViewportAndPagingReleasesIt() throws Exception {
         File first = image("01.jpg", 4000, 3000, Color.RED);
         image("02.jpg", 4000, 3000, Color.BLUE);

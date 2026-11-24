@@ -6,11 +6,14 @@ import androidx.activity.OnBackPressedCallback;
 
 public class LabActivity extends ComponentActivity {
     private boolean appliedDark;
+    private String appliedMode;
+    private IconStyle appliedIcons;
+    private int appliedAccent;
     private int[] palette;
     @Override public void onCreate(Bundle saved) {
-        setTheme(Ui.isDark(this) ? R.style.Theme_DualStack_Dark : R.style.Theme_DualStack);
         Ui.configure(this);
-        appliedDark = Ui.dark; palette = Ui.palette();
+        applyNativeTheme();appliedIcons=Ui.fileIcons;appliedAccent=Ui.accentIndex;
+        appliedDark = Ui.dark; appliedMode=Ui.themeMode(this); palette = Ui.palette();
         super.onCreate(saved);
         RootShell.configure(FileManagerSettings.prefs(this).getString("su", "su"));
         RootAccess.setAutomatic(FileManagerSettings.prefs(this).getBoolean("root", true));
@@ -20,18 +23,35 @@ public class LabActivity extends ComponentActivity {
     }
 
     protected void handleBack() { finish(); }
-    @Override protected void onResume() {
-        super.onResume(); Ui.configure(this);
-        if (palette != null && !java.util.Arrays.equals(palette, Ui.palette())) {
-            setTheme(Ui.dark ? R.style.Theme_DualStack_Dark : R.style.Theme_DualStack);
-            Ui.updateTheme(this, palette); appliedDark=Ui.dark; palette=Ui.palette(); onPaletteChanged();
+    private void applyNativeTheme() {
+        int theme=Ui.material.activityTheme(Ui.dark);setTheme(theme);
+        if(Ui.material!=ThemeMaterial.CLASSIC){
+            // Restore the material defaults even when only the optional accent overlay changed.
+            getTheme().applyStyle(theme,true);
+            if(Ui.accentIndex>=0)getTheme().applyStyle(accentOverlay(Ui.dark,Ui.accentIndex),true);
         }
+    }
+    private static final int[] DAY={R.style.AccentJadeDay,R.style.AccentBlueDay,R.style.AccentPlumDay,R.style.AccentTeaDay,R.style.AccentGraphiteDay};
+    private static final int[] NIGHT={R.style.AccentJadeNight,R.style.AccentBlueNight,R.style.AccentPlumNight,R.style.AccentTeaNight,R.style.AccentGraphiteNight};
+    static int accentOverlay(boolean dark,int index){return (dark?NIGHT:DAY)[index];}
+    @Override protected void onResume() {
+        super.onResume(); applyAppearance();
+    }
+    final void applyAppearance() {
+        Ui.configure(this);
+        String mode=Ui.themeMode(this);
+        boolean modeChanged=!mode.equals(appliedMode); appliedMode=mode;
+        boolean iconsChanged=appliedIcons!=Ui.fileIcons,accentChanged=appliedAccent!=Ui.accentIndex;
+        appliedIcons=Ui.fileIcons;appliedAccent=Ui.accentIndex;
+        if (palette != null && (!java.util.Arrays.equals(palette, Ui.palette()) || accentChanged)) {
+            applyNativeTheme();
+            Ui.updateTheme(this, palette); appliedDark=Ui.dark; palette=Ui.palette(); onPaletteChanged();
+        } else if(modeChanged||iconsChanged) onPaletteChanged();
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (appliedDark != Ui.isDark(this)) {
-            setTheme(Ui.isDark(this) ? R.style.Theme_DualStack_Dark : R.style.Theme_DualStack);
-            Ui.updateTheme(this, palette); appliedDark = Ui.dark; palette = Ui.palette(); onPaletteChanged();
+            applyAppearance();
         }
     }
     protected void onPaletteChanged() { }

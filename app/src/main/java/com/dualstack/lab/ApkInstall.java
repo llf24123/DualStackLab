@@ -1,9 +1,6 @@
 package com.dualstack.lab;
 
 import android.content.Context;
-import android.content.Intent;
-import android.net.Uri;
-import androidx.core.content.FileProvider;
 import java.io.*;
 import java.nio.file.Files;
 import java.util.Locale;
@@ -19,6 +16,13 @@ final class ApkInstall {
     }
     static File stage(Context context, FileStore.Node node) throws IOException {
         return stageShared(context, node, ".apk");
+    }
+    /** Only remove a file in our own staging session, never the original APK. */
+    static void discardStage(Context context,File file){
+        if(file==null)return;
+        File session=file.getParentFile();
+        if(session==null || !session.getName().startsWith("session-") || !new File(context.getCacheDir(),"shared").equals(session.getParentFile()))return;
+        file.delete();session.delete(); // Interrupted work is swept by cleanExpiredShares.
     }
     static File stageShared(Context context, FileStore.Node node, String suffix) throws IOException {
         File folder = new File(context.getCacheDir(), "shared");
@@ -56,18 +60,6 @@ final class ApkInstall {
         } catch (IOException | UncheckedIOException | SecurityException ignored) {
             // Concurrent cleanup or an unreadable expired session must not break a new share.
         }
-    }
-    static Intent normalIntent(Context context, File file) {
-        Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".files", file);
-        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        java.util.List<android.content.pm.ResolveInfo> installers = context.getPackageManager()
-                .queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY);
-        if (!installers.isEmpty()) {
-            android.content.pm.ActivityInfo activity = installers.get(0).activityInfo;
-            intent.setComponent(new android.content.ComponentName(activity.packageName, activity.name));
-        }
-        return intent;
     }
     static String silentCommand(File file) {
         // su reads the private file; Package Manager receives bytes rather than a private path.

@@ -23,13 +23,14 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class ArchiveToolsUiInstrumentedTest {
     private Context context;private UiDevice device;private File work;private String originalTheme;private boolean hadTheme;
+    private String originalMaterial;
     @Before public void setup()throws Exception{
         context=InstrumentationRegistry.getInstrumentation().getTargetContext();device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
         work=Files.createTempDirectory(context.getCacheDir().toPath(),"archive-tools-ui-").toFile();
-        SharedPreferences prefs=context.getSharedPreferences("appearance",0);hadTheme=prefs.contains("mode");originalTheme=prefs.getString("mode","system");prefs.edit().putString("mode","light").commit();
+        SharedPreferences prefs=context.getSharedPreferences("appearance",0);hadTheme=prefs.contains("mode");originalTheme=prefs.getString("mode","system");originalMaterial=prefs.getString("material",null);prefs.edit().putString("mode","light").putString("material","classic").commit();
     }
     @After public void cleanup()throws Exception{
-        var edit=context.getSharedPreferences("appearance",0).edit();if(hadTheme)edit.putString("mode",originalTheme);else edit.remove("mode");edit.commit();
+        var edit=context.getSharedPreferences("appearance",0).edit();if(hadTheme)edit.putString("mode",originalTheme);else edit.remove("mode");edit.putString("material",originalMaterial).commit();
         try(var paths=Files.walk(work.toPath())){for(var path:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}
     }
     private File archive(String name)throws Exception{
@@ -61,7 +62,7 @@ public class ArchiveToolsUiInstrumentedTest {
             ready(screen);screen.onActivity(a->button(a,"verify").performClick());waitFor(screen,a->((TextView)field(a,"report")).getText().toString().contains("校验完成"));
             String[] report={null};screen.onActivity(a->{EditText comment=(EditText)field(a,"comment");comment.setText("尚未保存的中文草稿");comment.setSelection(2,5);report[0]=((TextView)field(a,"report")).getText().toString();});
             screen.recreate();ready(screen);screen.onActivity(a->{EditText comment=(EditText)field(a,"comment");assertEquals("尚未保存的中文草稿",comment.getText().toString());assertEquals(2,comment.getSelectionStart());assertEquals(5,comment.getSelectionEnd());assertEquals(report[0],((TextView)field(a,"report")).getText().toString());Ui.chooseTheme(a);});
-            object(By.text("深色")).click();waitFor(screen,a->Ui.dark&&field(a,"tools")!=null&&!(Boolean)field(a,"busy"));screen.onActivity(a->{assertTrue(Ui.dark);assertEquals("尚未保存的中文草稿",((EditText)field(a,"comment")).getText().toString());assertEquals(report[0],((TextView)field(a,"report")).getText().toString());List<?> cards=(List<?>)field(a,"cards");assertEquals(0xff232b2b,((GradientDrawable)((View)cards.get(0)).getBackground()).getColor().getDefaultColor());});
+            object(By.text("深色")).click();object(By.text("应用")).click();waitFor(screen,a->Ui.dark&&field(a,"tools")!=null&&!(Boolean)field(a,"busy"));screen.onActivity(a->{assertTrue(Ui.dark);assertEquals("尚未保存的中文草稿",((EditText)field(a,"comment")).getText().toString());assertEquals(report[0],((TextView)field(a,"report")).getText().toString());List<?> cards=(List<?>)field(a,"cards");assertEquals(0xff232b2b,((GradientDrawable)((View)cards.get(0)).getBackground()).getColor().getDefaultColor());});
             try(net.lingala.zip4j.ZipFile zip=new net.lingala.zip4j.ZipFile(archive)){assertTrue(zip.getComment()==null||zip.getComment().isEmpty());}
         }
     }

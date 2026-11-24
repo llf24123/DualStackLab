@@ -62,7 +62,7 @@ public class DirectoryCompareActivity extends LabActivity {
         list.setOnItemLongClickListener((p, v, position, id) -> {
             if (position >= rows.size()) return false;
             var item = rows.get(position);
-            new AlertDialog.Builder(this).setTitle(item.label()).setMessage(item.name() + "\n当前：" + item.left()
+            MaterialDialogs.builder(this).setTitle(item.label()).setMessage(item.name() + "\n当前：" + item.left()
                     + "\n另一：" + item.right() + "\n" + item.detail()).setPositiveButton("关闭", null).show();
             return true;
         }); Ui.install(this, body);
@@ -103,12 +103,12 @@ public class DirectoryCompareActivity extends LabActivity {
         }, error -> { if (token == pageGeneration) Tasks.showError(this, error); });
     }
     private void updateSync() {
-        sync.setText(selectedRows.isEmpty() ? "勾选文件差异后同步" : "同步已选 " + selectedRows.size() + " 项");
+        sync.setText(selectedRows.isEmpty() ? "勾选差异后同步" : "同步已选 " + selectedRows.size() + " 项");
         sync.setEnabled(!syncing && !selectedRows.isEmpty());
     }
     private void chooseDirection() {
         List<CompareReport.Row> chosen = List.copyOf(selectedRows.values());
-        new AlertDialog.Builder(this).setTitle("选择同步方向")
+        MaterialDialogs.builder(this).setTitle("选择同步方向")
                 .setItems(new String[]{"比较时的当前窗口 → 另一窗口", "比较时的另一窗口 → 当前窗口"},
                         (dialog, which) -> prepareSync(chosen, which == 0))
                 .setNegativeButton("取消", null).show();
@@ -123,9 +123,13 @@ public class DirectoryCompareActivity extends LabActivity {
         }, preview -> {
             syncing = false; updateSync(); start.setEnabled(true);
             List<String> lines = new ArrayList<>();
-            for (var op : preview.operations()) lines.add((op.target() == null ? "新增 · " : "已有同名 · ") + op.relative());
+            for (var op : preview.operations()) {
+                String action = op.source().directory ? "新建目录" : op.target() != null ? "已有同名"
+                        : op.parent().missing().isEmpty() ? "新增" : "新建父目录并复制";
+                lines.add(action + " · " + op.relative());
+            }
             lines.addAll(preview.skipped());
-            new AlertDialog.Builder(this).setTitle("同步预览 · " + preview.operations().size() + " 个文件")
+            MaterialDialogs.builder(this).setTitle("同步预览 · " + preview.operations().size() + " 项")
                     .setItems(lines.stream().limit(200).toArray(String[]::new), null).setNegativeButton("取消", null)
                     .setNeutralButton(preview.operations().isEmpty() ? null : "跳过同名", (d, w) -> applySync(preview, FileStore.ConflictPolicy.SKIP))
                     .setPositiveButton(preview.operations().isEmpty() ? null : "同步并覆盖同名", (d, w) -> applySync(preview, FileStore.ConflictPolicy.OVERWRITE)).show();
@@ -135,7 +139,7 @@ public class DirectoryCompareActivity extends LabActivity {
         syncing = true; updateSync(); start.setEnabled(false);
         Tasks.run(this, Tasks.FILES, () -> DirectorySync.apply(new FileStore(this), preview, policy), count -> {
             syncing = false;
-            Tasks.toast(this, "已同步 " + count + " 个文件");
+            Tasks.toast(this, "已同步 " + count + " 项");
             begin();
             start.setEnabled(true);
         }, this::syncError);

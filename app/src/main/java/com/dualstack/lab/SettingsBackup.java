@@ -13,7 +13,7 @@ final class SettingsBackup {
     private static final Set<String> STRINGS = Set.of("home-left", "home-right", "filter-left", "filter-right");
     private static final Set<String> BOOLEANS = Set.of("showHidden", "comfortable", "regex-left", "regex-right");
     private static final Set<String> INTEGERS = Set.of("sort-left", "sort-right");
-    record Data(JSONObject main, String theme, List<DirectoryPlaces.Entry> bookmarks, List<DirectoryPlaces.Entry> recent,
+    record Data(JSONObject main, String theme, ThemeMaterial material, Map<ThemeMaterial,IconStyle> iconStyles, List<DirectoryPlaces.Entry> bookmarks, List<DirectoryPlaces.Entry> recent,
                 Map<String, RenameExpression.Config> templates, Map<String, OpenMethods.Choice> openMethods, List<Integer> openOrder, JSONObject extras) { }
     static byte[] export(Context context) throws Exception {
         new DirectoryPlaces(context);
@@ -21,8 +21,12 @@ final class SettingsBackup {
         for (var item : prefs.getAll().entrySet())
             if (STRINGS.contains(item.getKey()) || BOOLEANS.contains(item.getKey()) || INTEGERS.contains(item.getKey())) main.put(item.getKey(), item.getValue());
         var places = context.getSharedPreferences("directory-places", 0);
+        JSONObject iconStyles=new JSONObject();
+        for (ThemeMaterial material : ThemeMaterial.values()) if(material!=ThemeMaterial.CLASSIC)
+            iconStyles.put(material.id,IconStyle.forMaterial(context,material).id);
         byte[] data = new JSONObject().put("format", "DualStackLab.settings").put("version", 1)
-                .put("main", main).put("theme", Ui.themeMode(context))
+                .put("main", main).put("theme", Ui.themeMode(context)).put("material",ThemeMaterial.current(context).id)
+                .put("iconStyles",iconStyles)
                 .put("renameTemplates", new JSONObject(RenameTemplates.encode(RenameTemplates.load(context))))
                 .put("openMethods", new JSONObject(OpenMethods.encode(OpenMethods.load(context))))
                 .put("openOrder", new JSONArray(OpenMethods.order(context)))
@@ -54,7 +58,19 @@ final class SettingsBackup {
         if (!Set.of("system", "light", "dark").contains(theme)) throw new IOException("主题设置无效");
         JSONObject extras = json.has("extras") ? json.getJSONObject("extras") : null;
         if (extras != null) SettingsExtras.validate(extras);
-        return new Data(main, theme, entries(json.getJSONArray("bookmarks")), entries(json.getJSONArray("recent")),
+        ThemeMaterial material=json.has("material")?ThemeMaterial.fromId(json.getString("material")):null;
+        if (json.has("material") && material==null) throw new IOException("主题材质无效");
+        Map<ThemeMaterial,IconStyle> iconStyles=new EnumMap<>(ThemeMaterial.class);
+        if(json.has("iconStyles")) {
+            JSONObject values=json.getJSONObject("iconStyles");
+            for (Iterator<String> keys=values.keys();keys.hasNext();) {
+                String key=keys.next();ThemeMaterial family=ThemeMaterial.fromId(key);
+                Object value=values.get(key);IconStyle style=value instanceof String s?IconStyle.fromId(s):null;
+                if(family==null || family==ThemeMaterial.CLASSIC || style==null)throw new IOException("文件图标样式无效："+key);
+                iconStyles.put(family,style);
+            }
+        }
+        return new Data(main, theme, material, Collections.unmodifiableMap(iconStyles),entries(json.getJSONArray("bookmarks")), entries(json.getJSONArray("recent")),
                 json.has("renameTemplates") ? RenameTemplates.read(json.getJSONObject("renameTemplates").toString()) : null,
                 json.has("openMethods") ? OpenMethods.read(json.getJSONObject("openMethods").toString()) : null,
                 json.has("openOrder") ? OpenMethods.parseOrder(json.getJSONArray("openOrder").toString()) : null, extras);
@@ -118,7 +134,14 @@ final class SettingsBackup {
             List<DirectoryPlaces.Entry> bookmarks = merge ? merge(current.entries(true), data.bookmarks) : data.bookmarks;
             List<DirectoryPlaces.Entry> recent = merge ? merge(data.recent, current.entries(false)) : data.recent;
             recent = recent.subList(0, Math.min(recent.size(), DirectoryPlaces.RECENT_LIMIT));
-            if (!editor.commit() || !appearance.edit().putString("mode", data.theme).commit()
+            var themeEditor=appearance.edit().putString("mode",data.theme);
+            if(data.material!=null)themeEditor.putString("material",data.material.id);
+            else if(!merge)themeEditor.remove("material");
+            for(ThemeMaterial family:ThemeMaterial.values()) if(family!=ThemeMaterial.CLASSIC) {
+                IconStyle value=data.iconStyles.get(family);
+                if(value!=null || !merge)IconStyle.write(themeEditor,family,value==null?IconStyle.FOLLOW:value);
+            }
+            if (!editor.commit() || !themeEditor.commit()
                     || !places.edit().putString("bookmarks", encode(bookmarks)).putString("recent", encode(recent)).commit()) throw new IOException("保存设置失败");
             if (templateJson != null && !templates.edit().putString("values", templateJson).commit()) throw new IOException("保存改名模板失败");
             var methodsEditor = openMethods.edit();

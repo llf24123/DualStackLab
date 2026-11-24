@@ -7,8 +7,8 @@ import java.util.Locale;
 /** Settings shared by both panes; formatting is created on the listing worker. */
 final class FileListDisplay {
     static int lines(Context c) { return Math.max(1, Math.min(8, FileManagerSettings.prefs(c).getInt("name-lines", 1))); }
-    static String metadata(Context c,FileStore.Node node,SimpleDateFormat formatter){
-        boolean permissions=FileManagerSettings.prefs(c).getBoolean("list-permissions",false)&&node.unixMode>=0&&node.file!=null&&!StorageNavigation.appManagedStorage(node.file);
+    static String metadata(boolean showPermissions,FileStore.Node node,SimpleDateFormat formatter){
+        boolean permissions=showPermissions&&node.unixMode>=0&&node.file!=null&&!StorageNavigation.appManagedStorage(node.file);
         String detail=permissions?permission(node.unixMode):formatter.format(new java.util.Date(node.modified));
         return detail+(node.directory?"":"  "+FileStore.size(node.size));
     }

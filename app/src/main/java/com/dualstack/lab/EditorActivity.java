@@ -29,7 +29,7 @@ public class EditorActivity extends LabActivity {
     static final int LIMIT = 2 * 1024 * 1024, PAGE = 256 * 1024, STRUCTURED_LIMIT = 32 * 1024 * 1024;
     private FileStore store;
     private FileStore.Node source;
-    private CodeEditor editor;
+    private MultiCursorEditor editor;
     private TextView info;
     private Charset charset = StandardCharsets.UTF_8;
     private byte[] bom = new byte[0];
@@ -101,7 +101,7 @@ public class EditorActivity extends LabActivity {
         top.addView(Ui.icon(this, R.drawable.ic_more, "编辑器菜单", Color.WHITE, this::menu), lp(48, 52));
         root.addView(top, lp(-1, 52));
         root.addView(buildSearchBar());
-        editor = new CodeEditor(this); editor.setTabWidth(4);
+        editor = new MultiCursorEditor(this); editor.setTabWidth(4);
         editor.subscribeEvent(io.github.rosemoe.sora.event.LongPressEvent.class, (event, unsubscribe) -> {
             if (!loaded || event.getMotionRegion() != io.github.rosemoe.sora.event.EditorMotionEvent.REGION_LINE_NUMBER) return;
             event.intercept(); int line = event.getLine();
@@ -119,7 +119,7 @@ public class EditorActivity extends LabActivity {
         onPaletteChanged();
         root.addView(editor, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(Ui.line(this));
-        LinearLayout bottom = Ui.row(this); bottom.setBackgroundColor(Ui.SURFACE);
+        LinearLayout bottom = Ui.row(this); ThemeMaterial.paint(bottom,ThemeMaterial.Surface.FOOTER);
         undoButton = Ui.icon(this, R.drawable.ic_back, "撤销 / 上一页", Ui.TEXT, () -> {
             if (paged) changePage(false); else undo();
         }); bottom.addView(undoButton, lp(48, 48));
@@ -130,24 +130,28 @@ public class EditorActivity extends LabActivity {
         bottom.addView(info, new LinearLayout.LayoutParams(0, -1, 1));
         position = Ui.single(this, "", 11, Ui.MUTED); position.setGravity(android.view.Gravity.CENTER);
         position.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 12), 0); position.setContentDescription("光标位置 · 跳转到行");
-        position.setMinimumWidth(Ui.dp(this, 48)); position.setBackground(Ui.ripple(Ui.SURFACE)); position.setOnClickListener(v -> gotoLine());
+        position.setMinimumWidth(Ui.dp(this, 48)); position.setBackground(Ui.ripple(Color.TRANSPARENT)); position.setOnClickListener(v -> gotoLine());
         bottom.addView(position, new LinearLayout.LayoutParams(-2, -1)); root.addView(bottom, lp(-1, 48));
         root.addView(buildSymbolBar(), lp(-1, 48));
         Ui.install(this, root);
         root.getViewTreeObserver().addOnGlobalLayoutListener(this::updateSymbolBar);
         updateEditingControls();
         editor.subscribeEvent(ContentChangeEvent.class, (e, unsubscribe) -> {
-            if (loading) return;
-            session.contentRevision++;
-            if (loaded) {
-                dirty = true; details();
-                // Public Sora APIs can bypass editable. Keep the latest body even if this Activity rotates mid-save.
-                if (saving || session.saving) checkpoint(true); else scheduleCheckpoint();
-            }
+            if (!editor.applyingCursorEdit()) editorChanged();
         });
+        editor.onCursorEdit(this::editorChanged);
         editor.subscribeEvent(SelectionChangeEvent.class, (e, unsubscribe) -> { updatePosition(); updateMatchCount(); });
         editor.subscribeEvent(PublishSearchResultEvent.class, (e, unsubscribe) -> updateMatchCount());
         openEditor(saved != null);
+    }
+    private void editorChanged() {
+        if (loading) return;
+        session.contentRevision++;
+        if (loaded) {
+            dirty = true; details();
+            // Public Sora APIs can bypass editable. Keep the latest body even if the Activity rotates mid-save.
+            if (saving || session.saving) checkpoint(true); else scheduleCheckpoint();
+        }
     }
     private void openEditor(boolean recreated) {
         if (isDestroyed() || isFinishing()) return;
@@ -179,7 +183,7 @@ public class EditorActivity extends LabActivity {
             keepButton.setVisibility(kept ? View.GONE : View.VISIBLE);
             if (opened.draft() == null) { load(null); return; }
             if (opened.automatic()) { restoreDraft(opened.draft()); return; }
-            new AlertDialog.Builder(this).setTitle("发现未保存草稿")
+            MaterialDialogs.builder(this).setTitle("发现未保存草稿")
                     .setMessage("恢复上次编辑内容？原文件不会自动改写。")
                     .setPositiveButton("恢复草稿", (d, which) -> restoreDraft(opened.draft()))
                     .setNegativeButton("放弃草稿", (d, which) -> {
@@ -201,7 +205,7 @@ public class EditorActivity extends LabActivity {
         loading = true; editor.setText(state.content().copyTextShallow(true), true, null); loading = false;
         classifyControls(editor.getText().toString());
         loaded = true; updateEditingControls(); details(); updatePosition();
-        new AlertDialog.Builder(this).setTitle("原文件暂时无法访问")
+        MaterialDialogs.builder(this).setTitle("原文件暂时无法访问")
                 .setMessage(blockedSave + "。\n" + (reason.getMessage() == null ? reason.getClass().getSimpleName() : reason.getMessage()))
                 .setPositiveButton("知道了", null).show();
     }
@@ -405,7 +409,7 @@ public class EditorActivity extends LabActivity {
             getIntent().removeExtra("searchHitLine");
             if (!dirty) handler.post(() -> locateSearchLine(hitLine));
         }
-        if (blockedSave != null) new AlertDialog.Builder(this).setTitle("草稿需要核对")
+        if (blockedSave != null) MaterialDialogs.builder(this).setTitle("草稿需要核对")
                 .setMessage(blockedSave + "。不会自动覆盖原文件。")
                 .setPositiveButton("知道了", null).show();
     }
@@ -498,7 +502,7 @@ public class EditorActivity extends LabActivity {
                 previousPages.push(offset); page(currentPage.end());
             } else if (!next && !previousPages.isEmpty()) page(previousPages.pop());
         };
-        if (dirty) new AlertDialog.Builder(this).setTitle("当前分段尚未保存")
+        if (dirty) MaterialDialogs.builder(this).setTitle("当前分段尚未保存")
                 .setNegativeButton("继续编辑", null).setPositiveButton("放弃修改", (d, w) -> {
                     if (saving || session.saving) { afterSave = () -> changePage(next); return; }
                     dirty = false; handler.removeCallbacks(draftCheckpoint); session.discard(); navigate.run();
@@ -911,7 +915,7 @@ public class EditorActivity extends LabActivity {
         EditText line = Ui.input(this, "1 – " + editor.getLineCount());
         line.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         line.setContentDescription("目标行号");
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("跳转到行").setView(line)
+        AlertDialog dialog = MaterialDialogs.builder(this).setTitle("跳转到行").setView(line)
                 .setNegativeButton("取消", null).setPositiveButton("跳转", null).create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
@@ -970,9 +974,9 @@ public class EditorActivity extends LabActivity {
                 "撤销", "重做", "保存", "语法高亮", "保留的文件", "保留文件并最小化", "切换注释", "替换当前行", "保存换行符", "显示特殊字符", "流畅模式", "格式化 JSON", "压缩 JSON", "设置"};
         List<Integer> order=EditorPreferences.order(this);
         List<String> entries = new ArrayList<>(order.stream().map(i -> labels[i]).toList());
-        entries.add("多处同时编辑");
-        new AlertDialog.Builder(this).setItems(entries.toArray(String[]::new), (d, at) -> {
-            if (at == order.size()) { editOccurrences(); return; }
+        entries.add(editor.hasCursors() ? "退出多光标（" + editor.cursorCount() + " 处）" : "多光标编辑");
+        MaterialDialogs.builder(this).setItems(entries.toArray(String[]::new), (d, at) -> {
+            if (at == order.size()) { if (editor.hasCursors()) editor.clearCursors(); else editOccurrences(); return; }
             int n=order.get(at);
             switch (n) {
                 case 0 -> {
@@ -1020,7 +1024,7 @@ public class EditorActivity extends LabActivity {
             if (offsets.size() == 200) { Tasks.toast(this, "匹配超过 200 处，请选择更具体的文字"); return; }
             offsets.add(index);
         }
-        if (offsets.isEmpty()) return;
+        if (offsets.size() < 2) { Tasks.toast(this, "当前页只有一处匹配"); return; }
         boolean[] selected = new boolean[offsets.size()];
         Arrays.fill(selected, true);
         String[] positions = new String[offsets.size()];
@@ -1028,29 +1032,28 @@ public class EditorActivity extends LabActivity {
             var position = content.getIndexer().getCharPosition(offsets.get(i));
             positions[i] = "第 " + (position.line + 1) + " 行，第 " + (position.column + 1) + " 列";
         }
-        new AlertDialog.Builder(this).setTitle("选择要同时编辑的位置")
+        int original = cursor.getLeft();
+        MaterialDialogs.builder(this).setTitle("选择要同时编辑的位置")
                 .setMultiChoiceItems(positions, selected, (d, index, value) -> selected[index] = value)
-                .setNegativeButton("取消", null).setPositiveButton("输入新内容", (d, w) -> {
-                    EditText replacement = Ui.input(this, "替换选中的位置");
-                    replacement.setText(needle);
-                    replacement.selectAll();
-                    new AlertDialog.Builder(this).setTitle("同时替换").setView(replacement)
-                            .setNegativeButton("取消", null).setPositiveButton("应用", (dialog, which) -> {
-                                if (!canMutateBody() || session.contentRevision != revision || editor.getText() != content) {
-                                    Tasks.toast(this, "正文已变化，请重新选择");
-                                    return;
-                                }
-                                String value = replacement.getText().toString();
-                                content.beginBatchEdit();
-                                try {
-                                    for (int i = offsets.size() - 1; i >= 0; i--) {
-                                        if (!selected[i]) continue;
-                                        var begin = content.getIndexer().getCharPosition(offsets.get(i));
-                                        var end = content.getIndexer().getCharPosition(offsets.get(i) + needle.length());
-                                        content.replace(begin.line, begin.column, end.line, end.column, value);
-                                    }
-                                } finally { content.endBatchEdit(); }
-                            }).show();
+                .setNegativeButton("取消", null).setPositiveButton("启用多光标", (d, w) -> {
+                    if (!canMutateBody() || session.contentRevision != revision || editor.getText() != content) {
+                        Tasks.toast(this, "正文已变化，请重新选择"); return;
+                    }
+                    List<MultiCursorEditor.Range> selections = new ArrayList<>();
+                    int primary = 0;
+                    for (int i = 0; i < offsets.size(); i++) {
+                        if (!selected[i]) continue;
+                        int offset = offsets.get(i);
+                        if (offset == original) primary = selections.size();
+                        selections.add(new MultiCursorEditor.Range(offset, offset + needle.length()));
+                    }
+                    if (selections.size() < 2) { Tasks.toast(this, "请至少选择两处"); return; }
+                    editor.setCursors(selections, primary);
+                    editor.requestFocus();
+                    editor.post(() -> {
+                        var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
+                        if (keyboard != null && editor.hasCursors()) keyboard.showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                    });
                 }).show();
     }
     private void encoding(boolean convert) {
@@ -1061,7 +1064,7 @@ public class EditorActivity extends LabActivity {
                 "windows-1252", "windows-1251", "KOI8-R", "ISO-8859-1"};
         if (convert) choices = Arrays.copyOfRange(choices, 1, choices.length);
         String[] encodings = choices;
-        new AlertDialog.Builder(this).setTitle(convert ? "保存编码" : "读取编码").setItems(choices, (d, n) -> {
+        MaterialDialogs.builder(this).setTitle(convert ? "保存编码" : "读取编码").setItems(choices, (d, n) -> {
             // A chooser opened before save must not change encoding/reload the body after snapshot capture.
             if (reading || saving || session.saving || convert && !canMutateBody()) { Tasks.toast(this, "等待读写完成或当前不可修改"); return; }
             if (convert) {
@@ -1078,7 +1081,7 @@ public class EditorActivity extends LabActivity {
     private void lineEnding() {
         if (!canMutateBody()) return;
         if (paged) { Tasks.toast(this, "分段编辑保留原换行符，避免只转换一部分文件"); return; }
-        new AlertDialog.Builder(this).setTitle("保存换行符").setItems(new String[]{"保留原内容", "LF · Unix", "CRLF · Windows", "CR · 旧 Mac"}, (d,n) -> {
+        MaterialDialogs.builder(this).setTitle("保存换行符").setItems(new String[]{"保留原内容", "LF · Unix", "CRLF · Windows", "CR · 旧 Mac"}, (d,n) -> {
             if (!canMutateBody()) return;
             outputLineEnding = new String[]{null,"\n","\r\n","\r"}[n]; session.contentRevision++; dirty=true; scheduleCheckpoint(); details();
         }).show();
@@ -1119,11 +1122,11 @@ public class EditorActivity extends LabActivity {
         if (saving) { afterSave = this::leave; Tasks.toast(this, "保存完成后返回"); return; }
         if (reviewOnly) { finish(); return; }
         if(!kept&&!retentionAsked&&loaded&&!readOnly&&display().getInt("retention",0)==2){
-            retentionAsked=true;new AlertDialog.Builder(this).setTitle("保留此文件？").setMessage("保留后，下次可继续编辑当前草稿。")
+            retentionAsked=true;MaterialDialogs.builder(this).setTitle("保留此文件？").setMessage("保留后，下次可继续编辑当前草稿。")
                     .setNegativeButton("不保留",(d,n)->leave()).setPositiveButton("保留",(d,n)->{keepFile();leave();}).setNeutralButton("继续编辑",null).show();return;
         }
         if (kept) { checkpoint(true); finish(); return; }
-        if (dirty) new AlertDialog.Builder(this).setTitle("修改尚未保存").setNegativeButton("继续编辑", null)
+        if (dirty) MaterialDialogs.builder(this).setTitle("修改尚未保存").setNegativeButton("继续编辑", null)
                 .setPositiveButton("放弃修改", (d, w) -> {
                     if (saving || session.saving) { afterSave = this::leave; return; }
                     dirty = false; handler.removeCallbacks(draftCheckpoint); session.discard(); finish();
@@ -1142,8 +1145,8 @@ public class EditorActivity extends LabActivity {
         runEditor(()->{try{return fingerprint();}catch(IOException e){return "unavailable:"+e.getMessage();}},revision->{
             externalCheck=false;if(!loaded||saving||!Objects.equals(baseline,session.baseline)||baseline.equals(revision)||Objects.equals(acknowledgedExternal,revision))return;
             acknowledgedExternal=revision;
-            if(revision.startsWith("unavailable:")){new AlertDialog.Builder(this).setTitle("原文件当前无法读取").setMessage("编辑内容仍保留，可以继续核对草稿。\n"+revision.substring(12)).setPositiveButton("知道了",null).show();return;}
-            new AlertDialog.Builder(this).setTitle("原文件已被外部修改").setMessage(dirty?"重新读取会替换当前未保存内容。":"是否读取磁盘上的新内容？")
+            if(revision.startsWith("unavailable:")){MaterialDialogs.builder(this).setTitle("原文件当前无法读取").setMessage("编辑内容仍保留，可以继续核对草稿。\n"+revision.substring(12)).setPositiveButton("知道了",null).show();return;}
+            MaterialDialogs.builder(this).setTitle("原文件已被外部修改").setMessage(dirty?"重新读取会替换当前未保存内容。":"是否读取磁盘上的新内容？")
                     .setNegativeButton("保留当前内容",null).setPositiveButton("重新读取",(d,n)->{
                         if(!saving&&!reading){dirty=false;handler.removeCallbacks(draftCheckpoint);session.discard();pendingDraft=null;session.baseline=null;session.archive=null;blockedSave=null;getIntent().removeExtra("sourceRevision");load(null);}
                     }).show();

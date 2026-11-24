@@ -28,14 +28,14 @@ final class FileMenuOrder {
     static void show(Activity activity) {
         List<Integer> order = load(activity); List<String> names = new ArrayList<>();
         Runnable labels = () -> { names.clear(); for (int id : order) names.add(LABELS[id]); }; labels.run();
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, names);
-        ListView list = new ListView(activity); list.setAdapter(adapter);
+        ListView list = new ListView(activity);
+        ArrayAdapter<String> adapter = SettingsDesign.sortRows(list, names);
         Runnable save = () -> { FileManagerSettings.prefs(activity).edit().putString("menu-order", new JSONArray(order).toString()).apply(); labels.run(); adapter.notifyDataSetChanged(); };
         DragOrder.install(list, (from, to) -> { order.add(to, order.remove((int) from)); save.run(); });
-        list.setOnItemClickListener((p, v, at, id) -> new AlertDialog.Builder(activity).setTitle(names.get(at))
+        list.setOnItemClickListener((p, v, at, id) -> MaterialDialogs.builder(activity).setTitle(names.get(at))
                 .setItems(new String[]{"上移", "下移", "置顶"}, (d, n) -> { int to = n == 0 ? Math.max(0, at - 1) : n == 1 ? Math.min(order.size()-1, at+1) : 0;
                     order.add(to, order.remove(at)); save.run(); }).show());
-        new AlertDialog.Builder(activity).setTitle("文件操作菜单排序").setView(list).setNegativeButton("关闭", null)
+        MaterialDialogs.builder(activity).setTitle("文件操作菜单排序").setView(list).setNegativeButton("关闭", null)
                 .setNeutralButton("恢复默认", (d, n) -> FileManagerSettings.prefs(activity).edit().remove("menu-order").apply()).show();
     }
     private FileMenuOrder() { }

@@ -726,14 +726,14 @@ final class SafRecovery {
         if (enabled(activity)) offerRecord(activity, error.record, error.getMessage());
     }
     private static void offerRecord(Activity activity, Record record, String message) {
-        new AlertDialog.Builder(activity).setTitle("SAF 持久恢复备份")
+        MaterialDialogs.builder(activity).setTitle("SAF 持久恢复备份")
                 .setMessage(message + "\n\n备份：" + record.backup + "\n来源：" + record.uri)
                 .setPositiveButton("恢复原件", (dialog, which) -> confirmRestore(activity, record, null))
                 .setNeutralButton("查看备份", (dialog, which) -> viewBackups(activity))
                 .setNegativeButton("稍后", null).show();
     }
     static void confirmRestore(Activity activity, Record record, Runnable onSuccess) {
-        new AlertDialog.Builder(activity).setTitle("确认覆盖来源当前内容？")
+        MaterialDialogs.builder(activity).setTitle("确认覆盖来源当前内容？")
                 .setMessage("将使用持久备份恢复「" + record.name + "」。\n来源：" + record.uri
                         + "\n\n这会覆盖来源当前内容，包括保存失败后其他应用写入的新版本。此操作不是合并，也不会自动保留该新版本。"
                         + "\n仅在写回并重新读取 SHA-256 核对成功后清理这份备份。")
@@ -750,7 +750,7 @@ final class SafRecovery {
             if (records.isEmpty()) { Tasks.toast(activity, "暂无待恢复的 SAF 保存备份"); return; }
             String[] names = new String[records.size()];
             for (int i = 0; i < records.size(); i++) names[i] = records.get(i).name;
-            new AlertDialog.Builder(activity).setTitle("SAF 保存恢复")
+            MaterialDialogs.builder(activity).setTitle("SAF 保存恢复")
                     .setItems(names, (dialog, which) -> confirmRestore(activity, records.get(which), null))
                     .setNegativeButton("关闭", null).show();
         });
@@ -768,7 +768,7 @@ final class SafRecovery {
             if (!enabled(activity) || records.isEmpty()) return;
             String[] labels = new String[records.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = records.get(i).name + " · " + new Date(records.get(i).createdAt);
-            new AlertDialog.Builder(activity).setTitle("发现 " + records.size() + " 份 SAF 恢复备份")
+            MaterialDialogs.builder(activity).setTitle("发现 " + records.size() + " 份 SAF 恢复备份")
                     .setItems(labels, (dialog, which) -> {
                         if (enabled(activity)) offerRecord(activity, records.get(which),
                                 "发现上次保存留下的持久恢复备份。原件可能不完整，也可能已被外部更新；不会自动恢复。");
@@ -777,7 +777,7 @@ final class SafRecovery {
                     .setNegativeButton("稍后", null).show();
         }, error -> {
             if (!enabled(activity)) return;
-            new AlertDialog.Builder(activity).setTitle("恢复备份扫描失败")
+            MaterialDialogs.builder(activity).setTitle("恢复备份扫描失败")
                     .setMessage(error.getMessage() + "\n未写入或删除任何来源文档。备份目录：" + directory(activity))
                     .setPositiveButton("查看备份", (dialog, which) -> viewBackups(activity))
                     .setNegativeButton("稍后", null).show();

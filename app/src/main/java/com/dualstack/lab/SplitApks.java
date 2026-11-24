@@ -29,6 +29,9 @@ final class SplitApks {
     }
     static boolean matches(String name) { return name.toLowerCase(Locale.ROOT).endsWith(".apks"); }
     static Prepared prepare(Context context, FileStore.Node node, AtomicBoolean cancelled) throws Exception {
+        return prepare(context, node, cancelled, ApksTargeting.Profile.AUTOMATIC);
+    }
+    static Prepared prepare(Context context, FileStore.Node node, AtomicBoolean cancelled, ApksTargeting.Profile profile) throws Exception {
         Prepared result = new Prepared(Files.createTempDirectory(context.getCacheDir().toPath(), "split-install-").toFile());
         try {
             File archive = new File(result.folder, "source.apks");
@@ -54,7 +57,7 @@ final class SplitApks {
                     }
                     data = bytes.toByteArray();
                     if (data.length != toc.getSize() || crc.getValue() != toc.getCrc()) throw new IOException("APKS 目录元数据损坏");
-                    selected = ApksTargeting.select(data, device, context);
+                    selected = ApksTargeting.select(data, device, context, profile);
                 }
                 result.selection = (selected == null ? "导出拆分包 · 自动选择可用配置" : selected.description()) + "\n" + device.summary();
                 Enumeration<? extends ZipEntry> entries = zip.entries();
@@ -167,16 +170,24 @@ final class SplitApks {
         throw new IOException("APK 的 AndroidManifest.xml 无效");
     }
     static int writeSession(Context context, Prepared prepared, AtomicBoolean cancelled) throws Exception {
+        return writeSession(context,prepared.parts.stream().map(Part::file).toList(),prepared.packageName,prepared.bytes,cancelled);
+    }
+    static int writeSingleSession(Context context, File file, AtomicBoolean cancelled) throws Exception {
+        if(!file.isFile() || file.length()==0)throw new IOException("安装缓存已失效，请重新打开 APK");
+        return writeSession(context,List.of(file),null,file.length(),cancelled);
+    }
+    private static int writeSession(Context context,List<File> files,String packageName,long bytes,AtomicBoolean cancelled) throws Exception {
+        check(cancelled);
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(prepared.packageName); params.setSize(prepared.bytes);
+        if(packageName!=null)params.setAppPackageName(packageName);params.setSize(bytes);
         if (android.os.Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         int id = installer.createSession(params);
         try (PackageInstaller.Session session = installer.openSession(id)) {
-            for (int i = 0; i < prepared.parts.size(); i++) {
+            for (int i = 0; i < files.size(); i++) {
                 check(cancelled);
-                File apk = prepared.parts.get(i).file;
-                try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("part-" + i + ".apk", 0, apk.length())) {
+                File apk=files.get(i);String name=files.size()==1?"base.apk":"part-"+i+".apk";
+                try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite(name, 0, apk.length())) {
                     copy(in, out, cancelled); session.fsync(out);
                 }
             }

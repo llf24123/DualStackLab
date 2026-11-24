@@ -99,13 +99,27 @@ public class NewFeaturesInstrumentedTest {
         try {
             var prefs = context.getSharedPreferences("MainActivity", 0); prefs.edit().putInt("sort-left", 2).putBoolean("comfortable", true).putString("home-right", "/data/adb").commit();
             new DirectoryPlaces(context).clear(true); new DirectoryPlaces(context).bookmark(new DirectoryPlaces.Entry("/example", "例子", "/example", "", false));
-            context.getSharedPreferences("appearance", 0).edit().putString("mode", "dark").commit();
+            var appearance=context.getSharedPreferences("appearance",0);
+            var styleEdit=appearance.edit().putString("mode","dark").putString("material","tide");
+            IconStyle.write(styleEdit,ThemeMaterial.FROST,IconStyle.TILE);
+            IconStyle.write(styleEdit,ThemeMaterial.PAPER,IconStyle.OUTLINE);styleEdit.commit();
             byte[] bytes = SettingsBackup.export(context); var parsed = SettingsBackup.read(new ByteArrayInputStream(bytes));
-            prefs.edit().putInt("sort-left", 0).commit(); new DirectoryPlaces(context).clear(true);
+            prefs.edit().putInt("sort-left", 0).commit();styleEdit=appearance.edit().putString("material","frost");
+            IconStyle.write(styleEdit,ThemeMaterial.FROST,IconStyle.DUOTONE);styleEdit.commit();new DirectoryPlaces(context).clear(true);
             SettingsBackup.apply(context, parsed, false); assertEquals(2, prefs.getInt("sort-left", -1)); assertEquals("dark", Ui.themeMode(context));
+            assertEquals(ThemeMaterial.TIDE,ThemeMaterial.current(context));
+            assertEquals(IconStyle.TILE,IconStyle.forMaterial(context,ThemeMaterial.FROST));
+            assertEquals(IconStyle.OUTLINE,IconStyle.forMaterial(context,ThemeMaterial.PAPER));
             assertEquals("例子", new DirectoryPlaces(context).entries(true).get(0).label());
             new DirectoryPlaces(context).bookmark(new DirectoryPlaces.Entry("/other", "另一个", "/other", "", false));
             SettingsBackup.apply(context, parsed, true); assertEquals(2, new DirectoryPlaces(context).entries(true).size());
+            JSONObject legacy=new JSONObject(new String(bytes,StandardCharsets.UTF_8));legacy.remove("material");legacy.remove("iconStyles");
+            var oldFormat=SettingsBackup.read(new ByteArrayInputStream(legacy.toString().getBytes(StandardCharsets.UTF_8)));
+            SettingsBackup.apply(context,oldFormat,true);assertEquals(ThemeMaterial.TIDE,ThemeMaterial.current(context));
+            assertEquals(IconStyle.TILE,IconStyle.forMaterial(context,ThemeMaterial.FROST));
+            SettingsBackup.apply(context,oldFormat,false);assertEquals(ThemeMaterial.CLASSIC,ThemeMaterial.current(context));
+            assertEquals(IconStyle.FOLLOW,IconStyle.forMaterial(context,ThemeMaterial.FROST));
+            assertEquals(IconStyle.FOLLOW,IconStyle.forMaterial(context,ThemeMaterial.PAPER));
         } finally { SettingsBackup.apply(context, SettingsBackup.read(new ByteArrayInputStream(old)), false); }
     }
     @Test public void malformedBackupsAreRejectedBeforeAnyPreferenceWrite() throws Exception {
@@ -113,6 +127,13 @@ public class NewFeaturesInstrumentedTest {
         JSONObject invalid = new JSONObject(new String(before, StandardCharsets.UTF_8)); invalid.getJSONObject("main").put("sort-left", "invalid");
         try { SettingsBackup.read(new ByteArrayInputStream(invalid.toString().getBytes(StandardCharsets.UTF_8))); fail(); } catch (Exception expected) { }
         assertArrayEquals(before, SettingsBackup.export(context));
+        for(Object styles:new Object[]{"outline",new JSONObject().put("classic","duotone"),new JSONObject().put("unknown","tile"),
+                new JSONObject().put("tide",14),new JSONObject().put("paper","missing")}){
+            JSONObject document=new JSONObject(new String(before,StandardCharsets.UTF_8)).put("iconStyles",styles);
+            try{SettingsBackup.read(new ByteArrayInputStream(document.toString().getBytes(StandardCharsets.UTF_8)));fail("Invalid icon style accepted: "+styles);}
+            catch(JSONException|IOException expected){ }
+            assertArrayEquals(before,SettingsBackup.export(context));
+        }
         try { SettingsBackup.read(new ByteArrayInputStream(new byte[SettingsBackup.LIMIT + 1])); fail(); } catch (IOException expected) { }
         assertArrayEquals(before, SettingsBackup.export(context));
         assertTrue(SettingsBackup.needsGrant(context, new DirectoryPlaces.Entry("content://missing/tree/x/document/x", "外部", "目录", "content://missing/tree/x/document/x", false)));

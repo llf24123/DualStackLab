@@ -24,6 +24,8 @@ public class PreviewActivity extends LabActivity {
     private FileStore.Node source;
     private File file;
     private VideoView player;
+    private boolean activityResumed, mediaPrepared, resumeVideoOnResume = true;
+    private int mediaPosition;
     private WebView web;
     private TextView status;
     private LinearLayout body;
@@ -74,6 +76,10 @@ public class PreviewActivity extends LabActivity {
     private String galleryArchiveKey, galleryArchiveVersion;
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved); store = new FileStore(this);
+        if (saved != null) {
+            mediaPosition = saved.getInt("mediaPosition", 0);
+            resumeVideoOnResume = saved.getBoolean("mediaPlaying", true);
+        }
         body = Ui.column(this);
         toolbar = Ui.toolbar(this, getIntent().getStringExtra("name") == null ? "预览" : getIntent().getStringExtra("name"), this::finish);
         title = (TextView) toolbar.getChildAt(1); body.addView(toolbar);
@@ -96,7 +102,7 @@ public class PreviewActivity extends LabActivity {
         }, error -> status.setText("无法预览：" + error.getMessage()));
     }
     private record Source(FileStore.Node node, File file) {}
-    static boolean isImageName(String name) { return name.toLowerCase(Locale.ROOT).matches(".*\\.(png|jpg|jpeg|gif|webp|bmp|heic|heif|avif)$"); }
+    static boolean isImageName(String name) { return MediaKind.of(name) == MediaKind.IMAGE; }
     private void images(Bundle saved) {
         pictureWorker = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
         imageView = new ZoomImageView(this); imageView.setContentDescription("图片预览");
@@ -210,7 +216,8 @@ public class PreviewActivity extends LabActivity {
     private String position() { return (pictureIndex + 1) + " / " + (galleryLoading ? "…" : pictures.size()); }
     private boolean currentPicture(int token) { return !destroyed && !isFinishing() && token == pictureGeneration; }
     private void showPicture(int index) {
-        if (index != pictureIndex) pagingDirection = index > pictureIndex ? 1 : -1;
+        int direction = pictureIndex < 0 ? 0 : Integer.compare(index, pictureIndex);
+        if (direction != 0) pagingDirection = direction;
         pictureIndex = index; source = pictures.get(index); requestedPictureKey = source.key();
         int token = ++pictureGeneration;
         displayedPicture = null; displayedVersion = null; detailGeneration = -1;
@@ -224,7 +231,7 @@ public class PreviewActivity extends LabActivity {
         backgroundPictures.clear();
         if (pictureWorker instanceof ThreadPoolExecutor pool) pool.purge();
         title.setText(source.name); status.setText(position() + " · 读取中…"); updateNavigation();
-        imageView.animate().translationX(0).alpha(1f).setDuration(Ui.motionEnabled() ? Ui.MOTION_SHORT : 0).setInterpolator(Ui.EASING).start();
+        imageView.waitForPage(direction);
         FileStore.Node selected = source;
         pictureJob = pictureWorker.submit(() -> {
             File content = null;
@@ -269,6 +276,7 @@ public class PreviewActivity extends LabActivity {
                     synchronized (pictureCacheLock) { previous = bitmap; bitmap = result.bitmap; }
                     File oldAnimationFile = animationFile; FileStore.Node oldAnimationSource = animationSource;
                     animationFile = animationContent; animationSource = selected;
+                    boolean first = imageView.getDrawable() == null;
                     if (result.animated != null) {
                         Drawable previousDrawable = imageView.getDrawable();
                         if (previousDrawable instanceof Animatable oldAnimation) oldAnimation.stop();
@@ -276,8 +284,7 @@ public class PreviewActivity extends LabActivity {
                         imageView.setLayerType(result.animated instanceof GifDrawable ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_NONE, null);
                         if (result.animated instanceof Animatable animated) animated.start();
                     } else { imageView.setLayerType(View.LAYER_TYPE_NONE, null); imageView.setImageBitmap(result.bitmap); }
-                    imageView.animate().cancel(); imageView.setTranslationX(0); imageView.setAlpha(cached == null ? 0f : 1f);
-                    if (cached == null) imageView.animate().alpha(1f).setDuration(Ui.motionEnabled() ? Ui.MOTION_SHORT : 0).setInterpolator(Ui.EASING).start();
+                    imageView.presentPage(direction, first);
                     if (oldAnimationFile != null) Tasks.IO.execute(() -> release(oldAnimationSource, oldAnimationFile));
                     recycleIfUnused(previous);
                     String dimensions = result.dimensions;
@@ -288,7 +295,16 @@ public class PreviewActivity extends LabActivity {
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> { if (currentPicture(token)) {
-                    imageView.animate().translationX(0).alpha(1f).setDuration(Ui.motionEnabled() ? Ui.MOTION_SHORT : 0).setInterpolator(Ui.EASING).start();
+                    Drawable stale = imageView.getDrawable();
+                    if (stale instanceof Animatable animation) animation.stop();
+                    imageView.setImageDrawable(null); imageView.setLayerType(View.LAYER_TYPE_NONE, null);
+                    Bitmap previous;
+                    synchronized (pictureCacheLock) { previous = bitmap; bitmap = null; }
+                    recycleIfUnused(previous);
+                    File oldAnimation = animationFile; FileStore.Node oldSource = animationSource;
+                    animationFile = null; animationSource = null;
+                    if (oldAnimation != null) Tasks.IO.execute(() -> release(oldSource, oldAnimation));
+                    imageView.presentPage(0, false);
                     status.setText(position() + " · 无法预览：" + error.getMessage());
                     loadThumbnails(token);
                 } });
@@ -661,24 +677,44 @@ public class PreviewActivity extends LabActivity {
         }, error -> status.setText("无法预览：" + error.getMessage()));
     }
     private void media(boolean audio) {
-        player = new VideoView(this); player.setBackgroundColor(Color.BLACK); player.setContentDescription(audio ? "音频播放器" : "视频播放器");
-        body.addView(player, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout stage = new FrameLayout(this); stage.setBackgroundColor(Color.BLACK);
+        player = new VideoView(this); player.setContentDescription(audio ? "音频播放器" : "视频播放器");
+        // SurfaceView needs its transparent window hole; a View background would cover decoded frames.
+        stage.addView(player, new FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER));
+        body.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
         MediaController controls = new MediaController(this); controls.setAnchorView(player); player.setMediaController(controls);
-        player.setOnPreparedListener(media -> { status.setText(source.name); player.start(); controls.show(0); });
-        player.setOnErrorListener((media, what, extra) -> { status.setText("系统无法解码此媒体（" + what + ", " + extra + "）"); return true; });
+        player.setOnPreparedListener(media -> {
+            mediaPrepared = true; status.setText(source.name); controls.show(0);
+            if (mediaPosition > 0) player.seekTo(mediaPosition);
+            if (activityResumed && resumeVideoOnResume) player.start();
+        });
+        player.setOnCompletionListener(media -> { resumeVideoOnResume = false; mediaPosition = 0; });
+        player.setOnErrorListener((media, what, extra) -> {
+            mediaPrepared = false; resumeVideoOnResume = false;
+            status.setText("系统无法解码此媒体（" + what + ", " + extra + "）"); return true;
+        });
         player.setVideoURI(Uri.fromFile(file));
     }
     @Override protected void onPause() {
-        super.onPause(); if (player != null) player.pause();
+        activityResumed = false;
+        if (player != null && mediaPrepared) {
+            resumeVideoOnResume = player.isPlaying(); mediaPosition = player.getCurrentPosition(); player.pause();
+        }
+        super.onPause();
         if (imageView != null && imageView.getDrawable() instanceof Animatable animation) animation.stop();
     }
     @Override protected void onResume() {
-        super.onResume();
+        super.onResume(); activityResumed = true;
+        if (player != null && mediaPrepared && resumeVideoOnResume) player.start();
         if (imageView != null && imageView.getDrawable() instanceof Animatable animation) animation.start();
     }
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         if (imageView != null && source != null) out.putString("pictureKey", source.key());
+        if (player != null) {
+            out.putInt("mediaPosition", activityResumed && mediaPrepared ? player.getCurrentPosition() : mediaPosition);
+            out.putBoolean("mediaPlaying", activityResumed && mediaPrepared ? player.isPlaying() : resumeVideoOnResume);
+        }
     }
     @Override protected void onDestroy() {
         destroyed = true; pictureGeneration++;

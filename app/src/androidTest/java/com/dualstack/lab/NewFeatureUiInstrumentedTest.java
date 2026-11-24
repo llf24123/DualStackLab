@@ -75,7 +75,10 @@ public class NewFeatureUiInstrumentedTest {
         assertTrue(new String(Files.readAllBytes(report.toPath()), StandardCharsets.UTF_8).contains("当前 SHA-256=")); device.pressBack();
     }
     @Test public void settingsBackupEntryOffersImportAndExport() throws Exception {
-        launch(); call("settings"); object(By.text("书签与设置备份")).click();
+        launch(); call("settings");
+        object(By.desc("设置内容"));UiScrollable list=new UiScrollable(new UiSelector().description("设置内容"));
+        assertTrue("备份与迁移分类应可滚动到",list.scrollIntoView(new UiSelector().description("设置分类：备份与迁移")));
+        object(By.desc("设置分类：备份与迁移")).click();object(By.descStartsWith("书签与设置备份，")).click();
         object(By.text("导出备份")); object(By.text("导入备份")); screenshot("settings-backup"); device.pressBack();
     }
     @Test public void backupActivityExportsAndImportsThroughDocumentResult() throws Exception {

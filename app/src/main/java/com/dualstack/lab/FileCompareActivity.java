@@ -21,7 +21,7 @@ public class FileCompareActivity extends LabActivity {
         if(a.matches(".*\\.(apk|dex)")&&b.matches(".*\\.(apk|dex)")){labels.add("DEX 对比");modes.add("dex");}
         if(a.matches(".*\\.(apk|arsc)")&&b.matches(".*\\.(apk|arsc)")){labels.add("ARSC 对比");modes.add("arsc");}
         if(a.endsWith(".apk")&&b.endsWith(".apk")){labels.add("AXML 对比");modes.add("axml");}
-        new AlertDialog.Builder(activity).setTitle("文件对比").setItems(labels.toArray(String[]::new),(d,n)->activity.startActivity(new Intent(activity,FileCompareActivity.class)
+        MaterialDialogs.builder(activity).setTitle("文件对比").setItems(labels.toArray(String[]::new),(d,n)->activity.startActivity(new Intent(activity,FileCompareActivity.class)
                 .putExtra("left",left.key()).putExtra("right",right.key()).putExtra("mode",modes.get(n)))).show();
     }
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -52,7 +52,7 @@ public class FileCompareActivity extends LabActivity {
             if(busy)return;
             if(leftText!=null){TextDiff.Row row=visible.get(pos);LinearLayout content=Ui.column(this);
                 TextView text=Ui.text(this,"左侧 "+row.leftLine()+"\n"+row.left()+"\n\n右侧 "+row.rightLine()+"\n"+row.right(),14,Ui.TEXT);text.setTextIsSelectable(true);text.setPadding(Ui.dp(this,20),Ui.dp(this,12),Ui.dp(this,20),Ui.dp(this,12));content.addView(text);ScrollView scroll=new ScrollView(this);scroll.addView(content);
-                AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("行内容").setView(scroll).setPositiveButton("关闭",null);
+                AlertDialog.Builder dialog=MaterialDialogs.builder(this).setTitle("行内容").setView(scroll).setPositiveButton("关闭",null);
                 if(mode.equals("text")&&row.kind()!=TextDiff.Kind.SAME){
                     int selected=rows.indexOf(row);TextMerge.Block block=TextMerge.block(rows,selected);
                     dialog.setTitle("差异块 · "+(block.end()-block.first())+" 行");
@@ -132,7 +132,7 @@ public class FileCompareActivity extends LabActivity {
             String note=(all?"使用全部内容":"使用这处差异块")+"："+direction+"\n\n保存到："+current.sources.get(target).path()
                     +"\n编码："+baseline.decoded().charset().name()+(baseline.decoded().bom().length>0?" · 保留 BOM":"")
                     +"\n保留目标换行格式；保存后可从菜单撤销本次合并。";
-            new AlertDialog.Builder(this).setTitle("确认合并并保存").setMessage(note).setNegativeButton("取消",null)
+            MaterialDialogs.builder(this).setTitle("确认合并并保存").setMessage(note).setNegativeButton("取消",null)
                     .setPositiveButton("保存合并",(d,n)->{
                         if(comparison!=current||busy)return;
                         run("正在保存合并…",()->{
@@ -144,13 +144,13 @@ public class FileCompareActivity extends LabActivity {
     }
     private void undoMerge(){
         TextMerge.Undo undo=undoState.last;if(undo==null||busy)return;
-        new AlertDialog.Builder(this).setTitle("撤销上次合并？").setMessage("将恢复合并前的完整文件。若文件在外部被修改，将停止恢复。")
+        MaterialDialogs.builder(this).setTitle("撤销上次合并？").setMessage("将恢复合并前的完整文件。若文件在外部被修改，将停止恢复。")
                 .setNegativeButton("取消",null).setPositiveButton("撤销合并",(d,n)->run("正在撤销合并…",()->{
                     TextMerge.undo(new FileStore(this),undo,cancelled::get);undoState.last=null;
                 },this::load)).show();
     }
     private void menu(){
-        if(busy){if(publishing)Tasks.toast(this,"正在保存，请稍候");else new AlertDialog.Builder(this).setItems(new String[]{"停止对比"},(d,n)->cancelled.set(true)).show();return;}
+        if(busy){if(publishing)Tasks.toast(this,"正在保存，请稍候");else MaterialDialogs.builder(this).setItems(new String[]{"停止对比"},(d,n)->cancelled.set(true)).show();return;}
         if(comparison==null)return;
         List<String> options=new ArrayList<>();List<Runnable> actions=new ArrayList<>();
         options.add("重新对比");actions.add(this::load);
@@ -173,7 +173,7 @@ public class FileCompareActivity extends LabActivity {
                 FileStore.Node source=comparison.sources.get(side);Intent intent=new Intent(this,EditorActivity.class);source.put(intent);startActivityForResult(intent,21);
             });}
         }
-        new AlertDialog.Builder(this).setItems(options.toArray(String[]::new),(d,n)->actions.get(n).run()).show();
+        MaterialDialogs.builder(this).setItems(options.toArray(String[]::new),(d,n)->actions.get(n).run()).show();
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(request==21){load();return;}
@@ -216,7 +216,7 @@ public class FileCompareActivity extends LabActivity {
     }
     private void resolveThreeWay(ThreeWayMerge.Plan plan, List<ThreeWayMerge.Region> conflicts, List<Integer> choices) {
         if (choices.size() == conflicts.size()) {
-            new AlertDialog.Builder(this).setTitle("三方合并结果")
+            MaterialDialogs.builder(this).setTitle("三方合并结果")
                     .setMessage("已处理 " + choices.size() + " 处冲突。导出为 UTF-8 文本文件。")
                     .setNegativeButton("取消", null).setPositiveButton("导出", (d, w) -> run("正在准备导出…", () -> {
                         byte[] bytes = plan.render(choices).getBytes(StandardCharsets.UTF_8);
@@ -229,7 +229,7 @@ public class FileCompareActivity extends LabActivity {
         ThreeWayMerge.Region conflict = conflicts.get(choices.size());
         String message = "基准第 " + conflict.baseLine() + " 行附近\n\n左侧\n" + mergeExcerpt(conflict.left())
                 + "\n\n右侧\n" + mergeExcerpt(conflict.right()) + "\n\n基准\n" + mergeExcerpt(conflict.base());
-        new AlertDialog.Builder(this).setTitle("冲突 " + (choices.size() + 1) + " / " + conflicts.size()).setMessage(message)
+        MaterialDialogs.builder(this).setTitle("冲突 " + (choices.size() + 1) + " / " + conflicts.size()).setMessage(message)
                 .setPositiveButton("用左侧", (d, w) -> { choices.add(0); resolveThreeWay(plan, conflicts, choices); })
                 .setNegativeButton("用右侧", (d, w) -> { choices.add(1); resolveThreeWay(plan, conflicts, choices); })
                 .setNeutralButton("保留基准", (d, w) -> { choices.add(2); resolveThreeWay(plan, conflicts, choices); }).show();
@@ -253,9 +253,7 @@ public class FileCompareActivity extends LabActivity {
             TextDiff.Row value=visible.get(i);for(int side=0;side<2;side++){
                 TextView text=(TextView)row.getChildAt(side);int number=side==0?value.leftLine():value.rightLine();String content=side==0?value.left():value.right();
                 text.setText(number==0?"":number+"  "+(content.length()>2048?content.substring(0,2048)+"…":content));text.setTextColor(Ui.TEXT);
-                int background=Ui.SURFACE;if(value.kind()==TextDiff.Kind.CHANGE)background=Ui.dark?0xff263d4b:0xffdcecff;
-                if(side==0&&value.kind()==TextDiff.Kind.REMOVE)background=Ui.dark?0xff4c292e:0xffffdfe2;
-                if(side==1&&value.kind()==TextDiff.Kind.ADD)background=Ui.dark?0xff234332:0xffdaf0dd;text.setBackgroundColor(background);
+                text.setBackgroundColor(ToolAppearance.diffCell(value.kind(),side==0));
             }return row;
         }
     }

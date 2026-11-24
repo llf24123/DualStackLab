@@ -202,7 +202,7 @@ final class RarArchiveOps {
             throw new ArchiveOps.PasswordRequired(file);
         } catch (CrcErrorException checksumFailure) {
             String message = header.isEncrypted() && header.isSplitAfter()
-                    ? "加密 RAR 跨卷条目校验失败，请检查分卷是否完整。部分加密分卷目前无法解压"
+                    ? "加密 RAR 跨卷条目校验失败，请检查密码及分卷是否完整"
                     : "RAR 条目校验失败，请检查归档和密码";
             throw new IOException(message, checksumFailure);
         }

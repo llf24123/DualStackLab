@@ -14,8 +14,9 @@ import android.widget.*;
 /** Shared presentation for action menus; actions and selection remain owned by the caller. */
 final class MenuSurfaces {
     static android.graphics.drawable.Drawable surface(Context c, int color, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(Ui.dark ? 0x2472cdb7 : 0x18167d68),
-                Ui.background(color, Ui.dp(c, radius)), Ui.background(0xffffffff, Ui.dp(c, radius)));
+        int corner=SettingsDesign.radius(radius);
+        return new RippleDrawable(ColorStateList.valueOf(Ui.rippleColor()),
+                Ui.material==ThemeMaterial.CLASSIC||color==0?Ui.background(color, Ui.dp(c,corner)):Ui.material.card(c,color,corner), Ui.background(0xffffffff,Ui.dp(c,corner)));
     }
     static LinearLayout heading(Activity a, String title, String subtitle, String closeLabel, Runnable close) {
         LinearLayout row = Ui.row(a); row.setPadding(Ui.dp(a, 20), Ui.dp(a, 12), Ui.dp(a, 8), Ui.dp(a, 12));
@@ -55,14 +56,15 @@ final class MenuSurfaces {
             }
         };
         scroll.setContentDescription(description); scroll.setClipToOutline(true);
-        scroll.setBackground(Ui.background(Ui.SURFACE, Ui.dp(a, 24)));
+        scroll.setBackground(Ui.material.card(a,Ui.SURFACE,24));
         scroll.addView(content); return scroll;
     }
-    static void show(Activity a, Dialog dialog) {
+    static void show(Activity a, Dialog dialog, View panel) {
         Window window = dialog.getWindow(); if (window == null) return;
         window.setWindowAnimations(Ui.motionEnabled() ? R.style.ActionMenuAnimation : 0);
+        if(Ui.material==ThemeMaterial.FROST)GlassWindow.install(window,panel,24,false);
+        else window.setBackgroundDrawableResource(android.R.color.transparent);
         dialog.show();
-        window.setBackgroundDrawableResource(android.R.color.transparent);
         window.setLayout(Math.min(a.getResources().getDisplayMetrics().widthPixels - Ui.dp(a, 24), Ui.dp(a, 540)), -2);
         window.setGravity(Gravity.CENTER);
         android.view.WindowManager.LayoutParams p = window.getAttributes(); p.y = 0; p.dimAmount = .32f; window.setAttributes(p);

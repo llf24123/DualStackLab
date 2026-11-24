@@ -66,6 +66,24 @@ public class ArchiveRarInstrumentedTest {
         assertEquals("keep", new String(Files.readAllBytes(conflict.toPath()), StandardCharsets.UTF_8));
     }
 
+    @Test public void rar5EncryptedEntryContinuesAcrossVolumes() throws Exception {
+        File first = fixture("volume.part1.rar");
+        fixture("volume.part2.rar");
+        fixture("volume.part3.rar");
+        File last = fixture("volume.part4.rar");
+        byte[] expected = "synthetic content".repeat(3300).getBytes(StandardCharsets.UTF_8);
+        ArchiveOps.setPassword(first, "wrong-fixture-password".toCharArray());
+        try {
+            try { ArchiveOps.bytes(first, "fixture.txt", expected.length); fail("Wrong password accepted"); }
+            catch (ArchiveOps.PasswordRequired rejected) { }
+            ArchiveOps.setPassword(first, "fixture-password".toCharArray());
+            assertArrayEquals(expected, ArchiveOps.bytes(first, "fixture.txt", expected.length));
+            Files.delete(last.toPath());
+            try { ArchiveOps.bytes(first, "fixture.txt", expected.length); fail("Missing final volume accepted"); }
+            catch (IOException rejected) { assertNotNull(rejected.getCause()); }
+        } finally { ArchiveOps.clearPassword(first); }
+    }
+
     @Test public void hostileRarTraversalNamesAreRejectedBeforeExtraction() throws Exception {
         File rar = fixture("mkdir-escape.rar");
         File output = new File(work, "safe");

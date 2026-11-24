@@ -33,17 +33,28 @@ final class ArchiveFormats {
     }
     static boolean single(File file) {
         String name=file.getName().toLowerCase(Locale.ROOT);
-        return !name.matches(".*\\.tar\\.(gz|bz2|xz|lz4|zst)$") && (name.endsWith(".gz")||name.endsWith(".bz2")||name.endsWith(".xz")||name.endsWith(".lz4")||name.endsWith(".zst"));
+        int extension = name.lastIndexOf('.');
+        if (extension < 0 || (extension >= 4 && name.regionMatches(extension - 4, ".tar", 0, 4))) return false;
+        return switch (name.substring(extension + 1)) {
+            case "gz", "bz2", "xz", "lz4", "zst" -> true;
+            default -> false;
+        };
     }
     private static String streamName(File file)throws IOException {
         String name=file.getName().replaceFirst("(?i)\\.(gz|bz2|xz|lz4|zst)$","");
         if(name.isEmpty())name="content";ArchiveOps.validateEntry(name);return name;
     }
     static boolean sevenZ(File file) {
-        return file.getName().toLowerCase(Locale.ROOT).matches(".*\\.7z(?:\\.\\d{3,5})?$");
+        return file.getName().toLowerCase(Locale.ROOT).endsWith(".7z") || splitSevenZ(file);
     }
     static boolean splitSevenZ(File file) {
-        return file.getName().toLowerCase(Locale.ROOT).matches(".*\\.7z\\.\\d{3,5}$");
+        String name = file.getName();
+        int dot = name.lastIndexOf('.');
+        int digits = name.length() - dot - 1;
+        if (dot < 3 || digits < 3 || digits > 5 || !name.regionMatches(true, dot - 3, ".7z", 0, 3)) return false;
+        for (int i = dot + 1; i < name.length(); i++)
+            if (name.charAt(i) < '0' || name.charAt(i) > '9') return false;
+        return true;
     }
     static boolean encryptedSevenZ(File file) {
         try (SevenZFile archive = openSevenZ(file)) {
@@ -202,6 +213,9 @@ final class ArchiveFormats {
         pack(store,nodes,output,format,6);
     }
     static void pack(FileStore store, List<FileStore.Node> nodes, File output, String format,int level) throws IOException {
+        pack(store, nodes, output, format, level, new char[0]);
+    }
+    static void pack(FileStore store, List<FileStore.Node> nodes, File output, String format, int level, char[] password) throws IOException {
         if (!Set.of("tar", "tar.gz", "tar.bz2", "tar.xz", "tar.lz4", "tar.zst", "7z", "gz", "bz2", "xz", "lz4", "zst").contains(format)) throw new IOException("不支持的压缩格式：" + format);
         String destination = output.getCanonicalPath();
         for (FileStore.Node node : nodes) {
@@ -210,7 +224,7 @@ final class ArchiveFormats {
             if (destination.equals(source) || node.directory && destination.startsWith(source + File.separator))
                 throw new IOException("归档输出不能位于所选文件夹内部");
         }
-        if (format.equals("7z")) { packSevenZ(store, nodes, output,level); return; }
+        if (format.equals("7z")) { packSevenZ(store, nodes, output, level, password); return; }
         if(!format.startsWith("tar")){packStream(store,nodes,output,format,level);return;}
         Path temporary = Files.createTempFile(output.getAbsoluteFile().getParentFile().toPath(), ".tar-pack-", ".tmp");
         try {
@@ -351,10 +365,10 @@ final class ArchiveFormats {
         }
     }
 
-    private static void packSevenZ(FileStore store, List<FileStore.Node> nodes, File output,int level) throws IOException {
+    private static void packSevenZ(FileStore store, List<FileStore.Node> nodes, File output, int level, char[] password) throws IOException {
         Path temporary = Files.createTempFile(output.getAbsoluteFile().getParentFile().toPath(), ".7z-pack-", ".tmp");
         try {
-            try (SevenZOutputFile archive = new SevenZOutputFile(temporary.toFile())) {
+            try (SevenZOutputFile archive = new SevenZOutputFile(temporary.toFile(), password.length == 0 ? null : password)) {
                 if(level==0)archive.setContentCompression(org.apache.commons.compress.archivers.sevenz.SevenZMethod.COPY);
                 else archive.setContentMethods(List.of(new org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration(org.apache.commons.compress.archivers.sevenz.SevenZMethod.LZMA2,lzmaOptions(level))));
                 Set<String> seen = new HashSet<>(), written = new HashSet<>();

@@ -32,7 +32,7 @@ public class TerminalActivity extends LabActivity {
     private boolean useRoot, pipe, preparing, disposed, ctrl, alt, stopped;
     private int terminalTextSize;
     private TextView controlKey, altKey;
-    private LinearLayout firstKeys, secondKeys;
+    private LinearLayout body, firstKeys, secondKeys;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Callbacks callbacks = new Callbacks();
     private final ExecutorService control = Executors.newSingleThreadExecutor();
@@ -66,7 +66,7 @@ public class TerminalActivity extends LabActivity {
         if (cwd == null) cwd = getFilesDir().getAbsolutePath();
         useRoot = getIntent().getBooleanExtra("executionRoot", getIntent().getBooleanExtra("root", false));
         pipe = getIntent().getBooleanExtra("pipe", false);
-        LinearLayout body = Ui.column(this);
+        body = Ui.column(this);
         FrameLayout display = new FrameLayout(this);
         terminal = new TerminalView(this, null);
         terminal.setTerminalViewClient(callbacks);
@@ -113,9 +113,7 @@ public class TerminalActivity extends LabActivity {
         body.addView(keyScroll(first), new LinearLayout.LayoutParams(-1, keyHeight()));
         body.addView(keyScroll(second), new LinearLayout.LayoutParams(-1, keyHeight()));
         Ui.install(this, body);
-        body.setBackgroundColor(Color.BLACK);
-        body.getChildAt(0).setBackgroundColor(Color.BLACK);
-        blackBars();
+        styleChrome();
         if(parked!=null){
             session=parked.session;prepared=parked.prepared;pidFile=parked.marker;outputLog=parked.outputLog;cwd=parked.cwd;arguments=parked.arguments;
             useRoot=parked.root;pipe=parked.pipe;stopped=parked.stopped;session.updateTerminalSessionClient(callbacks);terminal.attachSession(session);loading.setVisibility(View.GONE);
@@ -139,8 +137,6 @@ public class TerminalActivity extends LabActivity {
         key.setGravity(Gravity.CENTER); key.setContentDescription(description); key.setTooltipText(description);
         key.setClickable(true); key.setFocusable(false);
         key.setOnClickListener(view -> { terminal.stopTextSelectionMode(); action.run(); });
-        key.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0xff444444), null, null));
         row.addView(key, new LinearLayout.LayoutParams(0, -1, 1));
         return key;
     }
@@ -152,17 +148,33 @@ public class TerminalActivity extends LabActivity {
         });
     }
     private void modifiers() {
-        controlKey.setTextColor(ctrl ? 0xff72cdb7 : 0xffdddddd); controlKey.setSelected(ctrl);
-        altKey.setTextColor(alt ? 0xff72cdb7 : 0xffdddddd); altKey.setSelected(alt);
+        int ink=ToolAppearance.classic()?0xffdddddd:Ui.TEXT, active=ToolAppearance.classic()?0xff72cdb7:Ui.ACCENT;
+        controlKey.setTextColor(ctrl ? active : ink); controlKey.setSelected(ctrl);
+        altKey.setTextColor(alt ? active : ink); altKey.setSelected(alt);
     }
-    private void blackBars() {
-        getWindow().setStatusBarColor(Color.BLACK); getWindow().setNavigationBarColor(Color.BLACK);
-        getWindow().getDecorView().setSystemUiVisibility(0);
+    private void styleChrome() {
+        boolean classic=ToolAppearance.classic();int ink=classic?0xffdddddd:Ui.TEXT;
+        for(LinearLayout row:new LinearLayout[]{firstKeys,secondKeys}){
+            if(classic)row.setBackgroundColor(Color.TRANSPARENT);else ThemeMaterial.paint(row,ThemeMaterial.Surface.FOOTER);
+            for(int n=0;n<row.getChildCount();n++){
+                View key=row.getChildAt(n);
+                if(key instanceof TextView text){text.setTextColor(ink);key.setBackground(new android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(classic?0xff444444:Ui.rippleColor()),null,null));}
+                else if(key instanceof ImageView image)image.setImageTintList(android.content.res.ColorStateList.valueOf(ink));
+            }
+        }
+        modifiers();
+        // The terminal renderer owns ANSI colours. Only the key strips and window chrome use the file-manager material.
+        terminal.setBackgroundColor(Color.BLACK);
+        body.setBackgroundColor(classic?Color.BLACK:Ui.SURFACE);
+        if(classic)body.getChildAt(0).setBackgroundColor(Color.BLACK);else ThemeMaterial.paint(body.getChildAt(0),ThemeMaterial.Surface.HEADER);
+        getWindow().setStatusBarColor(classic?Color.BLACK:Ui.INK);getWindow().setNavigationBarColor(classic?Color.BLACK:Ui.SURFACE);
+        boolean lightNav=!classic&&!Ui.dark;getWindow().getDecorView().setSystemUiVisibility(lightNav?View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);
         if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
-        if (Build.VERSION.SDK_INT >= 30) getWindow().getInsetsController().setSystemBarsAppearance(0,
+        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController()!=null) getWindow().getInsetsController().setSystemBarsAppearance(lightNav?WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS:0,
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
     }
-    @Override protected void onPaletteChanged() { blackBars(); }
+    @Override protected void onPaletteChanged() { if (altKey!=null)styleChrome(); }
     private int keyHeight() {
         return Ui.dp(this, 48);
     }
@@ -204,7 +216,7 @@ public class TerminalActivity extends LabActivity {
             preparing = false; runFile();
         }, error -> {
             preparing = false;
-            new AlertDialog.Builder(this).setTitle("无法执行")
+            MaterialDialogs.builder(this).setTitle("无法执行")
                     .setMessage(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage())
                     .setPositiveButton("确定", (dialog, which) -> finish()).setOnDismissListener(dialog -> {
                         if (!isFinishing()) finish();
@@ -308,7 +320,7 @@ public class TerminalActivity extends LabActivity {
     }
     private void menu() {
         terminal.stopTextSelectionMode();
-        new AlertDialog.Builder(this).setItems(new String[]{"执行设置", "重新执行", "停止", "结束输入", "复制输出", "粘贴", "清屏", "打开输出日志", "关闭", "会话列表", "新建 Shell 会话", "重命名会话", "终端设置", "编辑启动脚本"},
+        MaterialDialogs.builder(this).setItems(new String[]{"执行设置", "重新执行", "停止", "结束输入", "复制输出", "粘贴", "清屏", "打开输出日志", "关闭", "会话列表", "新建 Shell 会话", "重命名会话", "终端设置", "编辑启动脚本"},
                 (dialog, index) -> {
                     switch (index) {
                         case 0 -> settings();
@@ -336,12 +348,12 @@ public class TerminalActivity extends LabActivity {
                 }).show();
     }
     private void startupScript(){Tasks.run(this,()->{File folder=new File(getFilesDir(),"terminal-home");if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("无法创建终端目录");File file=new File(folder,".shrc");if(!file.exists())Files.write(file.toPath(),"# 新建 Shell 会话时加载，可添加 alias 和环境变量\n".getBytes(StandardCharsets.UTF_8));return FileStore.local(file);},node->{Intent intent=new Intent(this,EditorActivity.class);node.put(intent);startActivity(intent);});}
-    private void renameSession(){EditText input=Ui.input(this,"会话名称");input.setText(sessionTitle);new AlertDialog.Builder(this).setTitle("重命名会话").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",(d,n)->{String value=input.getText().toString().trim();if(!value.isEmpty())sessionTitle=value;}).show();}
+    private void renameSession(){EditText input=Ui.input(this,"会话名称");input.setText(sessionTitle);MaterialDialogs.builder(this).setTitle("重命名会话").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",(d,n)->{String value=input.getText().toString().trim();if(!value.isEmpty())sessionTitle=value;}).show();}
     private void sessions(){
         List<TerminalSessions.Entry> parked=TerminalSessions.list();List<String> labels=new ArrayList<>();labels.add("＋ 新建 Shell 会话");labels.add("当前 · "+sessionTitle+(running()?" · 运行中":" · 已结束"));
         for(var entry:parked)labels.add(entry.title+(entry.session.isRunning()?" · 运行中":" · 已结束")+"\n"+entry.cwd);
         ListView list=new ListView(this);list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,labels));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("终端会话").setView(list).setNegativeButton("关闭",null).create();
+        AlertDialog dialog=MaterialDialogs.builder(this).setTitle("终端会话").setView(list).setNegativeButton("关闭",null).create();
         list.setOnItemClickListener((p,v,at,id)->{dialog.dismiss();if(at!=1)switchSession(at==0?null:parked.get(at-2).id);});
         list.setOnItemLongClickListener((p,v,at,id)->{if(at<2)return true;var entry=parked.get(at-2);if(entry.session.isRunning()){Tasks.toast(this,"切换到该会话后可停止进程");return true;}TerminalSessions.forgetFinished(entry.id);dialog.dismiss();sessions();return true;});dialog.show();
     }
@@ -356,7 +368,7 @@ public class TerminalActivity extends LabActivity {
         EditText location = Ui.input(this, "工作目录"); location.setText(cwd);
         CheckBox root = new CheckBox(this); root.setText("使用 ROOT 执行"); root.setChecked(useRoot);
         body.addView(args); body.addView(location); body.addView(root);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("执行设置").setView(body)
+        AlertDialog dialog = MaterialDialogs.builder(this).setTitle("执行设置").setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("执行", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(-1).setOnClickListener(view -> {
             String path = location.getText().toString().trim();

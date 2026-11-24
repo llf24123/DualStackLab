@@ -102,6 +102,26 @@ public class ManualAlignmentInstrumentedTest {
         screen.recreate();count(1);screen.onActivity(a->assertEquals("image.png",entries(a,true).get(0).name));
         object(By.desc("同步另一窗口")).longClick();object(By.desc("清除过滤")).click();count(4);
     }
+    @Test public void historyJumpPreservesTheInterveningForwardDestinations() throws Exception {
+        File child = new File(left, "child"), grand = new File(child, "grand");
+        assertTrue(grand.mkdirs()); launchWithExtraFolder();
+        navigate(true, FileStore.local(child)); ready(true, child.getPath());
+        navigate(true, FileStore.local(grand)); ready(true, grand.getPath());
+        object(By.desc("后退")).longClick(); object(By.text(left.getPath())).click(); ready(true, left.getPath());
+        object(By.desc("前进")).click(); ready(true, child.getPath());
+        object(By.desc("前进")).click(); ready(true, grand.getPath());
+    }
+    private void launchWithExtraFolder() {
+        screen = ActivityScenario.launch(MainActivity.class);
+        await(a -> entries(a, true).size() == 5);
+    }
+    @Test public void clearingNoMatchesAlsoClosesInlineEditorAndPersistsEmptyRule() {
+        launch(); object(By.desc("同步另一窗口")).longClick();
+        object(By.desc("快速过滤关键字")).setText("no-such-file"); count(0);
+        object(By.textContains("点按清除过滤")).click(); count(4);
+        assertFalse(device.hasObject(By.desc("顶栏快速过滤")));
+        screen.recreate(); count(4);
+    }
     @Test public void quickFilterRetainsExplicitRegexAndCancelRestoresIt() {
         launch();screen.onActivity(a->invoke(a,"filterDialog"));
         object(By.clazz(EditText.class)).setText("^1");object(By.text("正则表达式")).click();object(By.text("应用")).click();count(2);

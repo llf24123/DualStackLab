@@ -13,6 +13,10 @@ import java.util.function.Consumer;
 
 /** One package query per cache miss, shared by both panes without blocking directory enumeration. */
 final class AppIcons {
+    private static final java.util.regex.Pattern USER_APPS =
+            java.util.regex.Pattern.compile("/(?:data|mnt/expand/[^/]+)/user(?:_de)?/\\d+");
+    private static final java.util.regex.Pattern PACKAGE =
+            java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+");
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "directory-app-icons"); thread.setDaemon(true); return thread;
     });
@@ -26,10 +30,9 @@ final class AppIcons {
     static boolean packageDirectory(FileStore.Node parent, FileStore.Node node) {
         if (parent == null || parent.file == null || node == null || node.file == null || !node.directory) return false;
         String path = parent.file.toPath().toAbsolutePath().normalize().toString();
-        boolean container = path.equals("/data/data") || path.matches("/data/user(?:_de)?/\\d+")
-                || path.matches("/mnt/expand/[^/]+/user(?:_de)?/\\d+")
-                || path.endsWith("/Android/data") || path.endsWith("/Android/obb");
-        return container && node.name.matches("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+");
+        boolean container = path.endsWith("/Android/data") || path.endsWith("/Android/obb")
+                || path.equals("/data/data") || USER_APPS.matcher(path).matches();
+        return container && PACKAGE.matcher(node.name).matches();
     }
 
     /** Called on the main thread; cached misses also finish so recycled rows never retain an old icon. */

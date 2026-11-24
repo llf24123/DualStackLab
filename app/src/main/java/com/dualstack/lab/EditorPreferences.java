@@ -20,15 +20,15 @@ final class EditorPreferences {
     }
     static String[] symbols(Context context){try{return symbols(context.getSharedPreferences("editor-display",0).getString("symbols",String.join(" ",SYMBOLS)));}catch(IOException e){return SYMBOLS;}}
     static void editSymbols(Activity activity){EditText input=Ui.input(activity,"符号之间用空格分隔，Tab 表示制表键");input.setSingleLine(false);input.setText(String.join(" ",symbols(activity)));
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("编辑快捷符号栏").setView(input).setNegativeButton("取消",null).setNeutralButton("恢复默认",(d,n)->activity.getSharedPreferences("editor-display",0).edit().remove("symbols").apply()).setPositiveButton("保存",null).create();
+        AlertDialog dialog=MaterialDialogs.builder(activity).setTitle("编辑快捷符号栏").setView(input).setNegativeButton("取消",null).setNeutralButton("恢复默认",(d,n)->activity.getSharedPreferences("editor-display",0).edit().remove("symbols").apply()).setPositiveButton("保存",null).create();
         dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{try{symbols(input.getText().toString());activity.getSharedPreferences("editor-display",0).edit().putString("symbols",input.getText().toString().trim()).apply();dialog.dismiss();}catch(IOException e){input.setError(e.getMessage());}}));dialog.show();
     }
     static void reorder(Activity activity){List<Integer> order=order(activity);List<String> names=new ArrayList<>();Runnable labels=()->{names.clear();for(int id:order)names.add(MENU[id]);};labels.run();
-        ListView list=new ListView(activity);ArrayAdapter<String> adapter=new ArrayAdapter<>(activity,android.R.layout.simple_list_item_1,names);list.setAdapter(adapter);
+        ListView list=new ListView(activity);ArrayAdapter<String> adapter=SettingsDesign.sortRows(list,names);
         Runnable save=()->{activity.getSharedPreferences("editor-display",0).edit().putString("menu-order",new JSONArray(order).toString()).apply();labels.run();adapter.notifyDataSetChanged();};
         DragOrder.install(list,(from,to)->{order.add(to,order.remove((int)from));save.run();});
-        list.setOnItemClickListener((p,v,at,id)->new AlertDialog.Builder(activity).setTitle(names.get(at)).setItems(new String[]{"上移","下移","置顶"},(d,n)->{int to=n==0?Math.max(0,at-1):n==1?Math.min(order.size()-1,at+1):0;order.add(to,order.remove(at));save.run();}).show());
-        new AlertDialog.Builder(activity).setTitle("编辑器菜单排序").setView(list).setNegativeButton("关闭",null).setNeutralButton("恢复默认",(d,n)->activity.getSharedPreferences("editor-display",0).edit().remove("menu-order").apply()).show();
+        list.setOnItemClickListener((p,v,at,id)->MaterialDialogs.builder(activity).setTitle(names.get(at)).setItems(new String[]{"上移","下移","置顶"},(d,n)->{int to=n==0?Math.max(0,at-1):n==1?Math.min(order.size()-1,at+1):0;order.add(to,order.remove(at));save.run();}).show());
+        MaterialDialogs.builder(activity).setTitle("编辑器菜单排序").setView(list).setNegativeButton("关闭",null).setNeutralButton("恢复默认",(d,n)->activity.getSharedPreferences("editor-display",0).edit().remove("menu-order").apply()).show();
     }
     private EditorPreferences(){}
 }

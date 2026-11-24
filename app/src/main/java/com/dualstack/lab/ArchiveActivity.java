@@ -61,9 +61,10 @@ public class ArchiveActivity extends LabActivity {
             public View getView(int n, View reuse, ViewGroup parent) {
                 ArchiveOps.Item item = items.get(n);
                 ArchiveRow row = reuse == null ? new ArchiveRow() : (ArchiveRow) reuse.getTag();
-                row.icon.setImageResource(item.directory() ? R.drawable.ic_folder :
-                        item.name().endsWith(".dex") ? R.drawable.ic_package : R.drawable.ic_file);
-                row.background.setColor(item.directory() ? Ui.ICON_BG : item.name().endsWith(".dex") ? Ui.ACCENT : 0xff4374b3);
+                row.iconBinding.bind(FileIconTheme.kind(item.name(),item.directory(),FileIconTheme.EntryPoint.ARCHIVE),false);
+                FileIconTheme.nameWeight(row.name,item.directory());
+                if(row.name.getCurrentTextColor()!=Ui.TEXT)row.name.setTextColor(Ui.TEXT);
+                if(row.meta.getCurrentTextColor()!=Ui.MUTED)row.meta.setTextColor(Ui.MUTED);
                 row.name.setText(item.name()); row.meta.setText(item.directory() ? "目录" : FileStore.size(item.size()));
                 return row.row;
             }
@@ -152,15 +153,20 @@ public class ArchiveActivity extends LabActivity {
         final TextView name = Ui.single(ArchiveActivity.this, "", 14, Ui.TEXT);
         final TextView meta = Ui.single(ArchiveActivity.this, "", 11, Ui.MUTED);
         final android.graphics.drawable.GradientDrawable background = Ui.background(Ui.ICON_BG, dp(5));
+        final FileIconTheme.Binding iconBinding = new FileIconTheme.Binding(icon,background,6,5);
         ArchiveRow() {
             row.setTag(this); row.setPadding(dp(14), dp(5), dp(14), dp(5));
             row.setLayoutParams(new AbsListView.LayoutParams(-1, Math.max(dp(58), scaled(42) + dp(10))));
-            icon.setPadding(dp(6), dp(6), dp(6), dp(6)); icon.setBackground(background); row.addView(icon, lp(34, 36));
+            row.addView(icon, lp(34, 36));
             LinearLayout text = Ui.column(ArchiveActivity.this);
             text.addView(name, new LinearLayout.LayoutParams(-1, scaled(25)));
             text.addView(meta, new LinearLayout.LayoutParams(-1, scaled(17)));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1); p.leftMargin = dp(12); row.addView(text, p);
         }
+    }
+    @Override protected void onPaletteChanged() {
+        if(adapter!=null)adapter.notifyDataSetChanged();
+        if(refresh!=null)refresh.setColorSchemeColors(Ui.ACCENT);
     }
     private int dp(int n) { return Ui.dp(this, n); }
     private int scaled(int n) { return Math.round(dp(n) * Math.max(1f, getResources().getConfiguration().fontScale)); }
@@ -294,7 +300,7 @@ public class ArchiveActivity extends LabActivity {
     private void itemMenu(ArchiveOps.Item item) {
         String[] options = rar ? new String[]{"打开", "解压此项"}
                 : new String[]{"打开", "解压此项", "替换资源", "重命名", "删除"};
-        new AlertDialog.Builder(this).setTitle(item.name()).setItems(options, (d, n) -> {
+        MaterialDialogs.builder(this).setTitle(item.name()).setItems(options, (d, n) -> {
                     switch (n) {
                         case 0 -> { if (item.directory()) { prefix = item.path(); reload(); } else open(item); }
                         case 1 -> extract(item.path());
@@ -303,7 +309,7 @@ public class ArchiveActivity extends LabActivity {
                             replacement = item.path(); pickImport();
                         }
                         case 3 -> rename(item);
-                        case 4 -> new AlertDialog.Builder(this).setTitle("删除 " + item.name() + "？")
+                        case 4 -> MaterialDialogs.builder(this).setTitle("删除 " + item.name() + "？")
                                 .setMessage("将永久删除归档中的此项。")
                                 .setNegativeButton("取消", null).setPositiveButton("删除", (x, w) -> change(() -> {
                                     ArchiveOps.rewrite(archive, item.path(), null, Collections.emptyMap()); return true;
@@ -313,7 +319,7 @@ public class ArchiveActivity extends LabActivity {
     }
     private void rename(ArchiveOps.Item item) {
         EditText name = Ui.input(this, "名称"); name.setText(item.name());
-        new AlertDialog.Builder(this).setTitle("重命名").setView(name).setNegativeButton("取消", null)
+        MaterialDialogs.builder(this).setTitle("重命名").setView(name).setNegativeButton("取消", null)
                 .setPositiveButton("保存", (d, w) -> {
                     String text = name.getText().toString();
                     change(() -> {
@@ -329,7 +335,7 @@ public class ArchiveActivity extends LabActivity {
         if (rar) { Tasks.toast(this, "此归档格式当前为只读浏览"); return; }
         LinearLayout body = Ui.column(this); EditText name = Ui.input(this, "名称"); body.addView(name);
         CheckBox folder = new CheckBox(this); folder.setText("目录"); body.addView(folder);
-        new AlertDialog.Builder(this).setTitle("新建归档条目").setView(body).setNegativeButton("取消", null)
+        MaterialDialogs.builder(this).setTitle("新建归档条目").setView(body).setNegativeButton("取消", null)
                 .setPositiveButton("创建", (d, w) -> {
                     String text = name.getText().toString(); boolean directory = folder.isChecked();
                     change(() -> {
@@ -425,7 +431,7 @@ public class ArchiveActivity extends LabActivity {
         }, this::showOutput);
     }
     private void showOutput(File file) {
-        new AlertDialog.Builder(this).setTitle("已输出").setMessage(file.getAbsolutePath())
+        MaterialDialogs.builder(this).setTitle("已输出").setMessage(file.getAbsolutePath())
                 .setNegativeButton("关闭", null).setPositiveButton(file.isDirectory() ? "打开目录" : "浏览输出目录", (d, w) -> {
                     Intent i = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                     i.putExtra("navigatePath", file.isDirectory() ? file.getAbsolutePath() : file.getParent());
@@ -433,7 +439,7 @@ public class ArchiveActivity extends LabActivity {
                 }).show();
     }
     private void toolMenu() {
-        new AlertDialog.Builder(this).setTitle("APK 工具").setItems(new String[]{"APK 信息", "DEX 反汇编", "Smali 回编译",
+        MaterialDialogs.builder(this).setTitle("APK 工具").setItems(new String[]{"APK 信息", "DEX 反汇编", "Smali 回编译",
                 "对齐并签名", "制作共存包", "导出当前文件"}, (d, n) -> tool(new int[]{0, 4, 5, 6, 9, 10}[n])).show();
     }
     private void tool(int n) {
@@ -467,7 +473,7 @@ public class ArchiveActivity extends LabActivity {
     private void message(String title, String text) {
         TextView view = Ui.text(this, text, 12, Ui.TEXT); view.setTextIsSelectable(true); view.setPadding(dp(18), dp(12), dp(18), dp(12));
         ScrollView scroll = new ScrollView(this); scroll.addView(view);
-        new AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("关闭", null).show();
+        MaterialDialogs.builder(this).setTitle(title).setView(scroll).setPositiveButton("关闭", null).show();
     }
     private interface DexAction { void run(String entry); }
     private void chooseDex(DexAction action) {
@@ -478,7 +484,7 @@ public class ArchiveActivity extends LabActivity {
             Collections.sort(names); return names;
         }, names -> {
             if (names.isEmpty()) { Tasks.toast(this, "没有 DEX 文件"); return; }
-            new AlertDialog.Builder(this).setTitle("选择 DEX").setItems(names.toArray(new String[0]),
+            MaterialDialogs.builder(this).setTitle("选择 DEX").setItems(names.toArray(new String[0]),
                     (d, n) -> { dexEntry = names.get(n); action.run(dexEntry); }).show();
         });
     }
@@ -534,7 +540,7 @@ public class ArchiveActivity extends LabActivity {
         }, this::showOutput);
     }
     private void assemble(String entry) {
-        new AlertDialog.Builder(this).setTitle("回编译并写回 DEX？").setMessage(entry.isEmpty() ? source.name : entry)
+        MaterialDialogs.builder(this).setTitle("回编译并写回 DEX？").setMessage(entry.isEmpty() ? source.name : entry)
                 .setNegativeButton("取消", null).setPositiveButton("编译", (d, w) -> change(() -> {
                     File out = new File(archive.getParentFile(), "compiled.dex");
                     ApkTools.assemble(verifiedProject(entry), out);
@@ -559,7 +565,7 @@ public class ArchiveActivity extends LabActivity {
                 adapter.clear(); String q = find.getText().toString().toLowerCase(Locale.ROOT);
                 for (String s : names) if (s.toLowerCase(Locale.ROOT).contains(q)) adapter.add(s);
             });
-            AlertDialog dialog = new AlertDialog.Builder(this).setTitle(names.size() + " 个类 · " + (entry.isEmpty() ? source.name : entry))
+            AlertDialog dialog = MaterialDialogs.builder(this).setTitle(names.size() + " 个类 · " + (entry.isEmpty() ? source.name : entry))
                     .setView(body).setNegativeButton("关闭", null).setPositiveButton("反汇编到工作区", (d, w) -> disassemble(entry)).create();
             classes.setOnItemClickListener((p, v, pos, id) -> {
                 String descriptor = adapter.getItem(pos);
@@ -595,7 +601,7 @@ public class ArchiveActivity extends LabActivity {
     private void cloneDialog() {
         Tasks.run(this, () -> ApkTools.packageName(archive), old -> {
             EditText input = Ui.input(this, "新包名"); input.setText(old + ".clone");
-            new AlertDialog.Builder(this).setTitle("制作共存 APK").setView(input).setNegativeButton("取消", null)
+            MaterialDialogs.builder(this).setTitle("制作共存 APK").setView(input).setNegativeButton("取消", null)
                     .setPositiveButton("制作并签名", (d, w) -> outputApk(true, true, input.getText().toString())).show();
         });
     }

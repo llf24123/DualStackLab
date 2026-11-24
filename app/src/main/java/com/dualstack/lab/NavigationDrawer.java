@@ -15,20 +15,18 @@ import java.io.File;
 
 /** Storage destinations and tools, with the same presentation for local and removable volumes. */
 final class NavigationDrawer {
-    private static int canvas() { return Ui.dark ? 0xff161c1c : 0xfff2f5f5; }
-    private static int card() { return Ui.dark ? 0xff232b2b : Color.WHITE; }
+    private static int canvas() { return SettingsDesign.page(); }
+    private static int card() { return SettingsDesign.card(); }
     private static int accentTint() { return blend(card(), Ui.ACCENT, Ui.dark ? .17f : .09f); }
     private static int blend(int from, int to, float amount) {
-        return Color.rgb(Math.round(Color.red(from)*(1-amount)+Color.red(to)*amount),
-                Math.round(Color.green(from)*(1-amount)+Color.green(to)*amount),
-                Math.round(Color.blue(from)*(1-amount)+Color.blue(to)*amount));
+        return Ui.blend(from, to, amount);
     }
     static Dialog show(Activity activity, Runnable root, Runnable internal, Runnable installed,
                        java.util.function.Consumer<RemovableStorage.Volume> removable, Runnable authorize,
                        java.util.function.Consumer<DirectoryPlaces.Entry> bookmark) {
-        Dialog dialog = new Dialog(activity); dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        Dialog dialog = GlassWindow.dialog(activity); dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout body = Ui.column(activity);
-        GradientDrawable backdrop = Ui.background(canvas(),0); int corner=Ui.dp(activity,24);
+        GradientDrawable backdrop = Ui.material.fill(ThemeMaterial.Surface.PAGE,Ui.dark); int corner=Ui.dp(activity,24);
         backdrop.setCornerRadii(new float[]{0,0,corner,corner,corner,corner,0,0});
         body.setBackground(backdrop); body.setClipToOutline(true);
         LinearLayout header=Ui.column(activity);
@@ -39,8 +37,6 @@ final class NavigationDrawer {
         brandRow.addView(brand,new LinearLayout.LayoutParams(Ui.dp(activity,38),Ui.dp(activity,44)));
         LinearLayout titles=Ui.column(activity); titles.setPadding(Ui.dp(activity,12),0,0,0);
         TextView title=Ui.text(activity,"双栈 Lab",22,Ui.TEXT); title.setTypeface(null,Typeface.BOLD); titles.addView(title);
-        TextView subtitle=Ui.text(activity,"文件与工具，随手可达",12,Ui.MUTED);
-        subtitle.setPadding(0,Ui.dp(activity,5),0,0); titles.addView(subtitle);
         brandRow.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
         ImageView theme=Ui.icon(activity,R.drawable.ic_theme,"主题切换",Ui.ACCENT,()->{dialog.dismiss();Ui.chooseTheme(activity);});
         theme.setBackground(ripple(activity,accentTint(),16));
@@ -78,7 +74,7 @@ final class NavigationDrawer {
         divider(activity,tools);
         tools.addView(row(activity,"已安装应用","查看应用与安装信息",R.drawable.ic_package,()->{dialog.dismiss();installed.run();}));
         divider(activity,tools);
-        tools.addView(row(activity,"网络存储","WebDAV、SMB 与 SFTP",R.drawable.ic_folder,()->{
+        tools.addView(row(activity,"网络存储","WebDAV、SMB 与 SFTP",R.drawable.ic_globe,()->{
             dialog.dismiss(); activity.startActivity(new Intent(activity,RemoteStorageActivity.class));
         }));
         if(FileManagerSettings.prefs(activity).getBoolean("sidebar-bookmarks",false)){
@@ -87,7 +83,9 @@ final class NavigationDrawer {
             if(entries.isEmpty())bookmarks.addView(note(activity,"保存的书签会显示在这里"));
             for(DirectoryPlaces.Entry entry:entries){
                 if(bookmarks.getChildCount()>0)divider(activity,bookmarks);
-                bookmarks.addView(row(activity,entry.label(),null,R.drawable.ic_bookmark,()->{dialog.dismiss();bookmark.accept(entry);}));
+                LinearLayout shortcut=row(activity,entry.label(),null,R.drawable.ic_bookmark,()->{dialog.dismiss();bookmark.accept(entry);});
+                if(Ui.material!=ThemeMaterial.CLASSIC)fileIcon((ImageView)shortcut.getChildAt(0),entry.path(),entry.directory());
+                bookmarks.addView(shortcut);
             }
         }
         body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -96,7 +94,8 @@ final class NavigationDrawer {
         LinearLayout settings=row(activity,"设置","外观、操作与偏好",R.drawable.ic_settings,()->{dialog.dismiss();activity.startActivityForResult(new Intent(activity,SettingsActivity.class),402);});
         settings.setBackground(ripple(activity,accentTint(),18));footer.addView(settings);body.addView(footer);
         dialog.setContentView(body);Window window=dialog.getWindow();if(window==null)return dialog;
-        window.setBackgroundDrawableResource(android.R.color.transparent);
+        if(Ui.material==ThemeMaterial.FROST)GlassWindow.install(window,body,24,true);
+        else window.setBackgroundDrawableResource(android.R.color.transparent);
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(.36f);
         window.setGravity(Gravity.START|Gravity.TOP);window.setWindowAnimations(Ui.motionEnabled()?R.style.NavigationDrawerAnimation:0);
         window.setNavigationBarColor(canvas());window.getDecorView().setSystemUiVisibility(Ui.dark?0:View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -136,7 +135,9 @@ final class NavigationDrawer {
         if(section.getVisibility()==View.VISIBLE)Ui.fadeIn(volumes);
     }
     private static LinearLayout group(Activity activity){
-        LinearLayout group=Ui.column(activity);group.setBackground(Ui.background(card(),Ui.dp(activity,18)));group.setClipToOutline(true);return group;
+        LinearLayout group=Ui.column(activity);GradientDrawable bg=Ui.material.card(activity,card(),18);
+        if(Ui.material==ThemeMaterial.FROST)bg.setAlpha(188);
+        group.setBackground(bg);group.setClipToOutline(true);return group;
     }
     private static RippleDrawable ripple(Activity activity,int color,int radius){
         return new RippleDrawable(ColorStateList.valueOf((Ui.ACCENT&0x00ffffff)|0x22000000),
@@ -156,7 +157,12 @@ final class NavigationDrawer {
     }
     private static ImageView icon(Activity activity,int drawable){
         ImageView image=Ui.image(activity,drawable,Ui.ACCENT);image.setBackground(Ui.background(accentTint(),Ui.dp(activity,12)));
-        image.setPadding(Ui.dp(activity,8),Ui.dp(activity,8),Ui.dp(activity,8),Ui.dp(activity,8));image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);return image;
+        image.setPadding(Ui.dp(activity,8),Ui.dp(activity,8),Ui.dp(activity,8),Ui.dp(activity,8));image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if(drawable==R.drawable.ic_folder && Ui.material!=ThemeMaterial.CLASSIC)fileIcon(image,"",true);
+        return image;
+    }
+    private static void fileIcon(ImageView image,String name,boolean directory){
+        new FileIconTheme.Binding(image,new GradientDrawable(),7,6).bind(FileIconTheme.kind(name,directory,FileIconTheme.EntryPoint.PLACES),false);
     }
     private static ImageView arrow(Activity activity){
         ImageView arrow=Ui.image(activity,R.drawable.ic_back,Ui.MUTED);arrow.setRotation(180);arrow.setAlpha(.65f);arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);return arrow;
@@ -168,11 +174,11 @@ final class NavigationDrawer {
         TextView text=Ui.text(activity,name,15,Ui.TEXT);text.setTypeface(null,Typeface.BOLD);labels.addView(text);
         if(summary!=null&&!summary.isEmpty()){TextView detail=Ui.text(activity,summary,11,Ui.MUTED);detail.setPadding(0,Ui.dp(activity,5),0,0);labels.addView(detail);}
         row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));row.addView(arrow(activity),new LinearLayout.LayoutParams(Ui.dp(activity,16),Ui.dp(activity,16)));
-        row.setBackground(ripple(activity,card(),0));row.setFocusable(true);row.setOnClickListener(v->action.run());return row;
+        row.setBackground(ripple(activity,Color.TRANSPARENT,0));row.setFocusable(true);row.setOnClickListener(v->action.run());return row;
     }
     private static LinearLayout storage(Activity activity,LinearLayout parent,String title,File file,Dialog dialog,Runnable action){
         LinearLayout row=Ui.column(activity);row.setPadding(Ui.dp(activity,14),Ui.dp(activity,14),Ui.dp(activity,14),Ui.dp(activity,14));
-        row.setMinimumHeight(Ui.dp(activity,80));row.setBackground(ripple(activity,card(),0));row.setFocusable(true);row.setOnClickListener(v->{dialog.dismiss();action.run();});
+        row.setMinimumHeight(Ui.dp(activity,80));row.setBackground(ripple(activity,Color.TRANSPARENT,0));row.setFocusable(true);row.setOnClickListener(v->{dialog.dismiss();action.run();});
         LinearLayout heading=Ui.row(activity);
         heading.addView(icon(activity,file!=null&&"/".equals(file.getPath())?R.drawable.ic_home:R.drawable.ic_folder),new LinearLayout.LayoutParams(Ui.dp(activity,34),Ui.dp(activity,34)));
         TextView label=Ui.text(activity,title,15,Ui.TEXT);label.setTypeface(null,Typeface.BOLD);label.setPadding(Ui.dp(activity,12),0,Ui.dp(activity,6),0);

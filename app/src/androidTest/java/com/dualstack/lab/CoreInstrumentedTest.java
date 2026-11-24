@@ -87,7 +87,7 @@ public class CoreInstrumentedTest {
         assertEquals("nested", new String(ArchiveOps.bytes(inner, "note.txt", 100), StandardCharsets.UTF_8));
     }
 
-    @Test public void apkBackupSuffixStageSignatureAndSharedUri() throws Exception {
+    @Test public void apkBackupSuffixStagesVerifiedBytesForTheSystemSession() throws Exception {
         File apk = new File(work, "fixture.APK.1");
         try (InputStream in = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("install-fixture.apk");
              OutputStream out = new FileOutputStream(apk)) { FileStore.pump(in, out); }
@@ -97,14 +97,23 @@ public class CoreInstrumentedTest {
             assertEquals("com.dualstack.installfixture", context.getPackageManager().getPackageArchiveInfo(staged.getAbsolutePath(), 0).packageName);
             assertEquals(ApkTools.sha256(apk), ApkTools.sha256(staged));
             assertTrue(ApkDialog.inspect(staged, 26)[0].contains("V2"));
-            android.content.Intent install = ApkInstall.normalIntent(context, staged);
-            assertEquals("content", install.getData().getScheme());
-            assertTrue((install.getFlags() & android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
             assertTrue(ApkInstall.silentCommand(staged).contains("-S " + staged.length() + " < "));
             File payload = new File(work, "extra.txt"); text(payload, "changed APK");
             ArchiveOps.rewrite(apk, null, null, Map.of("extra.txt", payload));
             assertEquals("changed APK", new String(ArchiveOps.bytes(apk, "extra.txt", 100), StandardCharsets.UTF_8));
             assertEquals("签名校验失败", ApkDialog.inspect(apk, 26)[0]);
+            var installer = context.getPackageManager().getPackageInstaller();
+            int id = SplitApks.writeSingleSession(context, staged, new java.util.concurrent.atomic.AtomicBoolean());
+            try (var session = installer.openSession(id)) {
+                String[] names = session.getNames();
+                assertEquals(1, names.length); assertTrue(names[0].endsWith(".apk"));
+                try (InputStream bytes = session.openRead(names[0])) {
+                    assertArrayEquals(Files.readAllBytes(staged.toPath()), FileStore.readBytes(bytes, (int) staged.length()));
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 31) assertEquals(
+                        android.content.pm.PackageInstaller.SessionParams.USER_ACTION_REQUIRED,
+                        installer.getSessionInfo(id).getRequireUserAction());
+            } finally { installer.abandonSession(id); }
         } finally { staged.delete(); }
     }
 

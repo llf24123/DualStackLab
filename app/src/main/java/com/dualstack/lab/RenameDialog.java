@@ -48,19 +48,19 @@ final class RenameDialog {
             RenameExpression.Config value = config.get();
             try { new RenameExpression(value); } catch (IllegalArgumentException invalid) { expression.setError(invalid.getMessage()); return; }
             EditText name = Ui.input(activity, "模板名称"); name.setContentDescription("模板名称");
-            AlertDialog naming = new AlertDialog.Builder(activity).setTitle("保存改名模板").setView(name).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+            AlertDialog naming = MaterialDialogs.builder(activity).setTitle("保存改名模板").setView(name).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
             naming.setOnShowListener(d -> naming.getButton(-1).setOnClickListener(button -> {
                 String key = name.getText().toString().trim();
                 try {
                     if (RenameTemplates.load(activity).containsKey(key)) {
-                        new AlertDialog.Builder(activity).setTitle("替换同名模板？").setMessage(key).setNegativeButton("取消", null)
+                        MaterialDialogs.builder(activity).setTitle("替换同名模板？").setMessage(key).setNegativeButton("取消", null)
                                 .setPositiveButton("替换", (q, w) -> saveTemplate(activity, naming, key, value)).show();
                     } else { RenameTemplates.save(activity, key, value); naming.dismiss(); Tasks.toast(activity, "模板已保存"); }
                 } catch (Exception error) { name.setError(error.getMessage()); }
             })); naming.show();
         });
         ScrollView scroll = new ScrollView(activity); scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("批量重命名 · " + nodes.size() + " 项").setView(scroll)
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("批量重命名 · " + nodes.size() + " 项").setView(scroll)
                 .setNegativeButton("取消", null).setPositiveButton("预览", null).create();
         boolean[] dismissed = {false}; java.util.concurrent.Future<?>[] job = {null};
         dialog.setOnDismissListener(d -> { dismissed[0] = true; if (job[0] != null) job[0].cancel(true); });
@@ -98,11 +98,11 @@ final class RenameDialog {
             for (String value : List.of("{P}{S}.bak", "{E}_{z1}{S}", "{AN}_{AV}{S}")) values.add(new RenameExpression.Config(value, RenameExpression.DEFAULT_DATE, "", "", false));
             values.addAll(saved.values());
             ListView list = new ListView(activity); list.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, labels));
-            AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("改名模板").setView(list).setNegativeButton("关闭", null).create();
+            AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("改名模板").setView(list).setNegativeButton("关闭", null).create();
             list.setOnItemClickListener((p,v,pos,id) -> { select.accept(values.get(pos)); dialog.dismiss(); });
             list.setOnItemLongClickListener((p,v,pos,id) -> {
                 if (pos < 3) return true;
-                new AlertDialog.Builder(activity).setTitle(labels.get(pos)).setItems(new String[]{"删除模板"}, (d,n) -> {
+                MaterialDialogs.builder(activity).setTitle(labels.get(pos)).setItems(new String[]{"删除模板"}, (d,n) -> {
                     try { RenameTemplates.remove(activity, labels.get(pos)); dialog.dismiss(); templatePicker(activity, select); }
                     catch (Exception error) { Tasks.showError(activity, error); }
                 }).show(); return true;
@@ -124,7 +124,7 @@ final class RenameDialog {
                 row.setMinimumHeight(Ui.dp(activity, 56)); return row;
             }
         });
-        AlertDialog preview = new AlertDialog.Builder(activity).setTitle("预览 · " + plan.changes() + " 项更名").setView(list)
+        AlertDialog preview = MaterialDialogs.builder(activity).setTitle("预览 · " + plan.changes() + " 项更名").setView(list)
                 .setNegativeButton("返回修改", null).setPositiveButton("执行", (d,w) -> execute.run()).create();
         preview.setOnShowListener(d -> { preview.getButton(-1).setEnabled(plan.valid() && plan.changes() > 0); Ui.fadeIn(list); }); preview.show();
     }

@@ -150,8 +150,9 @@ public class SearchPresentationInstrumentedTest {
     @Test public void darkModeUsesBlackFolderBadgesAndOnlyColoursTheHitName() {
         SharedPreferences appearance = context.getSharedPreferences("appearance", 0);
         String previous = appearance.getString("mode", "system");
+        String material=appearance.getString("material",null);
         try {
-            appearance.edit().putString("mode", "dark").commit();
+            appearance.edit().putString("mode","dark").putString("material","classic").commit();
             scenario.recreate(); scenario.onActivity(value -> activity = value);
             await(() -> ready(work));
             main(() -> {
@@ -165,7 +166,7 @@ public class SearchPresentationInstrumentedTest {
             locate();
             main(() -> assertEquals(Ui.HIT, findText((View) get(get(activity, "left"), "list"), target.getName()).getCurrentTextColor()));
             capture("search-filename-dark-mode.png");
-        } finally { appearance.edit().putString("mode", previous).commit(); }
+        } finally { appearance.edit().putString("mode",previous).putString("material",material).commit(); }
     }
 
     private void capture(String name) {

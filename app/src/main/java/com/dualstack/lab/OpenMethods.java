@@ -125,7 +125,7 @@ final class OpenMethods {
         GridLayout grid = new GridLayout(activity); grid.setColumnCount(3); body.addView(grid);
         TextView empty = Ui.text(activity, "没有可用应用，请切换类型", 14, Ui.MUTED); empty.setPadding(pad, pad, pad, pad); empty.setVisibility(View.GONE); body.addView(empty);
         ScrollView scroll = new ScrollView(activity); scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setView(scroll).setNeutralButton("类型", null).setPositiveButton("关闭", null).create();
+        AlertDialog dialog = MaterialDialogs.builder(activity).setView(scroll).setNeutralButton("类型", null).setPositiveButton("关闭", null).create();
         String[] types = {"内置", "系统建议", "文本", "图片", "视频", "音频", "全部"};
         String[] mimes = {"", mime(node.name), "text/plain", "image/*", "video/*", "audio/*", "*/*"};
         int[] generation = {0}; boolean[] dismissed = {false};
@@ -145,7 +145,7 @@ final class OpenMethods {
         manage.setOnClickListener(v -> activity.startActivity(new Intent(activity, OpenMethodsActivity.class)));
         dialog.setOnDismissListener(d -> { dismissed[0] = true; generation[0]++; });
         dialog.setOnShowListener(d -> {
-            dialog.getButton(-3).setOnClickListener(v -> new AlertDialog.Builder(activity).setTitle("文件类型").setItems(types, (which, index) -> {
+            dialog.getButton(-3).setOnClickListener(v -> MaterialDialogs.builder(activity).setTitle("文件类型").setItems(types, (which, index) -> {
                 if (index == 0) builtin.run(); else populateExternal(activity, node, mimes[index], grid, empty, dialog, generation, dismissed);
             }).show()); builtin.run();
         }); dialog.show();
@@ -175,7 +175,7 @@ final class OpenMethods {
     }
     private record ExternalApp(ResolveInfo info, String label, android.graphics.drawable.Drawable icon) { }
     private static void options(Activity activity, FileStore.Node node, Choice choice, AlertDialog chooser) {
-        new AlertDialog.Builder(activity).setTitle(choice.label).setItems(choice.external() ? new String[]{"设为默认打开方式", "应用详情"} : new String[]{"设为默认打开方式"}, (d,n) -> {
+        MaterialDialogs.builder(activity).setTitle(choice.label).setItems(choice.external() ? new String[]{"设为默认打开方式", "应用详情"} : new String[]{"设为默认打开方式"}, (d,n) -> {
             if (n == 0) {
                 try { remember(activity, node.name, choice); chooser.dismiss(); Tasks.toast(activity, extension(node.name) + " 默认使用“" + choice.label + "”"); }
                 catch (IOException error) { Tasks.showError(activity, error); }
@@ -193,20 +193,22 @@ final class OpenMethods {
     private static LinearLayout cell(Activity activity, String label, int drawable, int color) {
         LinearLayout cell = Ui.column(activity); cell.setGravity(Gravity.CENTER); cell.setBackground(Ui.ripple(Ui.SURFACE)); cell.setFocusable(true);
         cell.setContentDescription("打开方式 " + label);
-        ImageView icon = Ui.image(activity, drawable, Color.WHITE); int pad = Ui.dp(activity, 12); icon.setPadding(pad, pad, pad, pad);
-        icon.setBackground(Ui.background(color, Ui.dp(activity, 6))); cell.addView(icon, new LinearLayout.LayoutParams(Ui.dp(activity, 48), Ui.dp(activity, 48)));
+        boolean classic=ToolAppearance.classic();
+        ImageView icon = Ui.image(activity, drawable, classic?Color.WHITE:Ui.ACCENT); int pad = Ui.dp(activity, 12); icon.setPadding(pad, pad, pad, pad);
+        icon.setBackground(classic?Ui.background(color,Ui.dp(activity,6)):Ui.material.card(activity,Ui.TINT,12));
+        cell.addView(icon, new LinearLayout.LayoutParams(Ui.dp(activity, 48), Ui.dp(activity, 48)));
         TextView text = Ui.text(activity, label, 12, Ui.TEXT); text.setGravity(Gravity.CENTER); text.setMaxLines(2);
         text.setEllipsize(android.text.TextUtils.TruncateAt.END); cell.addView(text, new LinearLayout.LayoutParams(-1, Ui.dp(activity, 36))); return cell;
     }
     static void reorder(Activity activity) {
         List<Integer> values = order(activity); List<String> labels = new ArrayList<>(); for (int id : values) labels.add(LABELS[id]);
-        ListView list = new ListView(activity); ArrayAdapter<String> adapter = new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, labels); list.setAdapter(adapter);
-        new AlertDialog.Builder(activity).setTitle("内置打开方式排序").setView(list).setNegativeButton("关闭", null).setNeutralButton("恢复默认", (d,w) -> activity.getSharedPreferences(PREFS, 0).edit().remove("order").apply()).show();
+        ListView list = new ListView(activity); ArrayAdapter<String> adapter = SettingsDesign.sortRows(list, labels);
+        MaterialDialogs.builder(activity).setTitle("内置打开方式排序").setView(list).setNegativeButton("关闭", null).setNeutralButton("恢复默认", (d,w) -> activity.getSharedPreferences(PREFS, 0).edit().remove("order").apply()).show();
         DragOrder.install(list, (from, to) -> {
             values.add(to, values.remove((int)from)); labels.add(to, labels.remove((int)from)); adapter.notifyDataSetChanged();
             activity.getSharedPreferences(PREFS, 0).edit().putString("order", new JSONArray(values).toString()).apply();
         });
-        list.setOnItemClickListener((p,v,pos,id) -> new AlertDialog.Builder(activity).setTitle(labels.get(pos)).setItems(new String[]{"上移", "下移"}, (d,n) -> {
+        list.setOnItemClickListener((p,v,pos,id) -> MaterialDialogs.builder(activity).setTitle(labels.get(pos)).setItems(new String[]{"上移", "下移"}, (d,n) -> {
             int target = pos + (n == 0 ? -1 : 1); if (target < 0 || target >= values.size()) return;
             Collections.swap(values, pos, target); Collections.swap(labels, pos, target); adapter.notifyDataSetChanged(); Ui.fadeIn(list);
             activity.getSharedPreferences(PREFS, 0).edit().putString("order", new JSONArray(values).toString()).apply();

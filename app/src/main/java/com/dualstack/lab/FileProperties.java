@@ -97,7 +97,7 @@ final class FileProperties {
                 if (result.snapshot().errorCount() > result.errors().size()) text.append("仅显示前 ").append(result.errors().size()).append(" 条错误");
                 message(activity, "未统计项", text.toString());
             });
-            AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("属性").setView(scroll(activity, body))
+            AlertDialog.Builder builder = MaterialDialogs.builder(activity).setTitle("属性").setView(scroll(activity, body))
                     .setNeutralButton("更多", null).setPositiveButton("关闭", null);
             if (single && !first.directory) builder.setNegativeButton("校验", null);
             dialog = builder.create();
@@ -197,7 +197,7 @@ final class FileProperties {
         }
         void more() {
 
-            AlertDialog more = new AlertDialog.Builder(activity).setTitle(single ? "修改属性" : "批量修改 · " + nodes.size() + " 项")
+            AlertDialog more = MaterialDialogs.builder(activity).setTitle(single ? "修改属性" : "批量修改 · " + nodes.size() + " 项")
                     .setItems(new String[]{"修改时间", "文件权限", "所有者与用户组", "复制属性信息", "重新统计", "批量 SHA256 清单"}, (d, which) -> {
                         if (which == 3) { copy(activity, "属性信息", overviewText()); return; }
                         if (which == 4) { refresh(); return; }
@@ -264,7 +264,7 @@ final class FileProperties {
                 special.addView(checks[i], new LinearLayout.LayoutParams(0, -2, 1));
             }
             content.addView(special); CheckBox[] scope = scope(content);
-            AlertDialog editor = new AlertDialog.Builder(activity).setTitle(single ? "文件权限" : "批量修改权限")
+            AlertDialog editor = MaterialDialogs.builder(activity).setTitle(single ? "文件权限" : "批量修改权限")
                     .setView(scroll(activity, content)).setNegativeButton("取消", null).setPositiveButton("保存权限", null).create();
             boolean[] syncing = {false};
             Runnable validate = () -> {
@@ -313,7 +313,7 @@ final class FileProperties {
             EditText input = Ui.input(activity, "yyyy-MM-dd HH:mm:ss"); input.setContentDescription("修改时间输入"); content.addView(input);
             if (single && (state != null || first.modified > 0)) input.setText(date(state != null ? state.modified() : first.modified));
             CheckBox[] scope = scope(content);
-            AlertDialog editor = new AlertDialog.Builder(activity).setTitle(single ? "修改时间" : "批量修改时间")
+            AlertDialog editor = MaterialDialogs.builder(activity).setTitle(single ? "修改时间" : "批量修改时间")
                     .setView(scroll(activity, content)).setNeutralButton("当前时间", null)
                     .setNegativeButton("取消", null).setPositiveButton("确定", null).create();
             bind(activity, editor, () -> { });
@@ -344,7 +344,7 @@ final class FileProperties {
                 uid.setHint("所有者 UID（当前 " + state.uid() + "）"); gid.setHint("用户组 GID（当前 " + state.gid() + "）");
             }
             CheckBox[] scope = scope(content);
-            AlertDialog editor = new AlertDialog.Builder(activity).setTitle(single ? "所有者与用户组" : "批量修改所有者与用户组")
+            AlertDialog editor = MaterialDialogs.builder(activity).setTitle(single ? "所有者与用户组" : "批量修改所有者与用户组")
                     .setView(scroll(activity, content)).setNegativeButton("取消", null).setPositiveButton("确定", null).create();
             bind(activity, editor, () -> { });
             editor.setOnShowListener(d -> editor.getButton(-1).setOnClickListener(v -> {
@@ -363,7 +363,7 @@ final class FileProperties {
         TextView comparison = Ui.text(activity, "", 13, Ui.ACCENT); comparison.setMinHeight(dp(activity, 40)); body.addView(comparison);
         PropertyChecksums.Values[] values = {null}; boolean[] uppercase = {false};
         PropertyChecksums.Scan scan = new PropertyChecksums.Scan(); Future<?>[] job = {null};
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("校验 · " + node.name).setView(scroll(activity, body))
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("校验 · " + node.name).setView(scroll(activity, body))
                 .setNeutralButton("粘贴校验", null).setNegativeButton("大小写", null).setPositiveButton("关闭", null).create();
         Runnable render = () -> {
             if (values[0] == null) return;
@@ -406,7 +406,7 @@ final class FileProperties {
             if (shown++ >= 100) { detail.append("\n\n仅显示前 100 项错误"); break; }
             detail.append("\n\n").append(item.node().path()).append('\n').append(String.join("\n", item.errors()));
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("属性修改结果").setMessage(detail.toString())
+        AlertDialog.Builder builder = MaterialDialogs.builder(activity).setTitle("属性修改结果").setMessage(detail.toString())
                 .setNegativeButton("关闭", null).setNeutralButton("复制错误详情", (d,w) -> copy(activity,"错误详情",detail.toString()));
         if (retry != null) builder.setPositiveButton("重试未完成项", (d,w) -> retry.run());
         AlertDialog report = builder.create(); bind(activity, report, () -> { }); showDialog(report);
@@ -489,7 +489,7 @@ final class FileProperties {
     private static void message(Activity activity, String title, String text) {
         TextView content = Ui.text(activity, text, 14, Ui.TEXT); content.setTextIsSelectable(true);
         LinearLayout body = body(activity); body.addView(content);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(title).setView(scroll(activity, body)).setNeutralButton("复制", (d,w) -> copy(activity,title,text)).setPositiveButton("关闭", null).create();
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle(title).setView(scroll(activity, body)).setNeutralButton("复制", (d,w) -> copy(activity,title,text)).setPositiveButton("关闭", null).create();
         bind(activity, dialog, () -> { }); showDialog(dialog);
     }
     private FileProperties() { }

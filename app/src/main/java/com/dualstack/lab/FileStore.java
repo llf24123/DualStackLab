@@ -99,7 +99,9 @@ final class FileStore {
     Node fromIntent(Intent i) throws IOException {
         if (i.hasExtra("archiveKey")) return fromKey(i.getStringExtra("archiveKey"));
         if (i.hasExtra("uri")) return document(Uri.parse(i.getStringExtra("uri")));
-        return RootAccess.automatic(local(new File(Objects.requireNonNull(i.getStringExtra("path"))), i.getBooleanExtra("root", false)));
+        File path = new File(Objects.requireNonNull(i.getStringExtra("path")));
+        recoverSplitZip(path);
+        return RootAccess.automatic(local(path, i.getBooleanExtra("root", false)));
     }
     Node fromKey(String key) throws IOException {
         if (key.startsWith("zip:")) {
@@ -112,7 +114,12 @@ final class FileStore {
         if (key.startsWith("content:")) return document(Uri.parse(key));
         boolean root = key.startsWith("root:");
         File file = new File(root ? key.substring(5) : key);
+        recoverSplitZip(file);
         return local(file, root);
+    }
+    private static void recoverSplitZip(File file) throws IOException {
+        if (file.getName().toLowerCase(Locale.ROOT).endsWith(".zip") && file.getParentFile() != null)
+            SplitZipEdits.recoverDirectory(file.getParentFile());
     }
     static Node archiveNode(Node source, String entry, boolean directory, long size, long modified) {
         String trimmed = entry.endsWith("/") ? entry.substring(0, entry.length() - 1) : entry;
@@ -229,8 +236,18 @@ final class FileStore {
             if (files == null) {
                 if (StorageNavigation.storageContainer(parent.file)) out.add(StorageNavigation.knownStorageChild(parent.file));
                 else throw new IOException("无法读取 " + parent.path() + "，请检查存储权限");
-            } else for (File f : files) out.add(local(f));
+            } else {
+                if (SplitZipEdits.recoverForListing(parent.file, files)) {
+                    files = parent.file.listFiles();
+                    if (files == null) throw new IOException("无法读取 " + parent.path() + "，请检查存储权限");
+                }
+                for (File f : files) {
+                    if (signal != null) signal.throwIfCanceled();
+                    out.add(local(f));
+                }
+            }
         }
+        if (signal != null) signal.throwIfCanceled();
         out.sort((a, b) -> a.directory != b.directory ? (a.directory ? -1 : 1) : NaturalOrder.compare(a.name, b.name));
         return out;
     }
@@ -361,6 +378,7 @@ final class FileStore {
             Node node = requested;
             while (node.container != null) node = node.container;
             node = RootAccess.automatic(node);
+            if (SplitZipEdits.canEdit(node)) return SplitZipEdits.fingerprint(node.file);
             String before = identity(node);
             String digest;
             try (InputStream input = node.file != null && !node.root
@@ -529,6 +547,11 @@ final class FileStore {
                 if (source.container == null || !container.key().equals(source.container.key()) || source.entry.isEmpty()) throw new IOException("归档来源不一致");
                 String entry = parent(source).entry + request.getValue() + (source.directory ? "/" : "");
                 renames.put(source.entry, entry); outputs.add(archiveNode(container, entry, source.directory, source.size, source.modified));
+            }
+            Node direct = RootAccess.automatic(container);
+            if (SplitZipEdits.canEdit(direct)) {
+                SplitZipEdits.rewrite(direct.file, expected, renames, Collections.emptyMap(), Collections.emptySet());
+                return outputs;
             }
             File archive = File.createTempFile("archive-renames-", "-" + container.name.replaceAll("[^a-zA-Z0-9.]", "_"), context.getCacheDir());
             try {
@@ -1003,7 +1026,8 @@ final class FileStore {
         boolean removed = false;
         try (ArchiveSnapshot snapshot = new ArchiveSnapshot(container, recovery.expected, target.container == null);
                     ArchiveReads reads = target.container == null ? new ArchiveReads() : null) {
-                if(ArchiveOps.isSplitZip(snapshot.copy))throw new IOException("分卷 ZIP 当前不支持删除或移动包内条目");
+                if (ArchiveOps.isSplitZip(snapshot.copy) && (!snapshot.directSplit || ArchiveOps.isEncrypted(snapshot.copy)))
+                    throw new IOException("此分卷 ZIP 请先合并为单卷再移动内部文件");
                 recovery.expected = snapshot.revision;
                 Tasks.Progress.phase("传输文件");
                 List<Node> outputs = new ArrayList<>();
@@ -1444,11 +1468,22 @@ final class FileStore {
         private File copy;
         private final FileState directState;
         private final String directVersion;
+        private final boolean directSplit;
         ArchiveSnapshot(Node source, String expected) throws IOException {
             this(source, expected, false);
         }
         ArchiveSnapshot(Node source, String expected, boolean allowDirectZip) throws IOException {
             this.source = source;
+            Node direct = RootAccess.automatic(source);
+            directSplit = SplitZipEdits.canEdit(direct);
+            if (directSplit) {
+                directState = null;
+                directVersion = null;
+                copy = direct.file;
+                revision = SplitZipEdits.fingerprint(copy);
+                if (expected != null && !expected.equals(revision)) throw new IOException("归档分卷已变化，请重新选择");
+                return;
+            }
             if (allowDirectZip && source.file != null && !source.root && Build.VERSION.SDK_INT >= 27
                     && source.name.toLowerCase(Locale.ROOT).endsWith(".zip")
                     && !Files.isSymbolicLink(source.file.toPath()) && source.file.getParentFile().canWrite()
@@ -1496,6 +1531,10 @@ final class FileStore {
         }
         void removeEntries(Collection<Node> entries) throws IOException {
             Set<String> removals = archiveRemovals(source, entries);
+            if (directSplit) {
+                SplitZipEdits.rewrite(copy, revision, Collections.emptyMap(), Collections.emptyMap(), removals);
+                return;
+            }
             if (directState != null) {
                 ArchiveOps.removeVerified(copy, removals, directState, this::verifyDirect);
                 return;
@@ -1506,7 +1545,7 @@ final class FileStore {
             write(source, copy, revision);
         }
         public void close() throws IOException {
-            if (directState == null) { archiveSnapshots.remove(source.key()); release(source, copy); }
+            if (directState == null && !directSplit) { archiveSnapshots.remove(source.key()); release(source, copy); }
         }
     }
     static void checkRemoval(Node node) throws IOException {
@@ -1531,6 +1570,13 @@ final class FileStore {
                 source = RootAccess.automatic(source);
                 String baseline = expected == null ? fingerprint(source) : expected;
                 checkRevision(source, baseline);
+                if (SplitZipEdits.canEdit(source)) {
+                    Map<String, String> renames = rename == null ? Collections.emptyMap() : Map.of(remove, rename);
+                    Set<String> deleted = new HashSet<>(removals);
+                    if (remove != null && rename == null) deleted.add(remove);
+                    SplitZipEdits.rewrite(source.file, baseline, renames, additions, deleted);
+                    return;
+                }
                 File archive = File.createTempFile("archive-edit-", "-" + source.name.replaceAll("[^a-zA-Z0-9.]", "_"), context.getCacheDir());
                 try {
                     try (InputStream input = read(source); OutputStream output = new FileOutputStream(archive)) { pump(input, output); }

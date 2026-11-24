@@ -645,22 +645,62 @@ final class ArchiveOps {
         }
     }
     private static void rewriteCompressed(File archive, File output, String remove, String rename, Map<String, File> additions, Set<String> removals, boolean apk) throws IOException {
-        Set<String> names = new HashSet<>(), written = new HashSet<>();
         try (ZipFile metadata = new ZipFile(archive);
                 org.apache.commons.compress.archivers.zip.ZipFile zip = org.apache.commons.compress.archivers.zip.ZipFile.builder()
                         .setUseUnicodeExtraFields(false).setFile(archive).get();
                 org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream out = new org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream(output)) {
             if (metadata.getComment() != null) out.setComment(metadata.getComment());
+            Set<String> deleted = new HashSet<>(removals);
+            if (remove != null && rename == null) deleted.add(remove);
+            rewriteCompressedEntries(zip, out, rename == null ? Map.of() : Map.of(remove, rename), additions, deleted, apk);
+        }
+    }
+
+    static void rewriteSplitCompressed(File archive, java.nio.file.Path[] volumes, File output, long volumeSize, Map<String, String> renames,
+                                       Map<String, File> additions, Set<String> removals) throws IOException {
+        for (var item : renames.entrySet()) { validateEntry(item.getKey()); validateEntry(item.getValue()); }
+        writeSplitZipResult(archive, volumes, output, volumeSize, renames, additions, removals);
+        if (!isSplitZip(output)) {
+            // Commons Compress leaves a split signature even when the result fits into one disk.
+            // Re-emit the small result as a standard ZIP so Android and other ZIP readers accept it.
+            Files.delete(output.toPath());
+            forget(output);
+            writeSplitZipResult(archive, volumes, output, 0, renames, additions, removals);
+        }
+    }
+
+    private static void writeSplitZipResult(File archive, java.nio.file.Path[] volumes, File output, long volumeSize,
+                                            Map<String, String> renames, Map<String, File> additions, Set<String> removals) throws IOException {
+        try (var metadata = new net.lingala.zip4j.ZipFile(archive);
+             var channel = org.apache.commons.compress.archivers.zip.ZipSplitReadOnlySeekableByteChannel.forPaths(volumes);
+             var zip = org.apache.commons.compress.archivers.zip.ZipFile.builder().setUseUnicodeExtraFields(false)
+                     .setSeekableByteChannel(channel).get();
+             var out = volumeSize == 0 ? new org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream(output)
+                     : new org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream(output, volumeSize)) {
+            if (metadata.getComment() != null) out.setComment(metadata.getComment());
+            rewriteCompressedEntries(zip, out, renames, additions, removals, false);
+        }
+    }
+
+    private static void rewriteCompressedEntries(org.apache.commons.compress.archivers.zip.ZipFile zip,
+             org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream out, Map<String, String> renames,
+             Map<String, File> additions, Set<String> removals, boolean apk) throws IOException {
+            Set<String> names = new HashSet<>(), written = new HashSet<>();
             Enumeration<org.apache.commons.compress.archivers.zip.ZipArchiveEntry> entries = zip.getEntriesInPhysicalOrder();
             while (entries.hasMoreElements()) {
                 Tasks.Progress.check();
                 org.apache.commons.compress.archivers.zip.ZipArchiveEntry entry = entries.nextElement();
                 String name = zipPath(entry.getName());
                 if (!names.add(name)) throw new IOException("归档存在规范化后重名的条目：" + name);
-                boolean removed = remove != null && (name.equals(remove) || remove.endsWith("/") && name.startsWith(remove));
                 if (removals.contains(name) || removedParent(name, removals) || apk && isSignature(name)
-                        || additions.containsKey(name) || removed && rename == null) continue;
-                String target = removed ? rename + name.substring(remove.length()) : name;
+                        || additions.containsKey(name)) continue;
+                String target = name;
+                for (var rename : renames.entrySet()) {
+                    String old = rename.getKey();
+                    if (name.equals(old) || old.endsWith("/") && name.startsWith(old)) {
+                        target = rename.getValue() + name.substring(old.length()); break;
+                    }
+                }
                 if (!written.add(target)) throw new IOException("归档存在重复条目：" + target);
                 var next = new org.apache.commons.compress.archivers.zip.ZipArchiveEntry(entry);
                 if (!target.equals(entry.getName())) {
@@ -694,7 +734,6 @@ final class ArchiveOps {
                 if (addition.getValue() != null) try (InputStream input = new FileInputStream(addition.getValue())) { FileStore.pump(input, out); }
                 out.closeArchiveEntry();
             }
-        }
     }
 
     private static boolean removedParent(String name, Set<String> removals) {
@@ -741,8 +780,10 @@ final class ArchiveOps {
         if (level != 0 && level != 1 && level != 6 && level != 9) throw new IOException("压缩级别无效");
         try (Tasks.Progress.Phase stage = Tasks.Progress.stage("压缩文件")) {
             if (!format.equals("zip")) {
-                if (password.length != 0) throw new IOException("此格式不支持压缩密码，请使用 ZIP");
-                ArchiveFormats.pack(store, nodes, output, format,level); return;
+                if (password.length != 0 && !format.equals("7z")) throw new IOException("此格式不支持压缩密码，请使用 ZIP 或 7Z");
+                ArchiveFormats.pack(store, nodes, output, format, level, password);
+                if (password.length != 0) cachePassword(output, password);
+                return;
             }
             if (password.length == 0 && level != 0) {
                 try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(output)))) {

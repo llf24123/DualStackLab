@@ -166,7 +166,6 @@ public class UiWorkflowTest {
     @Test public void apkBackupInfoNormalInstallAndCopy() throws Exception {
         org.junit.Assume.assumeTrue("Silent APK installation requires ROOT", RootAccess.available());
         device.executeShellCommand("pm uninstall com.dualstack.installfixture");
-        device.executeShellCommand("cmd appops set " + context.getPackageName() + " REQUEST_INSTALL_PACKAGES allow");
         File apk = fixtureApk("fixture.apk.1");
         try {
             startMain(); pane(true).findObject(By.text(apk.getName())).click();
@@ -192,39 +191,19 @@ public class UiWorkflowTest {
         }
     }
 
-    @Test public void apkInfoViewUsesMainArchiveAndHandlesRootAvailability() throws Exception {
-        File apk = fixtureApk("fixture.apk"); startMain(); pane(true).findObject(By.text(apk.getName())).click();
-        find(By.text("com.dualstack.installfixture")); clickText("查看");
-        await(() -> pane(true).hasObject(By.text("AndroidManifest.xml")));
-        clickText("AndroidManifest.xml"); findLong(By.textContains("UTF-8"));
-        assertTrue(foregroundEditorText().contains("com.dualstack.installfixture")); clickDescription("返回");
-        pane(true).findObject(By.text("..")).click(); await(() -> pane(true).hasObject(By.text(apk.getName())));
-        pane(true).findObject(By.text(apk.getName())).click();
-        boolean rootAvailable;
-        try { rootAvailable = FileStore.shell("id -u", true).trim().equals("0"); }
-        catch (IOException e) { rootAvailable = false; }
-        device.executeShellCommand("cmd appops set " + context.getPackageName() + " REQUEST_INSTALL_PACKAGES allow");
-        File installerStage = ApkInstall.stage(context, FileStore.local(apk));
-        Intent systemInstall = ApkInstall.normalIntent(context, installerStage);
-        assertNotNull("A system installer must resolve for the APK", systemInstall.getComponent());
-        device.executeShellCommand("pm uninstall com.dualstack.installfixture");
-        try {
-            find(By.text("com.dualstack.installfixture")); clickText("安装");
-            if (rootAvailable) {
-                await(() -> {
-                    try { context.getPackageManager().getPackageInfo("com.dualstack.installfixture", 0); return true; }
-                    catch (android.content.pm.PackageManager.NameNotFoundException e) { return false; }
-                });
-                await(() -> !device.hasObject(By.text("静默安装")));
-                assertFalse(device.hasObject(By.text("操作失败")));
-            } else {
-                assertTrue("No-ROOT install must open the system installer", device.wait(
-                        Until.hasObject(By.pkg(systemInstall.getComponent().getPackageName())), 15000));
-                device.pressBack();
-            }
-        } finally {
-            device.executeShellCommand("pm uninstall com.dualstack.installfixture");
-            Files.deleteIfExists(installerStage.toPath());
+    @Test public void apkInfoViewUsesMainArchiveAndOffersSystemInstallOnAnyDevice() throws Exception {
+        try (SystemInstallUi system = new SystemInstallUi(context, device)) {
+            system.requireInitialSource(true);
+            File apk = fixtureApk("fixture.apk"); startMain(); pane(true).findObject(By.text(apk.getName())).click();
+            find(By.text("com.dualstack.installfixture")); clickText("查看");
+            await(() -> pane(true).hasObject(By.text("AndroidManifest.xml")));
+            clickText("AndroidManifest.xml"); findLong(By.textContains("UTF-8"));
+            assertTrue(foregroundEditorText().contains("com.dualstack.installfixture")); clickDescription("返回");
+            pane(true).findObject(By.text("..")).click(); await(() -> pane(true).hasObject(By.text(apk.getName())));
+            pane(true).findObject(By.text(apk.getName())).click();
+            find(By.text(SystemInstallUi.FIXTURE)); clickText("功能"); clickText("系统安装");
+            system.awaitConfirmationAndCancel();
+            find(By.desc("左窗口文件列表"));
         }
     }
 

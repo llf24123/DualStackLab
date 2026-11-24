@@ -80,7 +80,7 @@ public class SearchActivity extends LabActivity {
             FileStore.Node node = nodes.get(position);
             SearchJob.Hit hit = job == null ? null : job.hit(node);
             if (hit == null || hit.line() < 1) copyPath(node);
-            else new android.app.AlertDialog.Builder(this).setTitle(node.name)
+            else MaterialDialogs.builder(this).setTitle(node.name)
                     .setItems(new String[]{"打开命中行（第 " + hit.line() + " 行）", "复制路径"}, (dialog, item) -> {
                         if (item == 1) copyPath(node);
                         else {
@@ -322,11 +322,11 @@ public class SearchActivity extends LabActivity {
             Row row = convert == null ? new Row() : (Row) convert.getTag();
             FileStore.Node node = nodes.get(position);
             SearchJob.Hit hit = job == null ? null : job.hit(node);
-            String lower = node.name.toLowerCase(Locale.ROOT);
-            boolean archive = lower.matches(".*\\.(zip|rar|jar|7z|tar|gz|tgz|apks|xapk)$"), apk = ApkInstall.isApkName(lower);
-            row.iconBackground.setColor(node.directory ? Ui.ICON_BG : apk ? Ui.ACCENT : archive ? Ui.GOLD : 0xff4374b3);
-            row.icon.setImageResource(node.directory ? R.drawable.ic_folder : apk ? R.drawable.ic_package
-                    : archive ? R.drawable.ic_archive : R.drawable.ic_file);
+            row.iconBinding.bind(FileIconTheme.kind(node.name,node.directory,FileIconTheme.EntryPoint.SEARCH),false);
+            FileIconTheme.nameWeight(row.name,node.directory);
+            if(row.name.getCurrentTextColor()!=Ui.TEXT)row.name.setTextColor(Ui.TEXT);
+            if(row.path.getCurrentTextColor()!=Ui.MUTED)row.path.setTextColor(Ui.MUTED);
+            if(row.snippet.getCurrentTextColor()!=Ui.MUTED)row.snippet.setTextColor(Ui.MUTED);
             boolean nameHit = hit != null && hit.line() == 0;
             row.name.setText(nameHit ? highlight(node.name, hit.start(), hit.end(), true) : node.name);
             row.path.setText(relativeFolder(node));
@@ -348,6 +348,7 @@ public class SearchActivity extends LabActivity {
         final LinearLayout root = Ui.row(SearchActivity.this);
         final android.graphics.drawable.GradientDrawable iconBackground = Ui.background(Ui.ICON_BG, Ui.dp(SearchActivity.this, 6));
         final ImageView icon = Ui.image(SearchActivity.this, R.drawable.ic_file, Color.WHITE);
+        final FileIconTheme.Binding iconBinding = new FileIconTheme.Binding(icon,iconBackground,7,6);
         final TextView name = Ui.single(SearchActivity.this, "", 15, Ui.TEXT);
         final TextView path = Ui.single(SearchActivity.this, "", 11, Ui.MUTED);
         final TextView snippet = Ui.single(SearchActivity.this, "", 12, Ui.MUTED);
@@ -355,8 +356,6 @@ public class SearchActivity extends LabActivity {
             root.setPadding(Ui.dp(SearchActivity.this, 14), Ui.dp(SearchActivity.this, 8), Ui.dp(SearchActivity.this, 14), Ui.dp(SearchActivity.this, 8));
             root.setBackground(Ui.ripple(Ui.SURFACE)); root.setTag(this);
             root.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
-            icon.setBackground(iconBackground);
-            int pad = Ui.dp(SearchActivity.this, 7); icon.setPadding(pad, pad, pad, pad);
             LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(Ui.dp(SearchActivity.this, 36), Ui.dp(SearchActivity.this, 36));
             iconParams.gravity = Gravity.CENTER_VERTICAL;
             root.addView(icon, iconParams);

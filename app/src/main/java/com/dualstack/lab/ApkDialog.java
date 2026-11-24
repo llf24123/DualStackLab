@@ -16,7 +16,9 @@ import java.util.zip.*;
 
 final class ApkDialog {
     static void show(Activity activity, FileStore.Node node, Runnable browse, Runnable tools,
-                     Runnable install, Runnable silent, Tasks.Done<File> jump) {
+                     Tasks.Done<File> install, Tasks.Done<File> silent, Tasks.Done<File> jump) {
+        File[] ready = {null};
+        boolean[] handedOff={false};
         LinearLayout body = Ui.column(activity);
         body.setPadding(Ui.dp(activity, 16), Ui.dp(activity, 12), Ui.dp(activity, 16), Ui.dp(activity, 8));
         LinearLayout heading = Ui.row(activity);
@@ -38,15 +40,20 @@ final class ApkDialog {
         body.addView(divider, dividerParams);
         Map<String, TextView> fields = new LinkedHashMap<>();
         ScrollView scroll = new ScrollView(activity); scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setView(scroll)
+        AlertDialog dialog = MaterialDialogs.builder(activity).setView(scroll)
                 .setNeutralButton("功能", null).setNegativeButton("查看", (d, w) -> browse.run())
                 .setPositiveButton("安装", null).create();
+        dialog.setOnDismissListener(d->{if(!handedOff[0])ApkInstall.discardStage(activity,ready[0]);});
         dialog.setOnShowListener(v -> {
             dialog.getButton(-1).setEnabled(false);
-            dialog.getButton(-1).setOnClickListener(x -> { dialog.dismiss(); silent.run(); });
-            dialog.getButton(-3).setOnClickListener(x -> new AlertDialog.Builder(activity).setTitle("APK 功能")
-                    .setItems(new String[]{"APK 编辑工具", "复制全部信息"}, (d, which) -> {
+            dialog.getButton(-1).setOnClickListener(x -> {
+                if(ready[0]==null)return;
+                handedOff[0]=true;dialog.dismiss();(RootAccess.known()?silent:install).accept(ready[0]);
+            });
+            dialog.getButton(-3).setOnClickListener(x -> MaterialDialogs.builder(activity).setTitle("APK 功能")
+                    .setItems(ready[0]==null?new String[]{"APK 编辑工具", "复制全部信息"}:new String[]{"APK 编辑工具", "复制全部信息", "系统安装"}, (d, which) -> {
                         if (which == 0) { dialog.dismiss(); tools.run(); }
+                        else if(which==2){handedOff[0]=true;dialog.dismiss();install.accept(ready[0]);}
                         else {
                             StringBuilder text = new StringBuilder(name.getText() + "\n" + version.getText());
                             fields.forEach((key, value) -> text.append('\n').append(key).append(": ").append(value.getText()));
@@ -65,9 +72,9 @@ final class ApkDialog {
                 info.applicationInfo.sourceDir = file.getAbsolutePath(); info.applicationInfo.publicSourceDir = file.getAbsolutePath();
                 return new Info(file, info, info.applicationInfo.loadLabel(activity.getPackageManager()).toString(),
                         info.applicationInfo.loadIcon(activity.getPackageManager()));
-            } catch (Exception e) { java.nio.file.Files.deleteIfExists(file.toPath()); throw e; }
+            } catch (Exception e) { ApkInstall.discardStage(activity,file);throw e; }
         }, result -> {
-            if (!dialog.isShowing()) { result.file.delete(); return; }
+            if (!dialog.isShowing()) { ApkInstall.discardStage(activity,result.file);return; }
             PackageInfo info = result.info; ApplicationInfo app = info.applicationInfo;
             name.setText(result.label); version.setText(info.versionName); icon.setImageTintList(null); icon.setImageDrawable(result.icon);
             field(activity, body, fields, "包名", info.packageName, null);
@@ -92,7 +99,7 @@ final class ApkDialog {
                 field(activity, body, fields, "最后更新", date.format(new Date(installed.lastUpdateTime)), null);
                 field(activity, body, fields, "UID", Integer.toString(existing.uid), null);
             }
-            dialog.getButton(-1).setEnabled(true);
+            ready[0]=result.file;dialog.getButton(-1).setEnabled(true);
             Tasks.run(activity, () -> inspect(result.file, app.minSdkVersion), details -> {
                 if (dialog.isShowing()) { fields.get("签名状态").setText(details[0]); fields.get("加固状态").setText(details[1]); }
             }, error -> { if (dialog.isShowing()) fields.get("签名状态").setText("检查失败"); });

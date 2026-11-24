@@ -2,6 +2,8 @@ plugins {
     id "com.android.application"
 }
 
+apply from: rootProject.file("gradle/junrar.gradle")
+
 android {
     buildFeatures { aidl true }
     namespace "com.dualstack.lab"
@@ -11,8 +13,8 @@ android {
         applicationId "com.dualstack.lab"
         minSdk 26
         targetSdk 36
-        versionCode 55
-        versionName "0.6.49"
+        versionCode 62
+        versionName "0.6.56"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -45,7 +47,6 @@ dependencies {
     implementation "io.github.rosemoe:language-java:0.24.6"
     implementation "io.github.rosemoe:language-textmate:0.24.6"
     implementation "net.lingala.zip4j:zip4j:2.11.5"
-    implementation "com.github.junrar:junrar:8.1.2"
     implementation "org.apache.commons:commons-compress:1.28.0"
     implementation "org.tukaani:xz:1.10"
     implementation "com.github.luben:zstd-jni:1.5.7-6@aar"

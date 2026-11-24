@@ -61,7 +61,7 @@ final class TerminalSessions {
         if(available.isEmpty()){launch.accept(null);return;}
         String[] labels=new String[available.size()+1];labels[0]="＋ 新建 Shell 会话";
         for(int i=0;i<available.size();i++){Entry e=available.get(i);labels[i+1]=e.title+(e.session.isRunning()?" · 运行中":" · 已结束")+"\n"+e.cwd;}
-        new android.app.AlertDialog.Builder(activity).setTitle("终端会话").setItems(labels,(d,n)->launch.accept(n==0?null:available.get(n-1).id))
+        MaterialDialogs.builder(activity).setTitle("终端会话").setItems(labels,(d,n)->launch.accept(n==0?null:available.get(n-1).id))
                 .setNegativeButton("取消",null).setNeutralButton("清理已结束会话",(d,n)->{for(Entry e:available)forgetFinished(e.id);}).show();
     }
     private TerminalSessions(){}

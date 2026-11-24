@@ -31,7 +31,7 @@ final class SelectionTools {
         CheckBox filesOnly = checkbox(activity, "仅选文件", true);
         CheckBox append = checkbox(activity, "追加选择", false);
         options.addView(filesOnly); options.addView(append);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("更多")
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("更多")
                 .setItems(LABELS, (d, which) -> pick(activity, visible, reference, which,
                         filesOnly.isChecked(), append.isChecked(), done))
                 .setView(options).create();
@@ -98,7 +98,7 @@ final class SelectionTools {
         EditText input = Ui.input(activity, "文件名关键词"); input.setContentDescription("选择关键词");
         CheckBox sensitive = checkbox(activity, "区分大小写", false);
         body.addView(input); body.addView(sensitive);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("按关键词选择").setView(body)
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("按关键词选择").setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("选择", null).create();
         TextView preview = Ui.text(activity, "输入关键词后预览匹配数量", 12, Ui.MUTED); body.addView(preview);
         Runnable update = () -> {
@@ -133,7 +133,7 @@ final class SelectionTools {
         body.addView(lower); body.addView(upper); body.addView(unit);
         body.addView(Ui.text(activity, "包含边界值，仅选择文件；1 KiB = 1024 B", 12, Ui.MUTED));
         TextView error = Ui.text(activity, "", 12, Ui.MUTED); body.addView(error);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("按文件大小选择").setView(body)
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("按文件大小选择").setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("选择", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(-1).setOnClickListener(v -> {
             try {
@@ -155,7 +155,7 @@ final class SelectionTools {
         body.addView(lower); body.addView(upper);
         body.addView(Ui.text(activity, "修改时间，本地时区；格式 2026-11-04 或 2026-11-04 15:30\n结束日期包含整天，结束分钟包含整分钟", 12, Ui.MUTED));
         TextView error = Ui.text(activity, "", 12, Ui.MUTED); body.addView(error);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("按修改时间选择").setView(body)
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("按修改时间选择").setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("选择", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(-1).setOnClickListener(v -> {
             try {

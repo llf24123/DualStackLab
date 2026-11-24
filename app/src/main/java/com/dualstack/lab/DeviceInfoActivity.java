@@ -49,7 +49,7 @@ public class DeviceInfoActivity extends LabActivity {
         list.setAdapter(adapter);
         list.setOnItemClickListener((p, v, position, id) -> {
             DeviceInfo.Field field = visible.get(position);
-            new android.app.AlertDialog.Builder(this).setTitle(field.name()).setMessage(field.value())
+            MaterialDialogs.builder(this).setTitle(field.name()).setMessage(field.value())
                     .setPositiveButton("复制", (d, w) -> copy(field.name() + "\n" + field.value())).setNegativeButton("关闭", null).show();
         });
         list.setOnItemLongClickListener((p, v, position, id) -> { copy(visible.get(position).value()); return true; });

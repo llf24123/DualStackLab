@@ -26,14 +26,14 @@ final class EditorDocuments {
     static void show(Activity activity,Runnable beforeOpen){
         List<Entry> values=list(activity);ListView list=new ListView(activity);List<String> labels=new ArrayList<>();
         Runnable names=()->{labels.clear();for(Entry e:values)labels.add((e.pinned?"★ ":"")+e.name);};names.run();ArrayAdapter<String> adapter=new ArrayAdapter<>(activity,android.R.layout.simple_list_item_1,labels);list.setAdapter(adapter);
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("保留的文件").setView(list).setNegativeButton("关闭",null).create();
+        AlertDialog dialog=MaterialDialogs.builder(activity).setTitle("保留的文件").setView(list).setNegativeButton("关闭",null).create();
         list.setOnItemClickListener((p,v,pos,id)->{try{Intent intent=Intent.parseUri(values.get(pos).intent,0);intent.setClass(activity,EditorActivity.class);beforeOpen.run();dialog.dismiss();activity.startActivity(intent);if(activity instanceof EditorActivity)activity.finish();}catch(Exception e){Tasks.showError(activity,e);}});
         DragOrder.install(list,(from,to)->{values.add(to,values.remove((int)from));names.run();adapter.notifyDataSetChanged();save(activity,values);});
         float[] down=new float[2];list.setOnTouchListener((v,event)->{
             if(event.getActionMasked()==MotionEvent.ACTION_DOWN){down[0]=event.getX();down[1]=event.getY();}
             if(event.getActionMasked()==MotionEvent.ACTION_UP&&event.getX()-down[0]>Ui.dp(activity,64)&&Math.abs(event.getY()-down[1])<Ui.dp(activity,32)){
                 int pos=list.pointToPosition((int)down[0],(int)down[1]);if(pos<0)return false;Entry entry=values.get(pos);
-                new AlertDialog.Builder(activity).setTitle(entry.name).setItems(new String[]{entry.pinned?"取消置顶":"置顶","关闭文件"},(d,n)->{
+                MaterialDialogs.builder(activity).setTitle(entry.name).setItems(new String[]{entry.pinned?"取消置顶":"置顶","关闭文件"},(d,n)->{
                     if(n==0){values.remove(entry);Entry changed=new Entry(entry.id,entry.document,entry.name,entry.intent,!entry.pinned);if(changed.pinned)values.add(0,changed);else values.add(changed);}
                     else{values.remove(entry);synchronized(histories){histories.remove(entry.id);}if(activity instanceof EditorActivity editor)editor.releaseRetention(entry.document);}
                     save(activity,values);names.run();adapter.notifyDataSetChanged();

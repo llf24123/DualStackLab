@@ -61,7 +61,7 @@ final class Tasks {
         SafRecovery.RecoveryException recovery = SafRecovery.findRecovery(e);
         if (recovery != null && SafRecovery.enabled(a)) { SafRecovery.showRecovery(a, recovery); return; }
         Throwable shown = recovery != null && recovery.getCause() != null ? recovery.getCause() : e;
-        new AlertDialog.Builder(a).setTitle("操作失败")
+        MaterialDialogs.builder(a).setTitle("操作失败")
                 .setMessage(shown.getMessage() == null ? shown.getClass().getSimpleName() : shown.getMessage())
                 .setPositiveButton("确定", null).show();
     }

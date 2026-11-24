@@ -5,9 +5,11 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.SystemClock;
+import android.os.ParcelFileDescriptor;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import android.widget.ListView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -64,6 +66,71 @@ public class MotionInstrumentedTest {
         SystemClock.sleep(Ui.MOTION_SHORT + 150);
         scenario.onActivity(activity -> assertEquals(Ui.SURFACE, rowColor(row("a.txt"))));
     }
+    @Test public void launcherKeepsBothListsFlushAndRendersEachMaterialsFolder() throws Exception {
+        assertTrue(new File(work, "fixture-folder").mkdir());
+        var appearance = context.getSharedPreferences("appearance", 0);
+        String previous = appearance.getString("mode", null);
+        String previousMaterial = appearance.getString("material", null);
+        var savedIcons=new java.util.EnumMap<ThemeMaterial,IconStyle>(ThemeMaterial.class);
+        for(var material:ThemeMaterial.values())savedIcons.put(material,IconStyle.forMaterial(context,material));
+        var launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        assertNotNull(launch);
+        assertEquals(MainActivity.class.getName(), launch.getComponent().getClassName());
+        try {
+            for (ThemeMaterial material : ThemeMaterial.values()) for (String mode : new String[]{"light", "dark"}) {
+                var options=appearance.edit().putString("mode",mode).putString("material",material.id);
+                IconStyle.write(options,material,IconStyle.FOLLOW);options.commit();
+                scenario = ActivityScenario.launch(launch);
+                await(() -> {
+                    boolean[] ready = {true};
+                    scenario.onActivity(a -> {
+                        for (String side : new String[]{"left", "right"}) {
+                            ListView list = (ListView) get(get(a, side), "list");
+                            ready[0] &= list.getChildAt(1) != null;
+                        }
+                    });
+                    return ready[0];
+                });
+                scenario.onActivity(a -> {
+                    if (material==ThemeMaterial.FROST) {
+                        ViewGroup dock=(ViewGroup)get(a,"actions");
+                        View root=a.getWindow().getDecorView();int[] dockPos=new int[2],rootPos=new int[2];
+                        dock.getLocationOnScreen(dockPos);root.getLocationOnScreen(rootPos);
+                        assertTrue("The glass dock floats clear of both screen edges",dockPos[0]>rootPos[0]
+                                && dockPos[0]+dock.getWidth()<rootPos[0]+root.getWidth());
+                        assertEquals("The floating dock retains every file command",5,dock.getChildCount());
+                    } else {
+                        GradientDrawable toolbar=(GradientDrawable)((View)get(a,"headerHost")).getBackground();
+                        if (material==ThemeMaterial.CLASSIC) assertNotNull(toolbar.getColor());
+                        else { int[] stops=toolbar.getColors();assertNotNull(stops);assertNotEquals(stops[0],stops[stops.length-1]); }
+                    }
+                    for (String side : new String[]{"left", "right"}) {
+                        ViewGroup pane = (ViewGroup) get(a, side);
+                        ListView list = (ListView) get(pane, "list");
+                        int[] paneAt = new int[2], listAt = new int[2];
+                        pane.getLocationOnScreen(paneAt); list.getLocationOnScreen(listAt);
+                        assertEquals("Only the active-pane indicator may precede the list",
+                                Ui.dp(a, 2), listAt[1] - paneAt[1]);
+                        ViewGroup folder = (ViewGroup) list.getChildAt(1);
+                        assertNotNull(findText(folder, "fixture-folder"));
+                        android.widget.ImageView icon=(android.widget.ImageView)get(folder.getTag(),"icon");
+                        GradientDrawable tile=(GradientDrawable)icon.getBackground();
+                        boolean dark=mode.equals("dark");int ink=icon.getImageTintList().getDefaultColor();
+                        if(material==ThemeMaterial.CLASSIC||material==ThemeMaterial.FROST){
+                            int expected=material==ThemeMaterial.CLASSIC?(dark?0xff000000:0xff303030):(dark?0xff48494b:0x00000000);
+                            assertEquals(material.title,expected,tile.getColor().getDefaultColor());
+                            assertEquals(material==ThemeMaterial.FROST&&!dark?material.tones(false).text():android.graphics.Color.WHITE,ink);
+                        }else{int[] fill=tile.getColors();assertNotNull(material.title,fill);assertNotEquals(fill[0],fill[fill.length-1]);}
+                    }
+                });
+                scenario.close(); scenario = null;
+            }
+        } finally {
+            var restore=appearance.edit().putString("mode",previous).putString("material",previousMaterial);
+            savedIcons.forEach((m,s)->IconStyle.write(restore,m,s));restore.commit();
+        }
+    }
+
     @Test public void comfortableDensityEnlargesRowsAndPersists() throws Exception {
         scenario = ActivityScenario.launch(MainActivity.class);
         await(() -> row("a.txt") != null);
@@ -79,6 +146,51 @@ public class MotionInstrumentedTest {
                         ((TextView) findText((ViewGroup) row("a.txt"), "a.txt")).getTextSize(), 1f);
             } finally { activity.getPreferences(0).edit().remove("comfortable").commit(); }
         });
+    }
+
+    @Test public void repeatedSelectionPreservesTheScrolledRowAndOffset() throws Exception {
+        for (int i = 0; i < 240; i++) Files.write(new File(work, "entry-" + i + ".txt").toPath(), new byte[]{65});
+        scenario = ActivityScenario.launch(MainActivity.class);
+        await(() -> row("a.txt") != null);
+        int anchor=80, contentOffset=-12;
+        scenario.onActivity(activity -> ((ListView) get(get(activity, "left"), "list")).setSelectionFromTop(anchor, contentOffset));
+        await(() -> { boolean[] scrolled = {false}; scenario.onActivity(activity -> {
+            ListView list = (ListView) get(get(activity, "left"), "list");
+            View target = list.getChildAt(anchor - list.getFirstVisiblePosition());
+            scrolled[0] = target != null && target.getTop() - list.getListPaddingTop() == contentOffset;
+        }); return scrolled[0]; });
+        int[] drawn = new int[2];String[] key = new String[1];
+        scenario.onActivity(activity -> {
+            ListView list=(ListView)get(get(activity,"left"),"list");
+            drawn[0]=list.getFirstVisiblePosition();drawn[1]=list.getChildAt(0).getTop();
+            key[0]=((FileStore.Node)list.getItemAtPosition(anchor)).key();
+        });
+        for (int i = 0; i < 26; i++) {
+            if (i == 6) graphics(" reset");
+            scenario.onActivity(activity -> {
+                Object pane = get(activity, "left");
+                invoke(pane, "toggle", ((java.util.List<?>) get(pane, "entries")).get(82));
+            });
+            SystemClock.sleep(Ui.MOTION_SHORT + 45L);
+            scenario.onActivity(activity -> {
+                ListView list = (ListView) get(get(activity, "left"), "list");
+                assertEquals(drawn[0],list.getFirstVisiblePosition());assertEquals(drawn[1],list.getChildAt(0).getTop());
+                View target=list.getChildAt(anchor-list.getFirstVisiblePosition());assertNotNull(target);
+                assertEquals(key[0],((FileStore.Node)get(target.getTag(),"node")).key());
+                assertEquals(contentOffset,target.getTop()-list.getListPaddingTop());
+            });
+        }
+        String result = graphics("");
+        for (String line : result.split("\n")) if (line.matches(".*(Total frames rendered|Janky frames|percentile).*"))
+            android.util.Log.i("DualStackMotion", line.trim());
+    }
+
+    private static String graphics(String argument) throws Exception {
+        var automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        try (var input = new ParcelFileDescriptor.AutoCloseInputStream(
+                automation.executeShellCommand("dumpsys gfxinfo com.dualstack.lab" + argument))) {
+            return new String(FileStore.readBytes(input, 1024 * 1024), java.nio.charset.StandardCharsets.UTF_8);
+        }
     }
     private View row(String name) {
         View[] found = {null};

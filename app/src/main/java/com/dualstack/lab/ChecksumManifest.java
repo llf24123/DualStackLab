@@ -180,7 +180,7 @@ final class ChecksumManifest {
             }
             comparison = Ui.text(activity,"支持所选文件夹递归；清单使用相对路径。",13,Ui.MUTED); comparison.setContentDescription("清单比对结果"); body.addView(comparison);
             ScrollView scroll = new ScrollView(activity); scroll.addView(body);
-            dialog = new AlertDialog.Builder(activity).setTitle("批量 SHA256 清单").setView(scroll)
+            dialog = MaterialDialogs.builder(activity).setTitle("批量 SHA256 清单").setView(scroll)
                     .setNeutralButton("复制清单",null).setNegativeButton("比对清单",null).setPositiveButton("关闭",null).create();
             androidx.lifecycle.LifecycleEventObserver observer = (owner,event) -> { if(event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) dialog.dismiss(); };
             if(activity instanceof androidx.lifecycle.LifecycleOwner owner) owner.getLifecycle().addObserver(observer);

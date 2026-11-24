@@ -71,7 +71,7 @@ final class TransferPlan {
                     + "\n\n目标：" + p.existing.path() + "\n" + DirectoryCompare.metadata(p.existing), 14, Ui.TEXT));
             CheckBox all = new CheckBox(activity); all.setText("应用到后续同类冲突"); all.setMinHeight(Ui.dp(activity, 48)); body.addView(all);
             ScrollView scroll = new ScrollView(activity); scroll.addView(body);
-            AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("处理同名项目").setView(scroll)
+            AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("处理同名项目").setView(scroll)
                     .setNegativeButton("取消传输", (d, w) -> cancelled = true).setOnCancelListener(d -> cancelled = true).create();
             if (dirs) button(body, "合并目录（逐项处理内部重名）", "合并", () -> { dialog.dismiss(); if (all.isChecked()) mergeAll = true; merge(p); });
             if (!p.source.directory && !p.existing.directory) button(body, "覆盖同名文件", "覆盖", () -> {

@@ -39,24 +39,36 @@ final class DirectorySheet {
         overlay.setContentDescription("最近与书签面板");
         overlay.setOnApplyWindowInsetsListener((view, insets) -> { resize(); return insets; });
         overlay.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> resize());
-        scrim = new View(activity); scrim.setBackgroundColor(0x66000000);
+        boolean styled=Ui.material!=ThemeMaterial.CLASSIC;
+        scrim = new View(activity); scrim.setBackgroundColor(styled?(Ui.dark?0x78000000:0x420b1520):0x66000000);
         scrim.setOnClickListener(v -> close());
         overlay.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
         showingBookmarks = true;
         body = new SwipeLayout(activity, false, this::close);
         body.setDragCallbacks(() -> { settling = null; body.animate().cancel(); scrim.animate().cancel(); },
                 this::position, commit -> settle(!commit));
-        body.setOrientation(LinearLayout.VERTICAL); body.setBackgroundColor(Ui.SURFACE);
+        body.setOrientation(LinearLayout.VERTICAL);
+        if(styled){
+            int corner=Ui.dp(activity,SettingsDesign.radius(22));
+            android.graphics.drawable.GradientDrawable panel=Ui.material.card(activity,SettingsDesign.card(),SettingsDesign.radius(22));
+            panel.setCornerRadii(new float[]{corner,corner,corner,corner,0,0,0,0});body.setBackground(panel);
+            FrameLayout grip=new FrameLayout(activity);View line=new View(activity);line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            line.setBackground(Ui.background(Ui.blend(SettingsDesign.card(),Ui.MUTED,.45f),Ui.dp(activity,2)));
+            grip.addView(line,new FrameLayout.LayoutParams(Ui.dp(activity,34),Ui.dp(activity,3),Gravity.CENTER));body.addView(grip,lp(-1,14));
+        }else body.setBackgroundColor(Ui.SURFACE);
         LinearLayout tabs = Ui.row(activity);
         recent = Ui.text(activity, "最近", 17, Ui.MUTED); bookmarks = Ui.text(activity, "书签", 17, Ui.MUTED);
         recentLine = new View(activity); bookmarkLine = new View(activity);
-        tabs.addView(tab(recent, recentLine, false), lp(88, 52));
-        tabs.addView(tab(bookmarks, bookmarkLine, true), lp(88, 52));
+        if(styled)tabs.setPadding(Ui.dp(activity,14),0,Ui.dp(activity,8),Ui.dp(activity,5));
+        tabs.addView(tab(recent, recentLine, false), lp(88, styled?48:52));
+        tabs.addView(tab(bookmarks, bookmarkLine, true), lp(88, styled?48:52));
         tabs.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1));
         tabs.addView(Ui.icon(activity, R.drawable.ic_more, "最近与书签菜单", Ui.MUTED, this::menu), lp(48, 52));
-        body.addView(tabs, lp(-1, 52));
+        body.addView(tabs, lp(-1, styled?56:52));
         FrameLayout frame = new FrameLayout(activity);
         list = new ListView(activity); list.setDivider(null); list.setContentDescription("最近与书签列表");
+        if(styled){list.setPadding(Ui.dp(activity,6),Ui.dp(activity,3),Ui.dp(activity,6),0);list.setClipToPadding(false);
+            list.setSelector(SettingsDesign.ripple(activity,Color.TRANSPARENT,SettingsDesign.radius(12)));}
         adapter = new BaseAdapter() {
             public int getCount() { return visible.size(); }
             public Object getItem(int i) { return visible.get(i); }
@@ -64,6 +76,8 @@ final class DirectorySheet {
             public View getView(int i, View convert, ViewGroup parent) {
                 Row row = convert == null ? new Row() : (Row) convert.getTag();
                 DirectoryPlaces.Entry entry = visible.get(i);
+                row.iconBinding.bind(FileIconTheme.kind(entry.path(),entry.directory(),FileIconTheme.EntryPoint.PLACES),false);
+                FileIconTheme.nameWeight(row.title,entry.directory());
                 row.title.setText(entry.label()); row.path.setText((SettingsBackup.needsGrant(activity, entry) ? "需重新授权 · " : "")
                         + (entry.directory() ? "" : "文件 · ") + entry.displayPath());
                 row.row.setContentDescription((entry.directory() ? "目录快捷项 " : "文件书签 ") + entry.label());
@@ -76,7 +90,8 @@ final class DirectorySheet {
         body.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
         body.addView(Ui.line(activity));
         LinearLayout footer = Ui.row(activity); footer.setGravity(Gravity.CENTER);
-        footer.addView(Ui.icon(activity, R.drawable.ic_chevron_down, "收起最近与书签", Ui.MUTED, this::close), lp(64, 52));
+        if(styled)ThemeMaterial.paint(footer,ThemeMaterial.Surface.FOOTER);
+        footer.addView(Ui.icon(activity, R.drawable.ic_chevron_down, "收起最近与书签", styled?Ui.ACCENT:Ui.MUTED, this::close), lp(64, 52));
         body.addView(footer, lp(-1, 52));
         body.setClipToPadding(false); body.setClipChildren(false);
         body.persistentInsets = true;
@@ -187,8 +202,16 @@ final class DirectorySheet {
         LinearLayout tab = Ui.column(activity); label.setGravity(Gravity.CENTER);
         tab.addView(label, new LinearLayout.LayoutParams(-1, 0, 1)); tab.addView(underline, lp(-1, 2));
         tab.setOnClickListener(v -> { showingBookmarks = bookmark; update(); });
-        tab.setContentDescription(bookmark ? "书签标签" : "最近标签"); tab.setBackground(Ui.ripple(Ui.SURFACE));
+        tab.setContentDescription(bookmark ? "书签标签" : "最近标签"); tab.setBackground(Ui.ripple(Ui.SURFACE));tab.setFocusable(true);
         return tab;
+    }
+    private void markTab(TextView label,View line,boolean checked){
+        View tab=(View)label.getParent();tab.setSelected(checked);
+        if(android.os.Build.VERSION.SDK_INT>=30)tab.setStateDescription(checked?"已选中":"未选中");
+        if(Ui.material==ThemeMaterial.CLASSIC){line.setBackgroundColor(checked?0xff4b9ece:Color.TRANSPARENT);return;}
+        line.setVisibility(View.GONE);label.setTextColor(checked?Ui.ACCENT:Ui.MUTED);
+        android.graphics.drawable.GradientDrawable fill=checked?Ui.material.card(activity,Ui.TINT,SettingsDesign.radius(18)):Ui.background(Color.TRANSPARENT,0);
+        tab.setBackground(fill);tab.setForeground(SettingsDesign.ripple(activity,Color.TRANSPARENT,SettingsDesign.radius(18)));
     }
     private void update() {
         visible.clear(); visible.addAll(places.entries(showingBookmarks)); adapter.notifyDataSetChanged();
@@ -197,14 +220,13 @@ final class DirectorySheet {
         bookmarks.setTextColor(showingBookmarks ? Ui.TEXT : Ui.MUTED);
         recent.setTypeface(null, showingBookmarks ? android.graphics.Typeface.NORMAL : android.graphics.Typeface.BOLD);
         bookmarks.setTypeface(null, showingBookmarks ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
-        recentLine.setBackgroundColor(showingBookmarks ? Color.TRANSPARENT : 0xff4b9ece);
-        bookmarkLine.setBackgroundColor(showingBookmarks ? 0xff4b9ece : Color.TRANSPARENT);
+        markTab(recent,recentLine,!showingBookmarks);markTab(bookmarks,bookmarkLine,showingBookmarks);
     }
     private void menu() {
-        new AlertDialog.Builder(activity).setItems(new String[]{"添加当前目录到书签", "清空最近目录", "清空书签"},
+        MaterialDialogs.builder(activity).setItems(new String[]{"添加当前目录到书签", "清空最近目录", "清空书签"},
                 (d, which) -> {
                     if (which == 0) { places.bookmark(DirectoryPlaces.Entry.from(current)); showingBookmarks = true; update(); }
-                    else new AlertDialog.Builder(activity).setTitle(which == 1 ? "清空最近目录？" : "清空全部书签？")
+                    else MaterialDialogs.builder(activity).setTitle(which == 1 ? "清空最近目录？" : "清空全部书签？")
                             .setNegativeButton("取消", null).setPositiveButton("清空", (a, b) -> {
                                 places.clear(which == 2); update();
                             }).show();
@@ -214,7 +236,7 @@ final class DirectorySheet {
         String[] choices = showingBookmarks ? new String[]{"重命名书签", "上移", "下移", "删除书签"}
                 : new String[]{"添加到书签", "移除最近记录"};
         boolean bookmark = showingBookmarks;
-        new AlertDialog.Builder(activity).setTitle(entry.label()).setItems(choices, (d, which) -> {
+        MaterialDialogs.builder(activity).setTitle(entry.label()).setItems(choices, (d, which) -> {
             if (!bookmark) {
                 if (which == 0) places.bookmark(entry); else places.remove(false, entry.key());
             } else if (which == 0) { rename(entry); return; }
@@ -225,7 +247,7 @@ final class DirectorySheet {
     }
     private void rename(DirectoryPlaces.Entry entry) {
         EditText name = Ui.input(activity, "书签名称"); name.setText(entry.label());
-        AlertDialog rename = new AlertDialog.Builder(activity).setTitle("重命名书签").setView(name)
+        AlertDialog rename = MaterialDialogs.builder(activity).setTitle("重命名书签").setView(name)
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
         rename.setOnShowListener(v -> rename.getButton(-1).setOnClickListener(w -> {
             String value = name.getText().toString().trim();
@@ -239,11 +261,11 @@ final class DirectorySheet {
     private final class Row {
         final LinearLayout row = Ui.row(activity);
         final TextView title = Ui.single(activity, "", 16, Ui.TEXT), path = Ui.single(activity, "", 11, Ui.MUTED);
+        final ImageView icon = Ui.image(activity, R.drawable.ic_folder, Color.WHITE);
+        final FileIconTheme.Binding iconBinding = new FileIconTheme.Binding(icon,new android.graphics.drawable.GradientDrawable(),7,4);
         Row() {
             row.setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 12), 0);
             row.setLayoutParams(new AbsListView.LayoutParams(-1, Ui.dp(activity, 60)));
-            ImageView icon = Ui.image(activity, R.drawable.ic_folder, Color.WHITE);
-            icon.setBackground(Ui.background(Ui.ICON_BG, Ui.dp(activity, 4))); icon.setPadding(Ui.dp(activity, 7), Ui.dp(activity, 7), Ui.dp(activity, 7), Ui.dp(activity, 7));
             row.addView(icon, lp(36, 36));
             LinearLayout text = Ui.column(activity); text.setPadding(Ui.dp(activity, 12), 0, 0, 0);
             text.addView(title, lp(-1, 25)); text.addView(path, lp(-1, 18));

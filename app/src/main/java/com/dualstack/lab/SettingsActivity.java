@@ -24,6 +24,7 @@ public class SettingsActivity extends LabActivity {
     private EditText search;
     private TextView toolbarTitle;
     private boolean changingSearch;
+    private final Runnable renderSearch = () -> renderAt(0, 0);
     private int renderGeneration;
     private final Map<String, Integer> positions = new HashMap<>();
     private final List<Runnable> refreshers = new ArrayList<>();
@@ -88,7 +89,8 @@ public class SettingsActivity extends LabActivity {
                 if (changingSearch) return;
                 query=s.toString();
                 if(!isSearching()&&!query.isEmpty()){rememberPosition();setSearching(true);}
-                renderAt(0, 0);
+                content.removeCallbacks(renderSearch);
+                content.postDelayed(renderSearch, 90);
             }
             public void afterTextChanged(Editable e){}
         });
@@ -139,11 +141,16 @@ public class SettingsActivity extends LabActivity {
                 () -> prefs().getString("startup-"+side,"home").equals("last") ? "上次路径" : "首页",
                 () -> choice("启动路径",new String[]{"首页","上次路径"},prefs().getString("startup-"+side,"home").equals("last")?1:0,
                         n -> prefs().edit().putString("startup-"+side,n==0?"home":"last").apply()));
-        add("启动","恢复默认首页",()->"左右窗口回到内部存储",()->new AlertDialog.Builder(this).setTitle("恢复默认首页？")
+        add("启动","恢复默认首页",()->"左右窗口回到内部存储",()->MaterialDialogs.builder(this).setTitle("恢复默认首页？")
                 .setNegativeButton("取消",null).setPositiveButton("恢复",(d,n)->{main().edit().remove("home-left").remove("home-right").apply();render();}).show());
-        add("外观","主题",()->Map.of("light","浅色","dark","深色","system","跟随系统").get(Ui.themeMode(this)),()->Ui.chooseTheme(this));
-        add("外观","主题颜色",()->new String[]{"墨绿","蓝色","紫色","茶色","石墨"}[Math.max(0,Math.min(4,prefs().getInt("accent",0)))],
-                ()->choice("主题颜色",new String[]{"墨绿","蓝色","紫色","茶色","石墨"},prefs().getInt("accent",0),n->{prefs().edit().putInt("accent",n).apply();recreate();}));
+        add("外观","主题材质",()->ThemeMaterial.current(this).title+" · "+ThemePicker.modeLabel(Ui.themeMode(this)),()->Ui.chooseTheme(this));
+        add("外观","文件图标样式",()->{
+            ThemeMaterial m=ThemeMaterial.current(this);
+            return m.title+" · "+(m==ThemeMaterial.CLASSIC?"固定使用原版图标":IconStyle.forMaterial(this,m).title);
+        },()->ThemePicker.showIcons(this));
+        String[] accents={"跟随材质","墨绿","蓝色","紫色","茶色","石墨"};
+        add("外观","主题颜色",()->accents[Ui.accentIndex+1],()->choice("主题颜色",accents,Ui.accentIndex+1,n->{
+            var edit=prefs().edit();if(n==0)edit.remove("accent");else edit.putInt("accent",n-1);edit.apply();applyAppearance();}));
         add("外观","列表密度",()->main().getBoolean("comfortable",false)?"舒适":"紧凑",()->choice("列表密度",new String[]{"紧凑","舒适"},main().getBoolean("comfortable",false)?1:0,n->main().edit().putBoolean("comfortable",n==1).apply()));
         add("外观","文件名最大行数",()->FileListDisplay.lines(this)+" 行",()->choice("文件名最大行数",new String[]{"1 行","2 行","3 行","4 行","5 行","6 行","7 行","8 行"},FileListDisplay.lines(this)-1,n->prefs().edit().putInt("name-lines",n+1).apply()));
         toggle("外观","显示时间秒数","文件列表时间精确到秒","seconds",false);
@@ -197,6 +204,7 @@ public class SettingsActivity extends LabActivity {
         renderAt(scroll.getScrollY(), 0);
     }
     private void renderAt(int y, int direction) {
+        content.removeCallbacks(renderSearch);
         int generation=++renderGeneration;
         content.animate().cancel();content.setAlpha(1f);content.setTranslationX(0f);
         content.removeAllViews();refreshers.clear();
@@ -206,11 +214,6 @@ public class SettingsActivity extends LabActivity {
         scroll.post(()->{if(generation!=renderGeneration)return;scroll.scrollTo(0,y);if(direction!=0)SettingsDesign.enter(content,direction);});
     }
     private void renderHome() {
-        TextView headline=Ui.text(this,"按你的习惯",28,Ui.TEXT);
-        headline.setTypeface(null,android.graphics.Typeface.BOLD);
-        headline.setPadding(Ui.dp(this,4),Ui.dp(this,10),0,Ui.dp(this,8));content.addView(headline);
-        TextView note=Ui.text(this,"管理外观、文件与常用工具",14,Ui.MUTED);
-        note.setPadding(Ui.dp(this,4),0,0,Ui.dp(this,22));content.addView(note);
         LinearLayout appearance=SettingsDesign.card(this);
         appearance.addView(categoryRow(CATEGORIES[0]));
         LinearLayout themes=Ui.row(this);themes.setGravity(Gravity.TOP);
@@ -229,10 +232,17 @@ public class SettingsActivity extends LabActivity {
             option.setMinimumHeight(Ui.dp(this,80));option.setFocusable(true);option.setSelected(selected);
             option.setContentDescription("主题："+names[n]);
             if(android.os.Build.VERSION.SDK_INT>=30)option.setStateDescription(selected?"已选中":"未选中");
-            option.setOnClickListener(v->{if(!Ui.themeMode(this).equals(mode)){getSharedPreferences("appearance",0).edit().putString("mode",mode).apply();recreate();}});
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);p.leftMargin=Ui.dp(this,3);p.rightMargin=Ui.dp(this,3);themes.addView(option,p);
+            option.setOnClickListener(v->{if(!Ui.themeMode(this).equals(mode)){getSharedPreferences("appearance",0).edit().putString("mode",mode).apply();applyAppearance();}});
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=Ui.dp(this,3);p.rightMargin=Ui.dp(this,3);themes.addView(option,p);
         }
-        appearance.addView(themes);content.addView(appearance);
+        appearance.addView(themes);
+        if(Ui.material!=ThemeMaterial.CLASSIC){
+            SettingsDesign.separator(appearance,16);LinearLayout style=Ui.row(this);style.setPadding(Ui.dp(this,18),0,Ui.dp(this,16),0);
+            style.setMinimumHeight(Ui.dp(this,48));style.addView(Ui.text(this,"主题外观",14,Ui.TEXT),new LinearLayout.LayoutParams(0,-2,1));
+            TextView value=Ui.text(this,Ui.material.title,14,Ui.ACCENT);style.addView(value);style.addView(SettingsDesign.chevron(this),new LinearLayout.LayoutParams(Ui.dp(this,22),Ui.dp(this,19)));
+            style.setBackground(SettingsDesign.ripple(this,Color.TRANSPARENT,0));style.setContentDescription("选择主题外观，"+Ui.material.title);style.setFocusable(true);style.setOnClickListener(v->Ui.chooseTheme(this));appearance.addView(style);
+        }
+        content.addView(appearance);
         content.addView(SettingsDesign.label(this,"管理与浏览"));
         categoryCard(1,4);
         content.addView(SettingsDesign.label(this,"工具与数据"));
@@ -240,11 +250,12 @@ public class SettingsActivity extends LabActivity {
     }
     private View themePreview(String mode) {
         LinearLayout sample=Ui.row(this);sample.setClipToOutline(true);sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        sample.setBackground(Ui.background(mode.equals("dark")?0xff161c1c:0xffe5ecea,Ui.dp(this,6)));
+        sample.setBackground(Ui.background(Ui.material.tones(mode.equals("dark")).line(),Ui.dp(this,6)));
         for(int i=0;i<2;i++){
             boolean dark=mode.equals("dark")||(mode.equals("system")&&i==1);
-            LinearLayout pane=Ui.column(this);pane.setPadding(Ui.dp(this,4),Ui.dp(this,5),Ui.dp(this,4),Ui.dp(this,3));pane.setBackgroundColor(dark?0xff232b2b:Color.WHITE);
-            for(int j=0;j<3;j++){View line=new View(this);line.setBackgroundColor(j==0?Ui.ACCENT:dark?0xff52615e:0xffd6e0dc);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(j==1?Ui.dp(this,10):-1,Ui.dp(this,3));p.bottomMargin=Ui.dp(this,4);pane.addView(line,p);}
+            ThemeMaterial.Tones tones=Ui.material.tones(dark);
+            LinearLayout pane=Ui.column(this);pane.setPadding(Ui.dp(this,4),Ui.dp(this,5),Ui.dp(this,4),Ui.dp(this,3));pane.setBackgroundColor(Ui.material==ThemeMaterial.CLASSIC?(dark?0xff232b2b:Color.WHITE):tones.surface());
+            for(int j=0;j<3;j++){View line=new View(this);line.setBackgroundColor(j==0?Ui.material.accent(dark,Ui.accentIndex):Ui.material==ThemeMaterial.CLASSIC?(dark?0xff52615e:0xffd6e0dc):tones.line());LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(j==1?Ui.dp(this,10):-1,Ui.dp(this,3));p.bottomMargin=Ui.dp(this,4);pane.addView(line,p);}
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);p.setMargins(Ui.dp(this,1),Ui.dp(this,1),Ui.dp(this,1),Ui.dp(this,1));sample.addView(pane,p);
         }return sample;
     }
@@ -263,7 +274,7 @@ public class SettingsActivity extends LabActivity {
         TextView title=Ui.text(this,category.title,16,Ui.TEXT);title.setTypeface(null,android.graphics.Typeface.BOLD);labels.addView(title);
         TextView detail=Ui.text(this,category.detail,12,Ui.MUTED);detail.setPadding(0,Ui.dp(this,5),0,0);detail.setLineSpacing(Ui.dp(this,2),1f);labels.addView(detail);
         row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));row.addView(SettingsDesign.chevron(this),new LinearLayout.LayoutParams(Ui.dp(this,18),Ui.dp(this,24)));
-        row.setBackground(SettingsDesign.ripple(this,SettingsDesign.card(),0));row.setContentDescription("设置分类："+category.title);row.setFocusable(true);row.setOnClickListener(v->openCategory(category));
+        row.setBackground(SettingsDesign.ripple(this,Color.TRANSPARENT,0));row.setContentDescription("设置分类："+category.title);row.setFocusable(true);row.setOnClickListener(v->openCategory(category));
         return row;
     }
     private void renderSettings() {
@@ -282,7 +293,9 @@ public class SettingsActivity extends LabActivity {
             String summary=Objects.toString(item.summary.get(),"");
             if(isSearching()){
                 Category category=category(item.group);
-                if(!(item.title+" "+summary+" "+item.group+" "+category.title).toLowerCase(Locale.ROOT).contains(filter))continue;
+                String keywords=item.title.equals("主题材质")?" 经典 潮汐渐变 雾面玻璃 毛玻璃 暖纸 浅色 深色 跟随系统":
+                        item.title.equals("文件图标样式")?" 文件夹 目录图标 线框 轮廓 色块 双色 跟随主题 原版":"";
+                if(!(item.title+" "+summary+" "+item.group+" "+category.title+keywords).toLowerCase(Locale.ROOT).contains(filter))continue;
             }else if(!selectedGroup.equals(item.group))continue;
             String section=isSearching()?category(item.group).title:sectionFor(item);
             sections.computeIfAbsent(section,key->new ArrayList<>()).add(item);count++;
@@ -298,7 +311,7 @@ public class SettingsActivity extends LabActivity {
     private String sectionFor(Row item) {
         return switch(item.group){
             case "启动" -> item.title.contains("路径")||item.title.contains("首页")?"启动目录":"访问权限";
-            case "外观" -> item.title.startsWith("主题")?"主题配色":item.title.equals("界面动画")?"交互反馈":"文件列表";
+            case "外观" -> item.title.startsWith("主题")||item.title.equals("文件图标样式")?"主题配色":item.title.equals("界面动画")?"交互反馈":"文件列表";
             case "文件管理" -> Set.of("公共数据目录","保留文件时间").contains(item.title)?"存储与保存":"浏览与打开";
             case "书签与底部工具栏" -> item.title.contains("上滑")?"底部手势":"书签排列";
             case "文本编辑器" -> editorSection(item);
@@ -314,7 +327,7 @@ public class SettingsActivity extends LabActivity {
     }
     private View settingRow(Row item) {
         String summary=Objects.toString(item.summary.get(),"");
-        LinearLayout row=Ui.row(this);row.setPadding(Ui.dp(this,16),Ui.dp(this,15),Ui.dp(this,16),Ui.dp(this,15));row.setMinimumHeight(Ui.dp(this,62));row.setBackground(SettingsDesign.ripple(this,SettingsDesign.card(),0));
+        LinearLayout row=Ui.row(this);row.setPadding(Ui.dp(this,16),Ui.dp(this,15),Ui.dp(this,16),Ui.dp(this,15));row.setMinimumHeight(Ui.dp(this,62));row.setBackground(SettingsDesign.ripple(this,Color.TRANSPARENT,0));
         LinearLayout labels=Ui.column(this);labels.setPadding(0,0,Ui.dp(this,14),0);TextView title=Ui.text(this,item.title,15,Ui.TEXT);labels.addView(title);
         TextView detail=Ui.text(this,summary,12,Ui.MUTED);detail.setPadding(0,Ui.dp(this,5),0,0);detail.setLineSpacing(Ui.dp(this,2),1f);detail.setVisibility(summary.isEmpty()?View.GONE:View.VISIBLE);labels.addView(detail);row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
         refreshers.add(()->{String updated=Objects.toString(item.summary.get(),"");detail.setText(updated);detail.setVisibility(updated.isEmpty()?View.GONE:View.VISIBLE);row.setContentDescription(item.title+(updated.isEmpty()?"":"，"+updated));});
@@ -322,8 +335,8 @@ public class SettingsActivity extends LabActivity {
             boolean isEditor=item.key.startsWith("editor:");SharedPreferences values=isEditor?editor():prefs();String key=isEditor?item.key.substring(7):item.key;
             Switch toggle=new Switch(this);toggle.setChecked(values.getBoolean(key,item.fallback));toggle.setClickable(false);toggle.setFocusable(false);toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             int[][] states={new int[]{android.R.attr.state_checked},new int[]{}};
-            toggle.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{Ui.ACCENT,Ui.dark?0xffc5d0cc:Color.WHITE}));
-            toggle.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{SettingsDesign.blend(SettingsDesign.card(),Ui.ACCENT,.36f),Ui.dark?0xff52615d:0xffcbd6d2}));
+            toggle.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{Ui.ACCENT,Ui.material==ThemeMaterial.CLASSIC?(Ui.dark?0xffc5d0cc:Color.WHITE):Ui.dark?Ui.MUTED:Ui.SURFACE}));
+            toggle.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{SettingsDesign.blend(SettingsDesign.card(),Ui.ACCENT,.36f),Ui.material==ThemeMaterial.CLASSIC?(Ui.dark?0xff52615d:0xffcbd6d2):Ui.LINE}));
             row.addView(toggle);
             Runnable refresh=()->{toggle.setChecked(values.getBoolean(key,item.fallback));if(android.os.Build.VERSION.SDK_INT>=30)row.setStateDescription(toggle.isChecked()?"开启":"关闭");};refreshers.add(refresh);
             row.setOnClickListener(v->{boolean enabled=!values.getBoolean(key,item.fallback);values.edit().putBoolean(key,enabled).apply();if(key.equals("root"))RootAccess.setAutomatic(enabled);refresh.run();Ui.configure(this);if(!Ui.motionEnabled()){content.animate().cancel();content.setAlpha(1f);content.setTranslationX(0f);}});refresh.run();
@@ -341,17 +354,22 @@ public class SettingsActivity extends LabActivity {
         TextView description=Ui.text(this,detail,13,Ui.MUTED);description.setGravity(Gravity.CENTER);description.setLineSpacing(Ui.dp(this,3),1f);empty.addView(description);content.addView(empty);
     }
     private void styleChrome() {
-        int background=SettingsDesign.page();body.setBackgroundColor(background);toolbar.setBackgroundColor(background);body.getChildAt(0).setBackgroundColor(background);
-        toolbarTitle.setTextColor(Ui.TEXT);
-        for(int n=0;n<toolbar.getChildCount();n++)if(toolbar.getChildAt(n) instanceof ImageView icon)icon.setImageTintList(android.content.res.ColorStateList.valueOf(Ui.TEXT));
-        search.setBackground(Ui.background(SettingsDesign.card(),Ui.dp(this,14)));search.setTextColor(Ui.TEXT);search.setHintTextColor(Ui.MUTED);
-        getWindow().setStatusBarColor(background);getWindow().setNavigationBarColor(background);
-        getWindow().getDecorView().setSystemUiVisibility(Ui.dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        SettingsDesign.chrome(this,body,toolbar);
+        search.setBackground(Ui.material==ThemeMaterial.CLASSIC?Ui.background(SettingsDesign.card(),Ui.dp(this,14)):Ui.material.card(this,SettingsDesign.card(),SettingsDesign.radius(14)));search.setTextColor(Ui.TEXT);search.setHintTextColor(Ui.MUTED);
     }
-    private void choice(String title,String[] values,int selected,java.util.function.IntConsumer action) { hideKeyboard(); new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,n)->{action.accept(n);d.dismiss();render();}).setNegativeButton("取消",null).show(); }
+    private void choice(String title,String[] values,int selected,java.util.function.IntConsumer action) { hideKeyboard(); MaterialDialogs.builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,n)->{action.accept(n);d.dismiss();render();}).setNegativeButton("取消",null).show(); }
     private void hideKeyboard() { View focus=getCurrentFocus();if(focus!=null){((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();} }
-    private void number(String title,int min,int max,int value,java.util.function.IntConsumer action) { LinearLayout body=Ui.column(this);TextView label=Ui.text(this,Integer.toString(value),18,Ui.TEXT);body.addView(label);SeekBar bar=new SeekBar(this);bar.setMax(max-min);bar.setProgress(value-min);bar.setMinimumHeight(Ui.dp(this,48));body.addView(bar);bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int p,boolean u){label.setText(Integer.toString(min+p));}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});new AlertDialog.Builder(this).setTitle(title).setView(body).setNegativeButton("取消",null).setPositiveButton("保存",(d,n)->{action.accept(min+bar.getProgress());render();}).show(); }
-    private void dateFormat(){EditText input=Ui.input(this,"yyyy-MM-dd HH:mm:ss");input.setText(prefs().getString("date-format","yyyy-MM-dd HH:mm:ss"));AlertDialog dialog=new AlertDialog.Builder(this).setTitle("日期时间格式").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",null).create();dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{String value=input.getText().toString().trim();try{if(value.isEmpty()||value.length()>80)throw new IllegalArgumentException();new SimpleDateFormat(value,Locale.CHINA).format(new Date());prefs().edit().putString("date-format",value).apply();dialog.dismiss();render();}catch(IllegalArgumentException e){input.setError("日期格式无效，例如 yyyy-MM-dd HH:mm:ss");}}));dialog.show();}
+    private void number(String title,int min,int max,int value,java.util.function.IntConsumer action) {
+        AlertDialog.Builder dialog=MaterialDialogs.builder(this);
+        android.content.Context c=SettingsDesign.themed()?dialog.getContext():this;
+        LinearLayout body=SettingsDesign.themed()?SettingsDesign.form(c):Ui.column(c);
+        TextView label=Ui.text(c,Integer.toString(value),18,SettingsDesign.themed()?Ui.ACCENT:Ui.TEXT);
+        if(SettingsDesign.themed()){label.setGravity(Gravity.CENTER);label.setTypeface(null,android.graphics.Typeface.BOLD);}
+        body.addView(label);SeekBar bar=SettingsDesign.slider(c,title);bar.setMax(max-min);bar.setProgress(value-min);body.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int p,boolean u){label.setText(Integer.toString(min+p));}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
+        dialog.setTitle(title).setView(body).setNegativeButton("取消",null).setPositiveButton("保存",(d,n)->{action.accept(min+bar.getProgress());render();}).show();
+    }
+    private void dateFormat(){EditText input=Ui.input(this,"yyyy-MM-dd HH:mm:ss");input.setText(prefs().getString("date-format","yyyy-MM-dd HH:mm:ss"));AlertDialog dialog=MaterialDialogs.builder(this).setTitle("日期时间格式").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",null).create();dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{String value=input.getText().toString().trim();try{if(value.isEmpty()||value.length()>80)throw new IllegalArgumentException();new SimpleDateFormat(value,Locale.CHINA).format(new Date());prefs().edit().putString("date-format",value).apply();dialog.dismiss();render();}catch(IllegalArgumentException e){input.setError("日期格式无效，例如 yyyy-MM-dd HH:mm:ss");}}));dialog.show();}
     private void refreshValues(){for(Runnable update:refreshers)update.run();}
     private void authorizeDirectory(){
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -360,7 +378,7 @@ public class SettingsActivity extends LabActivity {
     }
     @Override protected void onResume(){super.onResume();if(content!=null)refreshValues();}
     @Override protected void onPaletteChanged(){if(content!=null){styleChrome();render();}}
-    @Override protected void onDestroy(){renderGeneration++;if(content!=null)content.animate().cancel();super.onDestroy();}
+    @Override protected void onDestroy(){renderGeneration++;if(content!=null){content.removeCallbacks(renderSearch);content.animate().cancel();}super.onDestroy();}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused&&content!=null)refreshValues();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);

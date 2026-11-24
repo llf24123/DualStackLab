@@ -73,7 +73,7 @@ public class ArchiveToolsActivity extends LabActivity {
     }
     private int dp(int value){return Ui.dp(this,value);}
     private LinearLayout card(String title,String detail){
-        LinearLayout card=Ui.column(this);cards.add(card);card.setPadding(dp(16),dp(16),dp(16),dp(12));card.setBackground(Ui.background(Ui.dark?0xff232b2b:Color.WHITE,dp(18)));
+        LinearLayout card=Ui.column(this);cards.add(card);card.setPadding(dp(16),dp(16),dp(16),dp(12));styleCard(card);
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(12);controls.addView(card,params);
         TextView heading=Ui.text(this,title,17,Ui.TEXT);heading.setTypeface(null,android.graphics.Typeface.BOLD);card.addView(heading);
         TextView summary=Ui.text(this,detail,12,Ui.MUTED);summary.setPadding(0,dp(7),0,dp(10));card.addView(summary);return card;
@@ -93,17 +93,17 @@ public class ArchiveToolsActivity extends LabActivity {
         if(signed==null){save.run();return;}
         boolean apk=signed.name.toLowerCase(Locale.ROOT).endsWith(".apk");
         String detail=apk?"修改 "+signed.name+" 的 ZIP 注释会改变 APK v2/v3 签名覆盖的数据；使用这些签名的安装包将无法通过原签名校验，需要重新签名。":"修改 "+signed.name+" 会改变容器文件的字节和摘要。对签名的影响取决于签名方式，本操作不会重新签名。";
-        new AlertDialog.Builder(this).setTitle("确认修改应用包注释").setMessage(detail).setNegativeButton("取消",null).setPositiveButton("修改并保存",(d,n)->save.run()).show();
+        MaterialDialogs.builder(this).setTitle("确认修改应用包注释").setMessage(detail).setNegativeButton("取消",null).setPositiveButton("修改并保存",(d,n)->save.run()).show();
     }
     private void askVerify(){
         if(!tools.encrypted){verify(new char[0]);return;}
         EditText password=Ui.input(this,"ZIP 密码");password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this).setTitle("输入 ZIP 密码").setView(password).setNegativeButton("取消",null).setPositiveButton("校验",(d,n)->verify(password.getText().toString().toCharArray())).show();
+        MaterialDialogs.builder(this).setTitle("输入 ZIP 密码").setView(password).setNegativeButton("取消",null).setPositiveButton("校验",(d,n)->verify(password.getText().toString().toCharArray())).show();
     }
     private void verify(char[] password){execute("读取并校验",()->{try{return tools.verify(password,progress.cancelled::get,this::updateProgress).text();}finally{Arrays.fill(password,'\0');}});}
     private void askMerge(){
         EditText name=Ui.input(this,"合并后的文件名.zip");String original=tools.source.name;int dot=original.lastIndexOf('.');name.setText((dot>0?original.substring(0,dot):original)+"-merged.zip");
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("合并 ZIP 分卷").setView(name).setNegativeButton("取消",null).setNeutralButton("选择目录",null).setPositiveButton("保存到原目录",null).create();
+        AlertDialog dialog=MaterialDialogs.builder(this).setTitle("合并 ZIP 分卷").setView(name).setNegativeButton("取消",null).setNeutralButton("选择目录",null).setPositiveButton("保存到原目录",null).create();
         dialog.setOnShowListener(d->{
             dialog.getButton(-1).setEnabled(tools.store.parent(tools.source)!=null&&tools.store.parent(tools.source).container==null);
             dialog.getButton(-1).setOnClickListener(v->{if(!validName(name))return;dialog.dismiss();merge(tools.store.parent(tools.source),pendingName);});
@@ -152,6 +152,7 @@ public class ArchiveToolsActivity extends LabActivity {
         state.putBoolean("comment-present",screenState.hasDraft);state.putString("comment-draft",screenState.draft);state.putString("report",screenState.report);state.putString("status",screenState.status);
         state.putInt("scroll",screenState.scroll);state.putInt("selection-start",screenState.selectionStart);state.putInt("selection-end",screenState.selectionEnd);
     }
-    @Override protected void onPaletteChanged(){for(LinearLayout card:cards)card.setBackground(Ui.background(Ui.dark?0xff232b2b:Color.WHITE,dp(18)));}
+    private void styleCard(View card){ToolAppearance.card(card,Ui.dark?0xff232b2b:Color.WHITE,18,18);}
+    @Override protected void onPaletteChanged(){for(LinearLayout card:cards)styleCard(card);}
     @Override protected void onDestroy(){rememberScreen();generation++;progress.cancelled.set(true);ArchiveTools closing=tools;if(closing!=null)Tasks.IO.execute(closing::close);super.onDestroy();}
 }

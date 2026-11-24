@@ -102,7 +102,7 @@ final class RenameJournal {
     static void offerPending(Activity activity) {
         Tasks.run(activity, () -> pending(activity), records -> {
             if (records.isEmpty()) return;
-            new AlertDialog.Builder(activity).setTitle("发现未完成的批量重命名")
+            MaterialDialogs.builder(activity).setTitle("发现未完成的批量重命名")
                     .setMessage("有 " + records.size() + " 次操作留下恢复记录，可以恢复文件原名。")
                     .setNegativeButton("稍后", null).setPositiveButton("恢复原名", (d, w) -> {
                         Tasks.run(activity, Tasks.FILES, () -> {

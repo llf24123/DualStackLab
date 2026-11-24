@@ -33,6 +33,7 @@ public class InstalledAppsActivity extends LabActivity {
     private EditText query;
     private ListView list;
     private BaseAdapter adapter;
+    private FrameLayout frame;
     private SwipeRefreshLayout refresh;
     private TextView empty;
     private int selectedTab, sort, generation;
@@ -49,20 +50,20 @@ public class InstalledAppsActivity extends LabActivity {
         }), lp(48, 52));
         toolbar.addView(Ui.icon(this, R.drawable.ic_more, "应用列表菜单", Color.WHITE, this::menu), lp(48, 52));
         body.addView(toolbar, lp(-1, 52));
-        LinearLayout modes = Ui.row(this); modes.setBackgroundColor(Ui.INK);
+        LinearLayout modes = Ui.row(this); ThemeMaterial.paint(modes,ThemeMaterial.Surface.HEADER);
         for (int i = 0; i < 2; i++) {
             int index = i; LinearLayout section = Ui.column(this);
             tabs[i] = Ui.text(this, i == 0 ? "用户应用" : "系统应用", 16, Color.WHITE);
             tabs[i].setGravity(Gravity.CENTER); tabs[i].setTypeface(null, Typeface.BOLD);
             tabs[i].setContentDescription(i == 0 ? "用户应用标签" : "系统应用标签");
-            tabs[i].setBackground(Ui.ripple(Ui.INK)); tabs[i].setOnClickListener(v -> { selectedTab = index; apply(); });
+            tabs[i].setBackground(Ui.ripple(Color.TRANSPARENT)); tabs[i].setOnClickListener(v -> { selectedTab = index; apply(); });
             section.addView(tabs[i], lp(-1, 48)); indicators[i] = new View(this);
             section.addView(indicators[i], lp(-1, 2)); modes.addView(section, new LinearLayout.LayoutParams(0, -2, 1));
         }
         body.addView(modes);
         query = Ui.input(this, "名称 / 包名"); query.setContentDescription("应用搜索输入"); query.setVisibility(View.GONE);
         body.addView(query); MainActivity.watch(query, this::apply);
-        FrameLayout frame = new FrameLayout(this); frame.setBackgroundColor(Ui.PANEL);
+        frame = new FrameLayout(this); updatePage();
         list = new ListView(this); list.setDivider(null); list.setContentDescription("已安装应用列表");
         list.setClipToPadding(false); list.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
         adapter = new BaseAdapter() {
@@ -71,7 +72,7 @@ public class InstalledAppsActivity extends LabActivity {
             public long getItemId(int n) { return getItem(n).name().hashCode(); }
             public View getView(int n, View reuse, ViewGroup parent) {
                 App app = getItem(n); AppRow row = reuse == null ? new AppRow() : (AppRow) reuse.getTag();
-                row.key = app.name(); row.card.setBackground(Ui.background(Ui.SURFACE, Ui.dp(InstalledAppsActivity.this, 4)));
+                row.key = app.name(); row.styleCard();
                 row.title.setText(app.label); row.meta.setText(app.version() + "  " + FileStore.size(app.bytes)); row.pkg.setText(app.name());
                 row.outer.setContentDescription("应用 " + app.name());
                 Drawable icon = icons.get(app.name());
@@ -108,6 +109,12 @@ public class InstalledAppsActivity extends LabActivity {
         final TextView meta = Ui.single(InstalledAppsActivity.this, "", 14, Ui.MUTED);
         final TextView pkg = Ui.single(InstalledAppsActivity.this, "", 14, Ui.MUTED);
         String key;
+        ThemeMaterial material;
+        boolean dark;
+        void styleCard() {
+            if(material==Ui.material && dark==Ui.dark)return;
+            material=Ui.material;dark=Ui.dark;ToolAppearance.card(card,Ui.SURFACE,4,8);
+        }
         AppRow() {
             outer.setTag(this); outer.setPadding(Ui.dp(InstalledAppsActivity.this, 8), Ui.dp(InstalledAppsActivity.this, 6),
                     Ui.dp(InstalledAppsActivity.this, 8), Ui.dp(InstalledAppsActivity.this, 6));
@@ -155,12 +162,13 @@ public class InstalledAppsActivity extends LabActivity {
                     : sort == 2 ? Long.compare(b.bytes, a.bytes) : 0;
             return compared != 0 ? compared : collator.compare(a.label, b.label);
         });
-        for (int i = 0; i < 2; i++) { tabs[i].setSelected(i == selectedTab); indicators[i].setBackgroundColor(i == selectedTab ? 0xff54a8d5 : Ui.INK); }
+        int marker=ToolAppearance.classic()?0xff54a8d5:Ui.blend(Ui.ACCENT,Color.WHITE,Ui.dark?.10f:.64f);
+        for (int i = 0; i < 2; i++) { tabs[i].setSelected(i == selectedTab); indicators[i].setBackgroundColor(i == selectedTab ? marker : Color.TRANSPARENT); }
         empty.setText(all.isEmpty() ? "暂无应用" : "没有匹配应用"); adapter.notifyDataSetChanged();
     }
     private void menu() {
-        new AlertDialog.Builder(this).setItems(new String[]{"刷新", "排序方式"}, (dialog, which) -> {
-            if (which == 0) reload(); else new AlertDialog.Builder(this).setTitle("排序方式")
+        MaterialDialogs.builder(this).setItems(new String[]{"刷新", "排序方式"}, (dialog, which) -> {
+            if (which == 0) reload(); else MaterialDialogs.builder(this).setTitle("排序方式")
                     .setSingleChoiceItems(new String[]{"名称", "安装时间", "安装包大小"}, sort, (d, value) -> { sort = value; apply(); d.dismiss(); }).show();
         }).show();
     }
@@ -196,7 +204,7 @@ public class InstalledAppsActivity extends LabActivity {
         field(body, values, "最后更新", dates.format(new Date(app.info.lastUpdateTime)), null);
         field(body, values, "UID", Integer.toString(info.uid), null);
         ScrollView scroll = new ScrollView(this); scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(scroll).setNeutralButton("更多", (d, w) -> more(app, values))
+        AlertDialog dialog = MaterialDialogs.builder(this).setView(scroll).setNeutralButton("更多", (d, w) -> more(app, values))
                 .setPositiveButton("提取安装包", (d, w) -> extract(app)).create(); dialog.show();
         Window window = dialog.getWindow();
         if (window != null) window.setLayout(Math.min(Ui.dp(this, 440), Math.round(getResources().getDisplayMetrics().widthPixels * .88f)), -2);
@@ -241,7 +249,7 @@ public class InstalledAppsActivity extends LabActivity {
         return new String[]{signed.isEmpty() ? "已验证" : signed, packed};
     }
     private void more(App app, Map<String, TextView> values) {
-        new AlertDialog.Builder(this).setTitle(app.label).setItems(new String[]{"打开应用", "系统应用信息", "打开 APK", "复制全部信息"}, (d, which) -> {
+        MaterialDialogs.builder(this).setTitle(app.label).setItems(new String[]{"打开应用", "系统应用信息", "打开 APK", "复制全部信息"}, (d, which) -> {
             if (which == 0) {
                 Intent launch = getPackageManager().getLaunchIntentForPackage(app.name());
                 if (launch == null) Tasks.toast(this, "此应用没有启动入口"); else startActivity(launch);
@@ -272,6 +280,11 @@ public class InstalledAppsActivity extends LabActivity {
             case 33 -> "13"; case 34 -> "14"; case 35 -> "15"; case 36 -> "16"; default -> ""; };
         return release.isEmpty() ? "API " + api : "Android " + release + " (API " + api + ")";
     }
-    @Override protected void onPaletteChanged() { if (adapter != null) { adapter.notifyDataSetChanged(); apply(); } }
+    private void updatePage() {
+        if(ToolAppearance.classic())frame.setBackgroundColor(Ui.PANEL);else ThemeMaterial.paint(frame,ThemeMaterial.Surface.PAGE);
+    }
+    @Override protected void onPaletteChanged() {
+        if(frame!=null)updatePage();if(refresh!=null)refresh.setColorSchemeColors(Ui.ACCENT);if(adapter!=null)apply();
+    }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("tab", selectedTab); out.putInt("sort", sort); out.putString("query", query.getText().toString()); }
 }

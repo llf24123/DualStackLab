@@ -18,6 +18,7 @@ import java.util.function.IntPredicate;
 final class ZoomImageView extends ImageView {
     static final float MAX_ZOOM = 8f;
     private final Matrix matrix = new Matrix();
+    private final RectF bounds = new RectF();
     private final float[] values = new float[9];
     private final ScaleGestureDetector scale;
     private final GestureDetector gestures;
@@ -29,6 +30,7 @@ final class ZoomImageView extends ImageView {
     private float downX, downY;
     private boolean pageCandidate;
     private boolean horizontalDrag;
+    private boolean touching;
     private final int touchSlop, minimumFlingVelocity, maximumFlingVelocity;
     private VelocityTracker velocity;
     void setOnPageChangeListener(IntConsumer listener) { pageChange = listener; }
@@ -94,7 +96,7 @@ final class ZoomImageView extends ImageView {
     private void clamp() {
         Drawable drawable = getDrawable();
         if (drawable == null) return;
-        RectF bounds = new RectF(0, 0, drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight());
+        bounds.set(0, 0, drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight());
         matrix.mapRect(bounds);
         matrix.postTranslate(offset(bounds.left, bounds.right, getWidth()), offset(bounds.top, bounds.bottom, getHeight()));
         setImageMatrix(matrix);
@@ -132,6 +134,7 @@ final class ZoomImageView extends ImageView {
     @Override public boolean onTouchEvent(MotionEvent event) {
         // Android delivers coordinates relative to this view's CURRENT translation. Use the
         // untranslated position for the entire gesture so following the finger cannot erase distance.
+        if (getTranslationX() == 0f && getTranslationY() == 0f) return handleTouch(event);
         MotionEvent stable = MotionEvent.obtain(event);
         stable.offsetLocation(getTranslationX(), getTranslationY());
         try { return handleTouch(stable); }
@@ -140,6 +143,7 @@ final class ZoomImageView extends ImageView {
     private boolean handleTouch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            touching = true;
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             downX = event.getX(); downY = event.getY();
             releaseVelocity(); velocity = VelocityTracker.obtain();
@@ -158,8 +162,9 @@ final class ZoomImageView extends ImageView {
                 if (canChangePage != null && !canChangePage.test(dx < 0 ? 1 : -1)) dx *= .22f;
                 setTranslationX(dx);
             }
-        } else if (!pageCandidate && getTranslationX() != 0) setTranslationX(0);
+        } else if (action != MotionEvent.ACTION_CANCEL && !pageCandidate && getTranslationX() != 0) setTranslationX(0);
         if (action == MotionEvent.ACTION_UP) {
+            touching = false;
             float dx = event.getX() - downX, dy = event.getY() - downY;
             float vx = 0, vy = 0;
             if (velocity != null) {
@@ -177,7 +182,7 @@ final class ZoomImageView extends ImageView {
             if (!changed) settle();
             pageCandidate = false;
             if (Math.abs(dx) <= touchSlop && Math.abs(dy) <= touchSlop) performClick();
-        } else if (action == MotionEvent.ACTION_CANCEL) { pageCandidate = false; settle(); }
+        } else if (action == MotionEvent.ACTION_CANCEL) { touching = false; pageCandidate = false; settle(); }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             releaseVelocity();
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
@@ -188,11 +193,27 @@ final class ZoomImageView extends ImageView {
         if (velocity != null) { velocity.recycle(); velocity = null; }
     }
     @Override protected void onDetachedFromWindow() {
-        releaseVelocity(); pageCandidate = false;
+        animate().cancel();
+        releaseVelocity(); pageCandidate = false; touching = false;
         super.onDetachedFromWindow();
     }
     @Override public boolean performClick() { return super.performClick(); }
     private void settle() {
-        animate().translationX(0).setDuration(Ui.motionEnabled() ? Ui.MOTION_SHORT : 0).setInterpolator(Ui.EASING).start();
+        animate().translationX(0).alpha(1f).setDuration(Ui.motionEnabled() ? Ui.MOTION_SHORT : 0).setInterpolator(Ui.EASING).start();
+    }
+    void waitForPage(int direction) {
+        animate().cancel();
+        if (direction == 0 || getDrawable() == null || !Ui.motionEnabled()) { settle(); return; }
+        float distance = Math.max(Math.abs(getTranslationX()), Ui.dp(getContext(), 16));
+        animate().translationX(-direction * distance).alpha(.92f).setDuration(Ui.MOTION_SHORT).setInterpolator(Ui.EASING).start();
+    }
+    void presentPage(int direction, boolean first) {
+        animate().cancel();
+        if (touching) { setAlpha(1f); return; }
+        if (Ui.motionEnabled()) {
+            setTranslationX(direction * Ui.dp(getContext(), 28));
+            setAlpha(first ? .82f : .94f);
+            settle();
+        } else { setTranslationX(0f); setAlpha(1f); }
     }
 }

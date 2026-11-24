@@ -25,6 +25,9 @@ final class Ui {
     static int TINT = Color.rgb(236, 247, 243);
     static int SURFACE = Color.WHITE, PANEL = 0xfff6f8f7, WARNING = 0xfff5f3e9, ICON_BG = 0xff303030;
     static boolean dark;
+    static ThemeMaterial material = ThemeMaterial.CLASSIC;
+    static IconStyle fileIcons = IconStyle.FOLLOW;
+    static int accentIndex = -1;
     private static boolean animations = true;
     static final int GOLD = Color.rgb(193, 143, 42);
     /** Search-hit file-name colour; meets 4.5:1 on the surface, panel and selection tint of its theme. */
@@ -40,30 +43,20 @@ final class Ui {
     static void configure(Context context) {
         dark = isDark(context);
         animations = FileManagerSettings.prefs(context).getBoolean("animations", true);
-        INK = dark ? 0xff202020 : 0xff303030;
-        TEXT = dark ? 0xffe8e8e8 : 0xff202020;
-        MUTED = dark ? 0xffb1b1b1 : 0xff707070;
-        ACCENT = dark ? 0xff72cdb7 : 0xff167d68;
-        int accent = Math.max(0, Math.min(4, FileManagerSettings.prefs(context).getInt("accent", 0)));
-        if (accent > 0) ACCENT = (dark ? new int[]{0xff72cdb7,0xff8bc7f2,0xffcbb1ee,0xffe5bd88,0xffc0c6cb}
-                : new int[]{0xff167d68,0xff226ba3,0xff71459a,0xff855c28,0xff505e69})[accent];
-        LINE = dark ? 0xff353535 : 0xffdddddf;
-        TINT = dark ? 0xff24483e : 0xffecf7f3;
-        SURFACE = dark ? 0xff181818 : 0xfff8f8fa;
-        PANEL = dark ? 0xff242424 : 0xfff0f0f2;
+        material = ThemeMaterial.current(context);
+        fileIcons = IconStyle.forMaterial(context, material);
+        ThemeMaterial.Tones tones = material.tones(dark);
+        INK = tones.ink(); TEXT = tones.text(); MUTED = tones.muted();
+        accentIndex = Math.max(-1, Math.min(4, FileManagerSettings.prefs(context).getInt("accent", -1)));
+        ACCENT = material.accent(dark,accentIndex);
+        LINE = tones.line(); SURFACE = tones.surface(); PANEL = tones.panel();
+        TINT = blend(SURFACE, ACCENT, dark ? .20f : .11f);
         WARNING = dark ? 0xff3b3520 : 0xfff5f3e9;
         ICON_BG = dark ? 0xff000000 : 0xff303030;
         HIT = dark ? 0xffa6e4b4 : 0xff2f7a3f;
     }
     static void chooseTheme(Activity activity) {
-        String mode = themeMode(activity);
-        int selected = mode.equals("light") ? 0 : mode.equals("dark") ? 1 : 2;
-        new android.app.AlertDialog.Builder(activity).setTitle("主题")
-                .setSingleChoiceItems(new String[]{"浅色", "深色", "跟随系统"}, selected, (d, which) -> {
-                    activity.getSharedPreferences("appearance", 0).edit()
-                            .putString("mode", new String[]{"light", "dark", "system"}[which]).apply();
-                    d.dismiss(); activity.recreate();
-                }).setNegativeButton("取消", null).show();
+        ThemePicker.show(activity);
     }
     static int[] palette() { return new int[]{SURFACE, PANEL, TEXT, MUTED, ACCENT, LINE, TINT, WARNING, INK, HIT, ICON_BG}; }
     static void updateTheme(Activity activity, int[] old) {
@@ -79,7 +72,7 @@ final class Ui {
     }
     private static void repaint(View view, int[] old, int[] now) {
         android.graphics.drawable.Drawable background = view.getBackground();
-        repaintDrawable(background, old, now);
+        if (!ThemeMaterial.repaint(view)) repaintDrawable(background, old, now);
         if (view instanceof TextView text) {
             text.setTextColor(mapped(text.getCurrentTextColor(), old, now, true));
             text.setHintTextColor(mapped(text.getCurrentHintTextColor(), old, now, true));
@@ -103,6 +96,14 @@ final class Ui {
     static int dp(Context c, int n) {
         return Math.round(c.getResources().getDisplayMetrics().density * n);
     }
+
+    static int blend(int base, int color, float amount) {
+        return android.graphics.Color.rgb(Math.round(Color.red(base) + (Color.red(color) - Color.red(base)) * amount),
+                Math.round(Color.green(base) + (Color.green(color) - Color.green(base)) * amount),
+                Math.round(Color.blue(base) + (Color.blue(color) - Color.blue(base)) * amount));
+    }
+
+    static int rippleColor() { return (ACCENT & 0x00ffffff) | (dark ? 0x38000000 : 0x26000000); }
 
     static LinearLayout column(Context c) {
         LinearLayout v = new LinearLayout(c);
@@ -179,7 +180,7 @@ final class Ui {
         v.addView(label, p);
         v.setContentDescription(title);
         v.setTooltipText(title);
-        v.setBackground(ripple(SURFACE));
+        v.setBackground(ripple(Color.TRANSPARENT));
         v.setOnClickListener(x -> action.run());
         v.setMinimumHeight(dp(c, 48)); v.setMinimumWidth(dp(c, 48)); v.setFocusable(true);
         return v;
@@ -193,7 +194,7 @@ final class Ui {
     }
 
     static RippleDrawable ripple(int color) {
-        return new RippleDrawable(ColorStateList.valueOf(0x227f9991),
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor()),
                 background(color, 0), background(Color.WHITE, 0));
     }
 
@@ -217,7 +218,8 @@ final class Ui {
         if (from == to || !view.isShown() || !motionEnabled()) { view.setBackgroundColor(to); return; }
         android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofArgb(from, to).setDuration(MOTION_SHORT);
         animator.setInterpolator(EASING);
-        animator.addUpdateListener(a -> view.setBackgroundColor((int) a.getAnimatedValue()));
+        android.graphics.drawable.ColorDrawable fill = (android.graphics.drawable.ColorDrawable) view.getBackground();
+        animator.addUpdateListener(a -> fill.setColor((int) a.getAnimatedValue()));
         animator.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator a) { view.setTag(R.id.motion_color, null); }
         });
@@ -240,9 +242,9 @@ final class Ui {
         a.getWindow().setStatusBarColor(INK);
         a.getWindow().setNavigationBarColor(SURFACE);
         a.getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        root.setBackgroundColor(SURFACE);
+        ThemeMaterial.paint(root,ThemeMaterial.Surface.BODY);
         View statusGuard = new View(a);
-        statusGuard.setBackgroundColor(INK);
+        ThemeMaterial.paint(statusGuard,ThemeMaterial.Surface.HEADER);
         root.addView(statusGuard, 0, new LinearLayout.LayoutParams(-1, 0));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top;
@@ -268,7 +270,7 @@ final class Ui {
 
     static LinearLayout toolbar(Activity a, String title, Runnable back) {
         LinearLayout bar = row(a);
-        bar.setBackgroundColor(INK);
+        ThemeMaterial.paint(bar,ThemeMaterial.Surface.HEADER);
         bar.addView(icon(a, R.drawable.ic_back, "返回", Color.WHITE, back),
                 new LinearLayout.LayoutParams(dp(a, 48), dp(a, 52)));
         TextView label = single(a, title, 17, Color.WHITE);
