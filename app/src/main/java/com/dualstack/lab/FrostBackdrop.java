@@ -30,6 +30,18 @@ final class FrostBackdrop extends View {
     private int[] pixels, scratch;
     private boolean allow = true, dirty = true, valid, unsupported, frameQueued;
     private long lastCapture;
+    private boolean scrolling;
+
+    void scrollState(boolean moving) {
+        if (scrolling == moving) return;
+        scrolling = moving;
+        if (moving && valid) {
+            removeCallbacks(requestFrame);
+            frameQueued = false;
+        } else {
+            refresh();
+        }
+    }
 
     FrostBackdrop(Context c, View content, boolean top) {
         super(c);
@@ -52,7 +64,8 @@ final class FrostBackdrop extends View {
         dirty = true;
         if (!isAttachedToWindow() || !isShown() || frameQueued) return;
         if (!allow || unsupported) { if (solid.getColor()!=Ui.SURFACE) invalidate(); return; }
-        long wait = valid ? Math.max(0,lastCapture + FRAME_MS - SystemClock.uptimeMillis()) : 0;
+        if (scrolling && valid) return;
+        long wait = valid ? Math.max(0, lastCapture + FRAME_MS - SystemClock.uptimeMillis()) : 0;
         frameQueued = true; postOnAnimationDelayed(requestFrame,wait);
     }
 
@@ -74,7 +87,7 @@ final class FrostBackdrop extends View {
         super.onDraw(canvas);
         if (destination.isEmpty()) return;
         getLocationInWindow(selfAt);
-        if (allow && !unsupported && dirty && lenses.length > 0) {
+        if (allow && !unsupported && dirty && lenses.length > 0 && !(scrolling && valid)) {
             long now = SystemClock.uptimeMillis();
             long remaining = lastCapture + FRAME_MS - now;
             if (remaining > 0 && valid) refresh();

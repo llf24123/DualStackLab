@@ -42,6 +42,10 @@ final class SplitZipEdits {
 
     static void rewrite(File archive, String expected, Map<String, String> renames,
                         Map<String, File> additions, Set<String> removals) throws IOException {
+        rewrite(archive, expected, renames, additions, removals, null);
+    }
+    static void rewrite(File archive, String expected, Map<String, String> renames, Map<String, File> additions,
+                        Set<String> removals, ArchiveOps.ArchiveGuard destination) throws IOException {
         Path parent = archive.toPath().toAbsolutePath().getParent();
         synchronized (ArchiveOps.lock(archive)) { synchronized (directoryLock(parent)) {
             recoverDirectory(parent.toFile());
@@ -79,6 +83,16 @@ final class SplitZipEdits {
                     // Remove and restore the .zip index at the boundary so ordinary readers discover complete sets.
                     List<Volume> descending = new ArrayList<>(source);
                     Collections.reverse(descending);
+                    if (destination != null) {
+                        Map<Path, String> stamps = new LinkedHashMap<>();
+                        for (Volume volume : source) stamps.put(volume.path,
+                                PropertyChecksums.regularIdentity(FileStore.local(volume.path.toFile())));
+                        destination.verify();
+                        for (var stamp : stamps.entrySet())
+                            if (!stamp.getValue().equals(PropertyChecksums.regularIdentity(FileStore.local(stamp.getKey().toFile()))))
+                                throw new IOException("核对移动目标期间 ZIP 分卷已变化，来源保留");
+                        Tasks.Progress.check();
+                    }
                     for (Volume volume : descending) {
                         Files.move(volume.path, backup.resolve(volume.path.getFileName()), StandardCopyOption.ATOMIC_MOVE);
                         withdrawn.add(volume);

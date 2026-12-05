@@ -76,6 +76,7 @@ final class DirectoryPlaces {
         return entries;
     }
     void visit(FileStore.Node node) {
+        if(RemoteMount.isRemote(node))return;
         if (!node.directory) return;
         List<Entry> items = entries(false); items.removeIf(e -> e.key.equals(node.key()));
         items.add(0, Entry.from(node));
@@ -83,6 +84,7 @@ final class DirectoryPlaces {
         save("recent", items);
     }
     void bookmark(Entry entry) {
+        if(entry.key().startsWith("netpane:"))return;
         List<Entry> items = entries(true);
         if (items.stream().anyMatch(e -> e.key.equals(entry.key))) return;
         if (FileManagerSettings.prefs(context).getBoolean("bookmarks-top", false)) items.add(0, entry); else items.add(entry);

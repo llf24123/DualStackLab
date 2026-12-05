@@ -69,6 +69,8 @@ public class SearchPageInstrumentedTest {
         });
         capture("search-content-results.png");
         find(By.desc("搜索结果 alpha.txt")).longClick();
+        find(By.text("复制路径")).click();
+        device.waitForIdle();
         scenario.onActivity(a -> {
             ClipboardManager clipboard = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
             assertEquals(new File(work, "alpha.txt").getPath(), clipboard.getPrimaryClip().getItemAt(0).getText().toString());

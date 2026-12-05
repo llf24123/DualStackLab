@@ -9,27 +9,34 @@ import android.provider.Settings;
 import android.widget.*;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Keeps installation confirmation in a foreground activity, including system callbacks. */
 public class SplitInstallActivity extends LabActivity {
-    private static final String RESULT = "com.dualstack.lab.SPLIT_INSTALL_RESULT";
-    private static final String SINGLE="stagedSingleApk";
+    private static final String RESULT = BuildConfig.APPLICATION_ID + ".SPLIT_INSTALL_RESULT";
+    private static final String SYSTEM_APK = "stagedSingleApk";
     private static final int ALLOW_SOURCE=91;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private TextView status;
     private int sessionId = -1;
-    private boolean working, waitingPermission, committed;
+    private boolean working, waitingPermission, committed, rootInstall;
+    private volatile ShellRunner privilegedRunner;
     private SplitApks.Prepared preview;
     private ApksTargeting.Profile profile = ApksTargeting.Profile.AUTOMATIC;
+    private final Set<String> excludedLanguages = new HashSet<>();
     private LinearLayout body;
     private File single;
-    static void startSingle(Activity activity,File staged){
-        activity.startActivity(new Intent(activity,SplitInstallActivity.class).putExtra(SINGLE,staged.getAbsolutePath()));
+    static void startSystemInstall(Activity activity, File staged) {
+        activity.startActivity(new Intent(activity, SplitInstallActivity.class)
+                .putExtra(SYSTEM_APK, staged.getAbsolutePath()));
     }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        String path=getIntent().getStringExtra(SINGLE);
+        String path=getIntent().getStringExtra(SYSTEM_APK);
         if(path!=null)single=new File(path);
         boolean one=single!=null;
         LinearLayout root = Ui.column(this); body = root;
@@ -39,6 +46,8 @@ public class SplitInstallActivity extends LabActivity {
         root.addView(status); Ui.install(this, root);
         if (RESULT.equals(getIntent().getAction())) { result(getIntent()); return; }
         if (saved != null) {
+            var excluded = saved.getStringArrayList("excludedLanguages");
+            if (excluded != null) excludedLanguages.addAll(excluded);
             var groups = saved.getStringArrayList("profileGroups");
             profile = new ApksTargeting.Profile(groups == null ? null : java.util.Set.copyOf(groups),
                     saved.containsKey("profileTier") ? saved.getInt("profileTier") : null,
@@ -62,6 +71,7 @@ public class SplitInstallActivity extends LabActivity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out); out.putInt("session", sessionId); out.putBoolean("committed", committed);
         out.putBoolean("waitingPermission",waitingPermission);
+        if (!excludedLanguages.isEmpty()) out.putStringArrayList("excludedLanguages", new ArrayList<>(excludedLanguages));
         if (profile.groups() != null) out.putStringArrayList("profileGroups", new java.util.ArrayList<>(profile.groups()));
         if (profile.tier() != null) out.putInt("profileTier", profile.tier());
         out.putString("profileCountrySet", profile.countrySet()); out.putString("profileCountryCode", profile.countryCode());
@@ -76,7 +86,24 @@ public class SplitInstallActivity extends LabActivity {
     }
     private void begin() {
         if (working) return;
-        if (!getPackageManager().canRequestPackageInstalls()) {
+        working = true;
+        // A staged single APK is already committed to the system-confirmation route.
+        if (single != null) {
+            beginResolved();
+            return;
+        }
+        Tasks.SHELL.execute(() -> {
+            boolean root = RootAccess.available();
+            runOnUiThread(() -> {
+                if (cancelled.get() || isFinishing() || isDestroyed()) { working = false; return; }
+                rootInstall = root;
+                beginResolved();
+            });
+        });
+    }
+    private void beginResolved() {
+        if (!rootInstall && !getPackageManager().canRequestPackageInstalls()) {
+            working = false;
             MaterialDialogs.builder(this).setTitle("允许安装应用")
                     .setMessage("请在系统设置中允许双栈 Lab 安装应用，返回后继续安装。")
                     .setNegativeButton("取消", (d, w) -> finish()).setOnCancelListener(d -> finish())
@@ -87,8 +114,11 @@ public class SplitInstallActivity extends LabActivity {
                     }).show();
             return;
         }
-        working = true;
-        if(single!=null){status.setText("正在交给系统安装器…");writeAndCommit(null);return;}
+        if (single != null) {
+            status.setText("正在交给系统安装器…");
+            writeAndCommit(null);
+            return;
+        }
         ApksTargeting.Profile requested = profile;
         Tasks.SHELL.execute(() -> {
             try {
@@ -149,16 +179,17 @@ public class SplitInstallActivity extends LabActivity {
     private void showSelection(SplitApks.Prepared prepared) {
         String message = prepared.label + "\n" + prepared.packageName + "\n" + prepared.selection
                 + "\n选中 " + prepared.parts.size() + " 个 APK · " + FileStore.size(prepared.bytes) + "\n未选中 " + prepared.excluded.size() + " 个";
-        status.setText(message);
+        java.util.Set<SplitApks.Part> selection = new java.util.LinkedHashSet<>(prepared.parts);
+        var optional = prepared.parts.stream().filter(SplitApks::optional).toList();
+        for (SplitApks.Part part : optional) if (excludedLanguages.contains(languageId(part))) selection.remove(part);
+        status.setText(message + "\n本次将安装 " + selection.size() + " 个 APK");
         java.util.List<String> lines = new java.util.ArrayList<>();
-        for (SplitApks.Part part : prepared.parts) lines.add("安装 · " + part.name() + "\n" + FileStore.size(part.file().length()));
+        for (SplitApks.Part part : prepared.parts) lines.add(partLabel(part, selection.contains(part)));
         for (String name : prepared.excluded) lines.add("未选择 · " + name);
         ListView list = new ListView(this); list.setContentDescription("APKS 设备选择结果");
         body.removeView(status); list.addHeaderView(status, null, false);
         list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, lines));
         body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-        java.util.Set<SplitApks.Part> selection = new java.util.LinkedHashSet<>(prepared.parts);
-        var optional = prepared.parts.stream().filter(SplitApks::optional).toList();
         if (!optional.isEmpty()) {
             Button options = new Button(this);
             options.setText("选择语言分包");
@@ -174,12 +205,19 @@ public class SplitInstallActivity extends LabActivity {
                         .setMultiChoiceItems(names, marks, (d, index, marked) -> marks[index] = marked)
                         .setNegativeButton("取消", null).setPositiveButton("确定", (d, w) -> {
                             for (int i = 0; i < marks.length; i++) {
-                                if (marks[i]) selection.add(optional.get(i)); else selection.remove(optional.get(i));
+                                SplitApks.Part part = optional.get(i);
+                                String id = languageId(part);
+                                if (marks[i]) {
+                                    selection.add(part);
+                                    excludedLanguages.remove(id);
+                                } else {
+                                    selection.remove(part);
+                                    excludedLanguages.add(id);
+                                }
                             }
                             for (int i = 0; i < prepared.parts.size(); i++) {
                                 SplitApks.Part part = prepared.parts.get(i);
-                                lines.set(i, (selection.contains(part) ? "安装 · " : "已取消 · ") + part.name()
-                                        + "\n" + FileStore.size(part.file().length()));
+                                lines.set(i, partLabel(part, selection.contains(part)));
                             }
                             ((ArrayAdapter<?>) ((HeaderViewListAdapter) list.getAdapter()).getWrappedAdapter()).notifyDataSetChanged();
                             status.setText(message + "\n本次将安装 " + selection.size() + " 个 APK");
@@ -191,13 +229,38 @@ public class SplitInstallActivity extends LabActivity {
         install.setOnClickListener(v -> {
             try { SplitApks.retainSelection(prepared, selection); }
             catch (IOException error) { error(error.getMessage()); return; }
-            install.setEnabled(false); preview = null; status.setText(message + "\n正在交给系统安装器…");
+            install.setEnabled(false); preview = null; status.setText(message + (rootInstall
+                    ? "\n正在通过 ROOT 静默安装所选分包…" : "\n正在交给系统安装器…"));
             writeAndCommit(prepared);
         });
+    }
+
+    private static String partLabel(SplitApks.Part part, boolean selected) {
+        return (selected ? "安装 · " : "已取消 · ") + part.name() + "\n" + FileStore.size(part.file().length());
+    }
+
+    private static String languageId(SplitApks.Part part) {
+        SplitApks.Manifest manifest = part.manifest();
+        String identity = manifest.packageName() + "\n" + manifest.version() + "\n" + manifest.split();
+        return FileStore.hexDigest(FileStore.sha256Digest().digest(identity.getBytes(StandardCharsets.UTF_8)));
     }
     private void writeAndCommit(SplitApks.Prepared prepared) {
         Tasks.SHELL.execute(()->{
             try(SplitApks.Prepared owned=prepared){
+                if (owned != null && rootInstall) {
+                    ShellRunner runner = new ShellRunner(); privilegedRunner = runner;
+                    try {
+                        if (cancelled.get()) return;
+                        SplitApks.installSilently(owned.parts.stream().map(SplitApks.Part::file).toList(),
+                                SplitApks.currentUserId(), cancelled, runner);
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                Tasks.toast(this, "安装成功"); finish();
+                            }
+                        });
+                    } finally { privilegedRunner = null; }
+                    return;
+                }
                 int ready=owned==null?SplitApks.writeSingleSession(this,single,cancelled):SplitApks.writeSession(this,owned,cancelled);
                 runOnUiThread(()->{
                     if(cancelled.get()||isFinishing()||isDestroyed()){
@@ -213,7 +276,7 @@ public class SplitInstallActivity extends LabActivity {
         try (PackageInstaller.Session session = installer().openSession(sessionId)) {
             Intent callback = new Intent(this, SplitInstallActivity.class).setAction(RESULT)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            if(single!=null)callback.putExtra(SINGLE,single.getAbsolutePath());
+            if (single != null) callback.putExtra(SYSTEM_APK, single.getAbsolutePath());
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
             Bundle options = null;
@@ -253,6 +316,8 @@ public class SplitInstallActivity extends LabActivity {
     }
     @Override protected void onDestroy() {
         cancelled.set(true);
+        ShellRunner runner = privilegedRunner;
+        if (runner != null && isFinishing()) Tasks.CONTROL.execute(runner::stop);
         if (preview != null) { SplitApks.Prepared close = preview; preview = null; Tasks.IO.execute(close::close); }
         if (isFinishing()){abandon();ApkInstall.discardStage(this,single);}
         super.onDestroy();

@@ -24,22 +24,21 @@ public class SettingsNavigationInstrumentedTest {
     private View view(SettingsActivity activity,String description){View found=find(activity.getWindow().getDecorView(),description);assertNotNull(description,found);return found;}
     private void idle(){InstrumentationRegistry.getInstrumentation().waitForIdleSync();}
 
-    private void searchFor(ActivityScenario<SettingsActivity> screen, String query) {
-        View[] previousResult = {null};
-        screen.onActivity(a -> {
-            ScrollView scroll = (ScrollView) view(a, "设置内容");
-            previousResult[0] = ((ViewGroup) scroll.getChildAt(0)).getChildAt(0);
-            assertNotNull(previousResult[0]);
-            ((EditText) view(a, "搜索设置输入框")).setText(query);
-        });
-        long deadline = SystemClock.uptimeMillis() + 5000;
-        boolean[] updated = {false};
-        while (SystemClock.uptimeMillis() < deadline) {
-            screen.onActivity(a -> updated[0] = !previousResult[0].isAttachedToWindow());
-            if (updated[0]) return;
+    private void searchFor(ActivityScenario<SettingsActivity> screen, String query, boolean expectsMatch) {
+        screen.onActivity(a -> ((EditText)view(a,"搜索设置输入框")).setText(query));
+        // The filtered result slots are reused. Wait for the visible result count, not a detached row.
+        long deadline=SystemClock.uptimeMillis()+5000;
+        while(SystemClock.uptimeMillis()<deadline) {
+            boolean[] ready={false};
+            screen.onActivity(a -> {
+                android.widget.TextView count=(android.widget.TextView)Iteration38InstrumentedTest.field(a,"searchCount");
+                if(count!=null)ready[0]=expectsMatch ? count.isShown() && !count.getText().equals("找到 0 项设置")
+                        : count.getText().equals("找到 0 项设置") && ((View)Iteration38InstrumentedTest.field(a,"searchEmpty")).isShown();
+            });
+            if(ready[0])return;
             SystemClock.sleep(20);
         }
-        fail("搜索结果未更新：" + query);
+        fail("搜索结果未更新："+query);
     }
 
     @Test public void categoryNavigationAndToolbarBackReturnToHome(){
@@ -63,7 +62,7 @@ public class SettingsNavigationInstrumentedTest {
                 view(a,"设置分类：启动与权限").performClick();
                 view(a,"搜索设置").performClick();
             });
-            searchFor(screen, "文件名最大行数");
+            searchFor(screen, "文件名最大行数", true);
             screen.onActivity(a -> assertNotNull(view(a, "文件名最大行数，" + FileListDisplay.lines(a) + " 行")));
             idle();screen.recreate();idle();
             screen.onActivity(a->{
@@ -100,16 +99,16 @@ public class SettingsNavigationInstrumentedTest {
         String backup="编辑时生成备份文件，保存前在同目录生成 .bak；包内编辑备份整个压缩包，重名自动另存";
         try(var screen=ActivityScenario.launch(SettingsActivity.class)){
             screen.onActivity(a -> view(a, "搜索设置").performClick());
-            searchFor(screen, "自动换行不断词");
+            searchFor(screen, "自动换行不断词", false);
             screen.onActivity(a -> assertNull(find(a.getWindow().getDecorView(), "自动换行不断词")));
-            searchFor(screen, "编辑时生成备份文件");
+            searchFor(screen, "编辑时生成备份文件", false);
             screen.onActivity(a -> assertNull(find(a.getWindow().getDecorView(), backup)));
         }
         try(var screen=ActivityScenario.<SettingsActivity>launch(SettingsActivity.editorIntent(InstrumentationRegistry.getInstrumentation().getTargetContext()))){
             screen.onActivity(a -> { view(a, "自动换行不断词"); view(a, "搜索设置").performClick(); });
-            searchFor(screen, "编辑时生成备份文件");
+            searchFor(screen, "编辑时生成备份文件", true);
             screen.onActivity(a -> view(a, backup));
-            searchFor(screen, "请求 Root 权限");
+            searchFor(screen, "请求 Root 权限", false);
             screen.onActivity(a -> {
                 assertNull(find(a.getWindow().getDecorView(), "请求 Root 权限，启动时自动获取 Root 权限"));
                 a.getOnBackPressedDispatcher().onBackPressed();

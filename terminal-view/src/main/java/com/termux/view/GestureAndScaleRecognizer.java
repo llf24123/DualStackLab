@@ -18,6 +18,8 @@ final class GestureAndScaleRecognizer {
         boolean onFling(MotionEvent e, float velocityX, float velocityY);
 
         boolean onScale(float focusX, float focusY, float scale);
+        boolean onScaleBegin();
+        void onScaleEnd();
 
         boolean onDown(float x, float y);
 
@@ -30,6 +32,7 @@ final class GestureAndScaleRecognizer {
     private final ScaleGestureDetector mScaleDetector;
     final Listener mListener;
     boolean isAfterLongPress;
+    private boolean multiTouch;
 
     public GestureAndScaleRecognizer(Context context, Listener listener) {
         mListener = listener;
@@ -77,26 +80,38 @@ final class GestureAndScaleRecognizer {
         mScaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScaleBegin(ScaleGestureDetector detector) {
-                return true;
+                return mListener.onScaleBegin();
             }
 
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
                 return mListener.onScale(detector.getFocusX(), detector.getFocusY(), detector.getScaleFactor());
             }
+            @Override public void onScaleEnd(ScaleGestureDetector detector) {
+                mListener.onScaleEnd();
+            }
         });
         mScaleDetector.setQuickScaleEnabled(false);
     }
 
     public void onTouchEvent(MotionEvent event) {
-        mGestureDetector.onTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) multiTouch = false;
+        if (!multiTouch && action == MotionEvent.ACTION_POINTER_DOWN) {
+            multiTouch = true;
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            mGestureDetector.onTouchEvent(cancel);
+            cancel.recycle();
+        }
+        if (!multiTouch) mGestureDetector.onTouchEvent(event);
         mScaleDetector.onTouchEvent(event);
-        switch (event.getAction()) {
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
                 isAfterLongPress = false;
                 break;
             case MotionEvent.ACTION_UP:
-                if (!isAfterLongPress) {
+                if (!isAfterLongPress && !multiTouch) {
                     // This behaviour is desired when in e.g. vim with mouse events, where we do not
                     // want to move the cursor when lifting finger after a long press.
                     mListener.onUp(event);

@@ -116,11 +116,15 @@ public class MotionInstrumentedTest {
                         android.widget.ImageView icon=(android.widget.ImageView)get(folder.getTag(),"icon");
                         GradientDrawable tile=(GradientDrawable)icon.getBackground();
                         boolean dark=mode.equals("dark");int ink=icon.getImageTintList().getDefaultColor();
-                        if(material==ThemeMaterial.CLASSIC||material==ThemeMaterial.FROST){
-                            int expected=material==ThemeMaterial.CLASSIC?(dark?0xff000000:0xff303030):(dark?0xff48494b:0x00000000);
-                            assertEquals(material.title,expected,tile.getColor().getDefaultColor());
-                            assertEquals(material==ThemeMaterial.FROST&&!dark?material.tones(false).text():android.graphics.Color.WHITE,ink);
-                        }else{int[] fill=tile.getColors();assertNotNull(material.title,fill);assertNotEquals(fill[0],fill[fill.length-1]);}
+                        if(material==ThemeMaterial.CLASSIC){
+                            assertEquals(material.title,android.graphics.Color.BLACK,tile.getColor().getDefaultColor());
+                            assertEquals(android.graphics.Color.WHITE,ink);
+                        }else if(material.defaultIcons(dark)==IconStyle.OUTLINE){
+                            assertEquals(material.title,android.graphics.Color.TRANSPARENT,tile.getColor().getDefaultColor());
+                            assertEquals(dark ? material.tones(true).text() : android.graphics.Color.BLACK,ink);
+                        }else if(!dark && material.defaultIcons(false)==IconStyle.TILE){
+                            assertEquals(android.graphics.Color.BLACK,tile.getColor().getDefaultColor());
+                        }else{if(!dark)assertEquals(android.graphics.Color.BLACK,ink);int[] fill=tile.getColors();assertNotNull(material.title,fill);assertNotEquals(fill[0],fill[fill.length-1]);}
                     }
                 });
                 scenario.close(); scenario = null;
@@ -183,6 +187,25 @@ public class MotionInstrumentedTest {
         String result = graphics("");
         for (String line : result.split("\n")) if (line.matches(".*(Total frames rendered|Janky frames|percentile).*"))
             android.util.Log.i("DualStackMotion", line.trim());
+    }
+
+    @Test public void revealingAnAlreadyVisibleResultPreservesTheListOffset() throws Exception {
+        scenario = ActivityScenario.launch(MainActivity.class);
+        await(() -> row("b.txt") != null);
+        int[] anchor = new int[2];
+        scenario.onActivity(activity -> {
+            Object pane = get(activity, "left");
+            ListView list = (ListView) get(pane, "list");
+            anchor[0] = list.getFirstVisiblePosition();
+            anchor[1] = list.getChildAt(0).getTop();
+            invoke(pane, "revealRow", 2);
+        });
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        scenario.onActivity(activity -> {
+            ListView list = (ListView) get(get(activity, "left"), "list");
+            assertEquals(anchor[0], list.getFirstVisiblePosition());
+            assertEquals(anchor[1], list.getChildAt(0).getTop());
+        });
     }
 
     private static String graphics(String argument) throws Exception {

@@ -193,7 +193,15 @@ final class MtsxSyntax {
     private static String string(Object value)throws IOException{if(!(value instanceof String text))throw new IOException("需要字符串");return text;}
     static File folder(Context context){return new File(context.getFilesDir(),"syntax");}
     static List<File> installed(Context context){File[] files=folder(context).listFiles((d,n)->n.endsWith(".mtsx"));return files==null?List.of():Arrays.asList(files);}
-    static MtsxSyntax read(File file)throws IOException{if(file.length()>LIMIT)throw new IOException("语法文件过大");return parse(new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8));}
+    static byte[] readSource(File file) throws IOException {
+        if (file.length() > LIMIT) throw new IOException("语法文件超过 256 KiB");
+        try (InputStream input = Files.newInputStream(file.toPath())) {
+            byte[] content = FileStore.readBytes(input, LIMIT + 1);
+            if (content.length > LIMIT) throw new IOException("语法文件超过 256 KiB");
+            return content;
+        }
+    }
+    static MtsxSyntax read(File file)throws IOException{return parse(new String(readSource(file),StandardCharsets.UTF_8));}
     static MtsxSyntax forName(Context context,String filename)throws IOException{String lower=Objects.toString(filename,"").toLowerCase(Locale.ROOT);List<File> files=new ArrayList<>(installed(context));files.sort(Comparator.comparing(File::getName));for(File file:files){try{MtsxSyntax syntax=read(file);if(syntax.extensions.stream().anyMatch(lower::endsWith))return syntax;}catch(IOException error){android.util.Log.w("MtsxSyntax","跳过损坏的语法文件："+file.getName(),error);}}return null;}
     static MtsxSyntax install(Context context,byte[] bytes)throws Exception{
         if(bytes.length>LIMIT)throw new IOException("语法文件超过 256 KiB");MtsxSyntax syntax=parse(new String(bytes,StandardCharsets.UTF_8));File folder=folder(context);if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("无法创建语法目录");

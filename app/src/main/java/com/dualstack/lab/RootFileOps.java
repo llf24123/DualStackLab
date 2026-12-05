@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -29,10 +31,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * escape through renamed ancestors. Do not describe these checks as atomic compare-and-delete.
  */
 public final class RootFileOps {
-    static final int VERSION = 4, MAX_REQUEST = 8 * 1024 * 1024, MAX_EVENT = 256 * 1024, PAYLOAD_LIMIT = 128 * 1024;
+    static final int VERSION = 7, MAX_REQUEST = 8 * 1024 * 1024, MAX_EVENT = 256 * 1024, PAYLOAD_LIMIT = 1024 * 1024;
     static final int READY = 1, PREPARED = 2, STEP = 3, OK = 4, ERROR = 5, CANCELLED = 6, READ_PAYLOAD = 7, VERIFY = 8;
     static final int CREATE = 1, RENAME = 2, MOVE = 3, DELETE = 4, CHMOD = 5, DELETE_EMPTY = 6, WRITE_EMPTY = 7, REPLACE = 8;
-    static final int OWNER = 9, TIMES = 10;
+    static final int OWNER = 9, TIMES = 10, MOVE_REPLACE = 11;
     static final int O_PATH = 010000000; // Linux UAPI, stable on all Android architectures.
     private static final int MAX_ITEMS = 16384, MAX_DEPTH = 256;
     // A shorter self-deadline than the client's 30s wait prevents a surviving su ART child.
@@ -75,6 +77,9 @@ public final class RootFileOps {
         }
         static Request create(Spec parent, String name, boolean directory) { return new Request(CREATE, null, parent, name, directory, 0, List.of()); }
         static Request rename(Spec source, Spec parent, String name, boolean move) { return new Request(move ? MOVE : RENAME, source, parent, name, false, 0, List.of()); }
+        static Request moveReplace(Spec source, Spec target, String expected) {
+            return new Request(MOVE_REPLACE, source, target, expected, false, 0, List.of());
+        }
         static Request delete(Collection<Spec> items) { return new Request(DELETE, null, null, "", false, 0, new ArrayList<>(items)); }
         static Request deleteEmpty(Collection<Spec> items) { return new Request(DELETE_EMPTY, null, null, "", false, 0, new ArrayList<>(items)); }
         static Request chmod(Spec source, int mode) { return new Request(CHMOD, source, null, "", false, mode, List.of()); }
@@ -88,7 +93,7 @@ public final class RootFileOps {
                 out.writeInt(VERSION); out.writeInt(operation);
                 switch (operation) {
                     case CREATE: parent.write(out); out.writeUTF(name); out.writeBoolean(directory); break;
-                    case RENAME: case MOVE: source.write(out); parent.write(out); out.writeUTF(name); break;
+                    case RENAME: case MOVE: case MOVE_REPLACE: source.write(out); parent.write(out); out.writeUTF(name); break;
                     case DELETE: case DELETE_EMPTY:
                         if (items.size() > MAX_ITEMS) throw new IOException("删除批次超过 16384 项");
                         out.writeInt(items.size()); for (Spec spec : items) spec.write(out); break;
@@ -110,6 +115,7 @@ public final class RootFileOps {
                 switch (operation) {
                     case CREATE: result = create(Spec.read(in), in.readUTF(), in.readBoolean()); break;
                     case RENAME: case MOVE: result = rename(Spec.read(in), Spec.read(in), in.readUTF(), operation == MOVE); break;
+                    case MOVE_REPLACE: result = moveReplace(Spec.read(in), Spec.read(in), in.readUTF()); break;
                     case CHMOD: result = chmod(Spec.read(in), in.readInt()); break;
                     case OWNER: result = owner(Spec.read(in), optionalLong(in), optionalLong(in)); break;
                     case TIMES: result = times(Spec.read(in), optionalLong(in), optionalLong(in)); break;
@@ -131,48 +137,56 @@ public final class RootFileOps {
     }
 
     static final class Result {
-        final String path, identity, parentIdentity, directoryIdentity;
+        final String path, identity, parentIdentity, directoryIdentity, contentDigest;
         final int mode, uid, gid;
         final long size, modified;
         Result(String path, StructStat stat, String parentIdentity) {
             this(path, id(stat), parentIdentity, OsConstants.S_ISDIR(stat.st_mode) ? id(stat) : null,
-                    stat.st_mode, stat.st_uid, stat.st_gid, stat.st_size, stat.st_mtime * 1000L);
+                    stat.st_mode, stat.st_uid, stat.st_gid, stat.st_size, stat.st_mtime * 1000L, null);
         }
         private Result(String path, String identity, String parentIdentity, String directoryIdentity,
                        int mode, int uid, int gid, long size, long modified) {
+            this(path, identity, parentIdentity, directoryIdentity, mode, uid, gid, size, modified, null);
+        }
+        private Result(String path, String identity, String parentIdentity, String directoryIdentity,
+                       int mode, int uid, int gid, long size, long modified, String contentDigest) {
             this.path = path; this.identity = identity; this.parentIdentity = parentIdentity; this.directoryIdentity = directoryIdentity;
-            this.mode = mode; this.uid = uid; this.gid = gid; this.size = size; this.modified = modified;
+            this.mode = mode; this.uid = uid; this.gid = gid; this.size = size; this.modified = modified; this.contentDigest = contentDigest;
         }
         void write(DataOutputStream out) throws IOException {
             out.writeUTF(path); out.writeUTF(identity); out.writeUTF(parentIdentity); nullable(out, directoryIdentity);
-            out.writeInt(mode); out.writeInt(uid); out.writeInt(gid); out.writeLong(size); out.writeLong(modified);
+            out.writeInt(mode); out.writeInt(uid); out.writeInt(gid); out.writeLong(size); out.writeLong(modified); nullable(out, contentDigest);
         }
         static Result read(DataInputStream in) throws IOException {
-            return new Result(in.readUTF(), in.readUTF(), in.readUTF(), nullable(in), in.readInt(), in.readInt(), in.readInt(), in.readLong(), in.readLong());
+            return new Result(in.readUTF(), in.readUTF(), in.readUTF(), nullable(in), in.readInt(), in.readInt(), in.readInt(),
+                    in.readLong(), in.readLong(), nullable(in));
         }
     }
 
     /** Each event is one length-delimited frame; PREPARED is informational, STEP alone consumes ACK. */
     static final class Event {
-        final int code, pid, uid;
+        final int code, pid, uid, errno;
         final String text;
         final Result result;
-        Event(int code, String text, Result result, int pid, int uid) { this.code = code; this.text = text; this.result = result; this.pid = pid; this.uid = uid; }
+        Event(int code, String text, Result result, int pid, int uid, int errno) {
+            this.code = code; this.text = text; this.result = result; this.pid = pid; this.uid = uid; this.errno = errno;
+        }
         static Event read(DataInputStream input) throws IOException {
             byte[] frame = frame(input, MAX_EVENT, false);
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(frame))) {
-                int code = in.readInt(), pid = 0, uid = -1; String text = ""; Result result = null;
+                int code = in.readInt(), pid = 0, uid = -1, errno = 0; String text = ""; Result result = null;
                 switch (code) {
                     case READY:
                         if (in.readInt() != VERSION) throw new IOException("ROOT 协议版本不一致");
                         pid = in.readInt(); uid = in.readInt(); break;
-                    case PREPARED: case STEP: case ERROR: text = in.readUTF(); break;
+                    case PREPARED: case STEP: text = in.readUTF(); break;
+                    case ERROR: errno = in.readInt(); text = in.readUTF(); break;
                     case OK: if (in.readBoolean()) result = Result.read(in); break;
                     case CANCELLED: case READ_PAYLOAD: case VERIFY: break;
                     default: throw new IOException("未知 ROOT 响应");
                 }
                 if (in.available() != 0) throw new IOException("ROOT 响应边界损坏");
-                return new Event(code, text, result, pid, uid);
+                return new Event(code, text, result, pid, uid, errno);
             }
         }
     }
@@ -219,7 +233,7 @@ public final class RootFileOps {
                 channel.send(ERROR, fatal.getMessage(), null);
                 throw fatal; // Caller MUST terminate this VM; never process another request.
             } catch (ErrnoException error) {
-                channel.send(ERROR, error.getMessage(), null);
+                channel.send(ERROR, error.getMessage(), null, error.errno);
             } catch (IOException | RuntimeException error) {
                 if (error instanceof EOFException) throw (EOFException) error;
                 channel.send(ERROR, error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(), null);
@@ -250,6 +264,12 @@ public final class RootFileOps {
     }
     interface Renamer { void rename(String source, String destination) throws ErrnoException; }
     interface Linker { void link(String source, String destination) throws ErrnoException; }
+    static Result moveReplaceLocal(Request request) throws IOException {
+        if (request.operation != MOVE_REPLACE) throw new IOException("移动替换请求类型错误");
+        try (Scope scope = new Scope()) {
+            return new Prepared(request, scope).run(Tasks.Progress::step);
+        } catch (ErrnoException error) { throw new IOException(error); }
+    }
     static Result moveShared(Request request, Renamer renamer) throws IOException {
         if (request.operation != MOVE) throw new IOException("本地移动请求类型错误");
         return renameLocal(request, renamer, Os::link);
@@ -274,11 +294,15 @@ public final class RootFileOps {
         final AtomicLong touched;
         Channel(DataInputStream input, DataOutputStream output, AtomicLong touched) { this.input = input; this.output = output; this.touched = touched; }
         void send(int code, String text, Result result) throws IOException {
+            send(code, text, result, 0);
+        }
+        void send(int code, String text, Result result, int errno) throws IOException {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream out = new DataOutputStream(bytes)) {
                 out.writeInt(code);
                 if (code == READY) { out.writeInt(VERSION); out.writeInt(Os.getpid()); out.writeInt(Os.getuid()); }
-                else if (code == PREPARED || code == STEP || code == ERROR) out.writeUTF(shortText(text));
+                else if (code == ERROR) { out.writeInt(errno); out.writeUTF(shortText(text)); }
+                else if (code == PREPARED || code == STEP) out.writeUTF(shortText(text));
                 else if (code == OK) { out.writeBoolean(result != null); if (result != null) result.write(out); }
             }
             touched.set(SystemClock.elapsedRealtime());
@@ -328,17 +352,21 @@ public final class RootFileOps {
         final Request request;
         final Scope scope;
         Handle parent, writable;
-        Entry source;
+        Entry source, replacementTarget;
         final List<Entry> items = new ArrayList<>();
-        final Set<String> critical;
+        Set<String> critical = Collections.emptySet();
         Prepared(Request request, Scope scope) throws IOException, ErrnoException {
             this(request, scope, false);
         }
         Prepared(Request request, Scope scope, boolean sharedCreate) throws IOException, ErrnoException {
             this.request = request; this.scope = scope;
-            critical = request.operation == CREATE || request.operation == WRITE_EMPTY || request.operation == REPLACE
-                    || request.operation == OWNER || request.operation == TIMES ? Collections.emptySet() : criticalIdentities();
             switch (request.operation) {
+                case MOVE_REPLACE:
+                    rejectProtected(request.source.path); rejectProtected(request.parent.path);
+                    source = entry(request.source, scope);
+                    replacementTarget = entry(request.parent, scope);
+                    checkCritical(source); checkCritical(replacementTarget);
+                    break;
                 case CREATE:
                     checkName(request.name);
                     // A scoped mount may expose /storage/emulated/0 while hiding its container.
@@ -351,7 +379,7 @@ public final class RootFileOps {
                     absent(parent.child(request.name)); break;
                 case RENAME: case MOVE:
                     checkName(request.name); rejectProtected(request.source.path);
-                    source = entry(request.source, scope); rejectCritical(source, critical);
+                    source = entry(request.source, scope); checkCritical(source);
                     parent = pinDirectory(request.parent, scope);
                     // A different-device MOVE is only a verdict: not even a destination conflict
                     // or subtree lookup changes it into a copying/mutating fast path.
@@ -373,7 +401,7 @@ public final class RootFileOps {
                     }
                     Set<String> entries = new HashSet<>();
                     for (Spec spec : request.items) {
-                        Entry entry = entry(spec, scope); rejectCritical(entry, critical);
+                        Entry entry = entry(spec, scope); checkCritical(entry);
                         if (!entries.add(id(entry.parent.stat) + "/" + entry.name)) throw new IOException("删除批次包含同一目录项别名");
                         items.add(entry);
                     }
@@ -422,8 +450,15 @@ public final class RootFileOps {
                 default: throw new IOException("未知操作");
             }
         }
+        private void checkCritical(Entry item) throws IOException, ErrnoException {
+            // Volume-root inode guards apply to directories. Ordinary files still get the
+            // protected-path check without enumerating every mounted volume for each move.
+            if (item.directory != null && critical.isEmpty()) critical = criticalIdentities();
+            rejectCritical(item, critical);
+        }
         Result run(ProgressGate channel) throws IOException, ErrnoException {
             switch (request.operation) {
+                case MOVE_REPLACE: return moveReplace(channel);
                 case CREATE: return create(channel);
                 case WRITE_EMPTY:
                     if (!(channel instanceof Channel)) throw new IOException("新文件写入需要数据通道");
@@ -433,7 +468,7 @@ public final class RootFileOps {
                     source.requireCurrent();
                     Channel writer = (Channel) channel;
                     File target = new File(source.path()), temporary = new File(source.parent.proc(), ".dualstack-" + UUID.randomUUID());
-                    Result result = RootWriter.write(target, temporary, request.size, request.name, writer.payload(), writer::verify);
+                    Result result = RootWriter.write(target, temporary, request.size, request.name, writer.payload(), writer::verify, () -> writer.step(source.name));
                     return new Result(request.source.path, result.identity, result.parentIdentity, result.directoryIdentity,
                             result.mode, result.uid, result.gid, result.size, result.modified);
                 case CHMOD:
@@ -481,6 +516,9 @@ public final class RootFileOps {
         }
         private Result writeEmpty(Channel channel) throws IOException, ErrnoException {
             channel.step(source.name); source.requireCurrent(); requireEmpty(Os.fstat(writable.fd()));
+            MessageDigest writtenDigest;
+            try { writtenDigest = MessageDigest.getInstance("SHA-256"); }
+            catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
             byte[] buffer = new byte[PAYLOAD_LIMIT];
             long total = 0; int count;
             while ((count = channel.readPayload(buffer)) != -1) {
@@ -491,6 +529,7 @@ public final class RootFileOps {
                     if (written <= 0) throw new IOException("目标写入未前进");
                     offset += written;
                 }
+                writtenDigest.update(buffer, 0, count);
                 total += count;
             }
             if (request.size >= 0 && total != request.size) throw new IOException("来源长度不完整");
@@ -501,7 +540,39 @@ public final class RootFileOps {
                     || actual.st_mode != source.stat.st_mode || actual.st_uid != source.stat.st_uid || actual.st_gid != source.stat.st_gid)
                 throw new IOException("写入期间新文件的长度、类型或元数据变化");
             source.requireCurrent();
-            return new Result(request.source.path, actual, id(source.parent.stat));
+            return new Result(request.source.path, id(actual), id(source.parent.stat), null, actual.st_mode,
+                    actual.st_uid, actual.st_gid, actual.st_size, actual.st_mtime * 1000L, hex(writtenDigest.digest()));
+        }
+        private Result moveReplace(ProgressGate channel) throws IOException, ErrnoException {
+            Entry target = replacementTarget;
+            if (!OsConstants.S_ISREG(source.stat.st_mode) || !OsConstants.S_ISREG(target.stat.st_mode)
+                    || source.stat.st_dev != target.stat.st_dev || same(source.stat, target.stat)) return null;
+            channel.step(source.name);
+            StructStat from = Os.lstat(source.path()), to = Os.lstat(target.path());
+            requireSame(source.stat, from); requireSame(target.stat, to);
+            if (!FileStore.statIdentity(to).equals(request.name))
+                throw new IOException("目标在确认后发生变化，请重新选择：" + target.name);
+            if (from.st_nlink != 1 || to.st_nlink != 1
+                    || from.st_mode != to.st_mode || from.st_uid != to.st_uid || from.st_gid != to.st_gid) return null;
+            try {
+                if (!Arrays.equals(moveLabel(source.path()), moveLabel(target.path()))) return null;
+            } catch (ErrnoException unavailable) {
+                return null;
+            }
+            try { Os.rename(source.path(), target.path()); }
+            catch (ErrnoException error) {
+                if (error.errno == OsConstants.EXDEV || error.errno == OsConstants.ERANGE && filesystemMapsOwner(from.st_dev)) return null;
+                throw error;
+            }
+            StructStat moved = Os.lstat(target.path()); requireSame(from, moved);
+            return new Result(request.parent.path, moved, id(target.parent.stat));
+        }
+        private static byte[] moveLabel(String path) throws ErrnoException {
+            try { return Os.getxattr(path, "security.selinux"); }
+            catch (ErrnoException error) {
+                if (error.errno == OsConstants.ENODATA || error.errno == OsConstants.EOPNOTSUPP) return null;
+                throw error;
+            }
         }
         private static void requireEmpty(StructStat stat) throws IOException {
             if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != 0 || stat.st_nlink != 1)
@@ -707,13 +778,19 @@ public final class RootFileOps {
         return directory;
     }
 
-    private static boolean filesystemMapsOwner(long device) throws IOException {
+    static boolean filesystemMapsOwner(long device) throws IOException {
         try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/mountinfo"))) {
             return filesystemMapsOwner(device, reader);
         }
     }
     static boolean filesystemMapsOwner(long device, BufferedReader mounts) throws IOException {
-        // Linux dev_t encoding used by stat(2) and /proc/*/mountinfo, including large minors.
+        String type = filesystemType(device, mounts);
+        return type.equals("fuse") || type.startsWith("fuse.") || type.equals("fuseblk")
+                || type.equals("sdcardfs") || type.equals("vfat") || type.equals("exfat")
+                || type.equals("ntfs") || type.equals("ntfs3");
+    }
+    static String filesystemType(long device, BufferedReader mounts) throws IOException {
+        // Linux dev_t encoding used by stat(2) and /proc/self/mountinfo.
         long major = (device >>> 8 & 0xfffL) | (device >>> 32 & 0xfffff000L);
         long minor = (device & 0xffL) | (device >>> 12 & 0xffffff00L);
         String expected = major + ":" + minor, line;
@@ -721,14 +798,9 @@ public final class RootFileOps {
             int separator = line.indexOf(" - ");
             if (separator < 0) continue;
             String[] fields = line.substring(0, separator).split(" ", 4);
-            if (fields.length < 3 || !fields[2].equals(expected)) continue;
-            String type = line.substring(separator + 3).split(" ", 2)[0];
-            return type.equals("fuse") || type.startsWith("fuse.") || type.equals("fuseblk")
-                    || type.equals("sdcardfs") || type.equals("vfat") || type.equals("exfat")
-                    || type.equals("ntfs") || type.equals("ntfs3");
+            if (fields.length >= 3 && fields[2].equals(expected)) return line.substring(separator + 3).split(" ", 2)[0];
         }
-        // Unknown/private filesystems keep the strict parent-owner contract.
-        return false;
+        return "";
     }
     private static Handle pinDirectory(Spec spec, Scope scope) throws IOException, ErrnoException {
         String path = normalized(spec.path);
@@ -961,6 +1033,15 @@ public final class RootFileOps {
     }
     private static boolean regularOrDirectory(StructStat stat) { return OsConstants.S_ISREG(stat.st_mode) || OsConstants.S_ISDIR(stat.st_mode); }
     private static String shortText(String text) { if (text == null) return ""; return text.length() > 8000 ? text.substring(0, 8000) : text; }
+    private static String hex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] output = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int value = bytes[i] & 255;
+            output[i * 2] = digits[value >>> 4]; output[i * 2 + 1] = digits[value & 15];
+        }
+        return new String(output);
+    }
     private static void nullable(DataOutputStream out, String value) throws IOException { out.writeBoolean(value != null); if (value != null) out.writeUTF(value); }
     private static String nullable(DataInputStream in) throws IOException { return in.readBoolean() ? in.readUTF() : null; }
     private static byte[] frame(DataInputStream in, int maximum, boolean allowEof) throws IOException {

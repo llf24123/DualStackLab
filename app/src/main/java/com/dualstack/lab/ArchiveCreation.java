@@ -9,16 +9,36 @@ import java.util.*;
 final class ArchiveCreation {
     static FileStore.Node create(Context context,FileStore store,List<FileStore.Node> sources,FileStore.Node destination,
             String name,String format,char[] password,int level,long splitSize,boolean removeSources)throws IOException {
+        return create(context,store,sources,destination,name,format,password,level,splitSize,removeSources,null);
+    }
+    static FileStore.Node create(Context context,FileStore store,List<FileStore.Node> sources,FileStore.Node destination,
+            String name,String format,char[] password,int level,long splitSize,boolean removeSources,
+            java.util.function.Consumer<FileStore.Node> retained)throws IOException {
         FileStore.checkName(name);if(sources.isEmpty())throw new IOException("没有选中文件");
         if (splitSize > 0 && ((!format.equals("zip") && !format.equals("7z")) || destination.container != null))
             throw new IOException("ZIP / 7Z 分卷请保存到普通目录");
         if(!name.toLowerCase(Locale.ROOT).endsWith("."+format))throw new IOException("文件名需以 ."+format+" 结尾");
         for(FileStore.Node source:sources)store.checkCopy(source,destination);
         Map<FileStore.Node,FileStore.OutputVersion> versions=new LinkedHashMap<>();
-        if(removeSources){Tasks.Progress.phase("核对来源");for(var source:sources)versions.put(source,store.outputVersion(source));}
+        FileStore.MoveMembers members=store.new MoveMembers();
+        Map<String,List<FileStore.Node>> archiveGroups=new LinkedHashMap<>();
+        Map<String,String> archiveRevisions=new HashMap<>();
+        if(removeSources){
+            Tasks.Progress.phase("核对来源");
+            for(var source:sources){
+                FileStore.checkRemoval(source);
+                if(source.container!=null){
+                    String key=source.container.key();
+                    if(!archiveGroups.containsKey(key))archiveRevisions.put(key,store.fingerprint(source.container));
+                    archiveGroups.computeIfAbsent(key,ignored->new ArrayList<>()).add(source);
+                }
+                versions.put(source,store.outputVersion(source));
+            }
+        }
         File folder=Files.createTempDirectory(context.getCacheDir().toPath(),"archive-create-").toFile();
         File archive=new File(folder,name);
         FileStore.CopyLedger ledger=store.new CopyLedger();boolean complete=false;
+        List<String> publishedRemote=new ArrayList<>();
         try{
             Tasks.Progress.phase("压缩文件");
             List<File> parts;
@@ -30,6 +50,7 @@ final class ArchiveCreation {
                     String entry=ArchiveFormats.single(archive)?ArchiveOps.list(archive,"").get(0).path():source.name+(source.directory?"/":"");
                     FileStore.Node packed=FileStore.archiveNode(FileStore.local(archive),entry,source.directory,source.size,source.modified);
                     if(!versions.get(source).content().equals(store.contentSignature(packed,new HashSet<>())))throw new IOException("归档内容校验不一致，来源保留："+source.name);
+                    if(source.container==null)recordPackedMembers(store,members,source,packed);
                 }
             }
             File main = archive;
@@ -47,13 +68,21 @@ final class ArchiveCreation {
             for(File part:parts)if(existing.contains(part.getName()))throw new IOException("同名文件或分卷已存在："+part.getName());
             File mainPart = main;
             List<File> ordered=new ArrayList<>(parts);ordered.sort(Comparator.comparing((File f)->f.equals(mainPart)).thenComparing(File::getName));
-            Map<FileStore.Node,String> outputVersions=new LinkedHashMap<>();FileStore.Node result=null;
+            boolean remote=RemoteMount.owns(destination.uri);
+            Map<FileStore.Node,String> outputDigests=new LinkedHashMap<>();FileStore.Node result=null;
             Tasks.Progress.phase("保存压缩文件");
-            for(File part:ordered){Tasks.Progress.check();FileStore.Node out=store.create(destination,part.getName(),false);ledger.record(out);
-                if(!part.getName().equals(out.name))throw new IOException("目标提供方更改了文件名，已取消保存："+out.name);
-                store.write(out,part);ledger.record(out);
-                if(removeSources){String digest=FileIntegrity.calculate(store,out).sha256();String expected=FileIntegrity.calculate(new FileInputStream(part),new java.util.concurrent.atomic.AtomicBoolean()).sha256();
-                    if(!digest.equals(expected))throw new IOException("写入后校验失败，来源保留："+out.name);outputVersions.put(out,store.fingerprint(out));}
+            for(File part:ordered){
+                Tasks.Progress.check();
+                FileStore.Node out;
+                String expected=null;
+                if(removeSources||!remote)try(InputStream input=new BufferedInputStream(new FileInputStream(part))){expected=FileStore.digest(input);}
+                if(remote){
+                    out=RemoteMount.get(destination.uri).upload(store,FileStore.local(part),destination,part.getName(),null,null);
+                    publishedRemote.add(out.name);
+                }else{
+                    out=store.publishArchivePart(destination,part,ledger,expected);
+                }
+                if(removeSources)outputDigests.put(out,expected);
                 if(part.equals(mainPart))result=out;
             }
             if(result==null)throw new IOException("缺少归档主文件");
@@ -62,17 +91,55 @@ final class ArchiveCreation {
             if(removeSources){
                 try{
                     for(var source:sources)if(!versions.get(source).equals(store.outputVersion(source)))throw new IOException("来源发生变化："+source.name);
-                    for(var out:outputVersions.entrySet())store.checkRevision(out.getKey(),out.getValue());
+                    Map<FileStore.Node, String> verifiedStamps = new HashMap<>();
+                    ArchiveOps.ArchiveGuard published = () -> {
+                        for (var output : outputDigests.entrySet()) {
+                            Tasks.Progress.check();
+                            FileStore.Node node = output.getKey();
+                            String stamp = FileStore.stableLocalVersion(node);
+                            if (stamp != null && stamp.equals(verifiedStamps.get(node))) continue;
+                            try (InputStream input = store.read(node)) {
+                                if (!output.getValue().equals(FileStore.digest(input))
+                                        || !Objects.equals(stamp, FileStore.stableLocalVersion(node)))
+                                    throw new IOException("目标归档或分卷已变化，来源保留：" + node.name);
+                            }
+                            if (stamp != null) verifiedStamps.put(node, stamp);
+                        }
+                    };
+                    published.verify();
                     Tasks.Progress.phase("删除已校验来源");
-                    for(var source:sources){Tasks.Progress.check();if(!versions.get(source).equals(store.outputVersion(source)))throw new IOException("来源发生变化："+source.name);store.delete(source);}
+                    members.remove(retained, published);
+                    for(var group:archiveGroups.entrySet()){
+                        var entries=group.getValue();
+                        store.removeArchiveEntries(entries.get(0).container,entries,archiveRevisions.get(group.getKey()), published);
+                    }
                 }catch(IOException error){throw new IOException("压缩包已保存；部分或全部来源未删除："+error.getMessage(),error);}
             }
             return result;
-        }catch(IOException|RuntimeException error){if(!complete)Tasks.Progress.cleanup(()->ledger.rollback(error));throw error;}
+        }catch(IOException|RuntimeException error){
+            if(!complete){
+                Tasks.Progress.cleanup(()->ledger.rollback(error));
+                if(!publishedRemote.isEmpty())throw new IOException("保存未全部完成，服务器已接收："+String.join("、",publishedRemote)+"。"+error.getMessage(),error);
+            }
+            throw error;
+        }
         finally{
             ArchiveOps.clearPassword(archive);ArchiveOps.forget(archive);
             try(var paths=Files.walk(folder.toPath())){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}
             catch(IOException|RuntimeException cleanup){android.util.Log.w("ArchiveCreation","清理压缩临时文件失败",cleanup);}
+        }
+    }
+    private static void recordPackedMembers(FileStore store,FileStore.MoveMembers members,FileStore.Node source,FileStore.Node packed)throws IOException {
+        FileStore.checkRemoval(source);
+        members.record(source,packed);
+        if(!packed.directory)return;
+        Map<String,FileStore.Node> children=new HashMap<>();
+        for(var child:store.list(source))children.put(child.name,child);
+        for(var entry:store.list(packed)){
+            Tasks.Progress.check();
+            var child=children.get(entry.name);
+            if(child==null||child.directory!=entry.directory)throw new IOException("来源发生变化："+entry.name);
+            recordPackedMembers(store,members,child,entry);
         }
     }
     static List<File> splitSevenZ(File archive, long partSize) throws IOException {

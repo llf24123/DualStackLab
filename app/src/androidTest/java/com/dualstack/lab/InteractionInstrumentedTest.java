@@ -114,8 +114,69 @@ public class InteractionInstrumentedTest {
         File file = zip();
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.fromFile(file)).setClass(context, MainActivity.class);
         scenario = ActivityScenario.launch(intent); find(By.desc("双栈 Lab · " + left.getPath()));
+        find(By.text(file.getName())); assertLocated(file);
         find(By.text(file.getName())).click(); find(By.text("inside.txt")); capture("external-zip");
         device.pressBack(); find(By.desc("双栈 Lab · " + left.getPath()));
+    }
+    @Test public void externalLocationScrollsToTheFileAndKeepsItsMarkAcrossRecreation() throws Exception {
+        for (int i = 0; i < 100; i++) Files.write(new File(left, "item-" + i + ".txt").toPath(), new byte[0]);
+        File late = new File(left, "z-located.txt");
+        Files.write(late.toPath(), new byte[]{65});
+        Intent original = new Intent(Intent.ACTION_VIEW, Uri.fromFile(late)).setClass(context, MainActivity.class);
+        scenario = ActivityScenario.launch(original);
+        find(By.text(late.getName()));
+        assertLocated(late);
+        scenario.recreate();
+        find(By.text(late.getName()));
+        assertLocated(late);
+        File hidden = new File(left, ".hidden-located.txt");
+        Files.write(hidden.toPath(), new byte[]{66});
+        try {
+            scenario.onActivity(a -> {
+                try {
+                    var field = MainActivity.class.getDeclaredField("showHidden");
+                    field.setAccessible(true);
+                    field.setBoolean(a, false);
+                } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+                ((MainActivity) a).onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.fromFile(hidden)).setClass(context, MainActivity.class));
+            });
+            find(By.text(hidden.getName()));
+            assertLocated(hidden);
+        } finally {
+            // ActivityScenario matches its launch intent while closing the Activity.
+            scenario.onActivity(a -> a.setIntent(original));
+        }
+    }
+    @Test public void explicitFilterExcludesMarkedExternalFileFromSelectAll() throws Exception {
+        File marked = new File(left, "external-mark.txt");
+        File match = new File(left, "visible-result.txt");
+        Files.write(marked.toPath(), new byte[]{65});
+        Files.write(match.toPath(), new byte[]{66});
+        Intent original = new Intent(Intent.ACTION_VIEW, Uri.fromFile(marked)).setClass(context, MainActivity.class);
+        scenario = ActivityScenario.launch(original);
+        find(By.text(marked.getName()));
+        assertLocated(marked);
+
+        find(By.desc("同步另一窗口")).longClick();
+        find(By.desc("快速过滤关键字")).setText("visible-result");
+        find(By.desc("完成过滤")).click();
+        assertTrue(device.wait(Until.gone(By.text(marked.getName())), 10000));
+        find(By.text(match.getName()));
+        scenario.onActivity(activity -> {
+            Object pane = ManualAlignmentInstrumentedTest.field(activity, "left");
+            ManualAlignmentInstrumentedTest.invoke(pane, "selectAll");
+            assertEquals(java.util.Set.of(FileStore.local(match).key()),
+                    ManualAlignmentInstrumentedTest.field(pane, "selected"));
+        });
+    }
+
+    private void assertLocated(File file) throws Exception {
+        String canonical = file.getCanonicalPath();
+        scenario.onActivity(a -> {
+            Object pane = ManualAlignmentInstrumentedTest.field(a, "left");
+            assertEquals(canonical, ManualAlignmentInstrumentedTest.field(pane, "marked"));
+            assertTrue(((java.util.Set<?>)ManualAlignmentInstrumentedTest.field(pane, "selected")).isEmpty());
+        });
     }
     @Test public void archiveNavigationShowsItsLocationBeforeTheIndexFinishes() throws Exception {
         zip(); main(); find(By.text("external.zip"));
@@ -156,7 +217,8 @@ public class InteractionInstrumentedTest {
         Intent intent = new Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).setClass(context, MainActivity.class);
         scenario = ActivityScenario.launch(intent); find(By.desc("双栈 Lab · " + shared.getCanonicalPath()));
-        assertTrue(file.exists()); find(By.text("stream.zip")).click(); find(By.text("inside.txt"));
+        assertTrue(file.exists()); find(By.text("stream.zip")); assertLocated(file);
+        find(By.text("stream.zip")).click(); find(By.text("inside.txt"));
         capture("external-stream-zip");
     }
     @Test public void externalAppContentUriLocatesOriginalAndPipeDoesNotImport() throws Exception {

@@ -12,13 +12,13 @@ final class TerminalSessions {
     private static final Map<String,Entry> entries=new LinkedHashMap<>();
     static final class Entry implements TerminalSessionClient {
         final String id; String title; final Intent intent; final TerminalSession session;
-        ExecutableFile.Prepared prepared; File marker; volatile File outputLog; final File logs;
+        ExecutableFile.Prepared prepared; File marker; final TerminalOutput outputLog;
         final String cwd,arguments; final boolean root,pipe,stopped;
         boolean claimed,finished;
-        Entry(String id,String title,Intent intent,TerminalSession session,ExecutableFile.Prepared prepared,File marker,File outputLog,
-                File logs,String cwd,String arguments,boolean root,boolean pipe,boolean stopped){
+        Entry(String id,String title,Intent intent,TerminalSession session,ExecutableFile.Prepared prepared,File marker,TerminalOutput outputLog,
+                String cwd,String arguments,boolean root,boolean pipe,boolean stopped){
             this.id=id;this.title=title;this.intent=new Intent(intent);this.session=session;this.prepared=prepared;this.marker=marker;
-            this.outputLog=outputLog;this.logs=logs;this.cwd=cwd;this.arguments=arguments;this.root=root;this.pipe=pipe;this.stopped=stopped;
+            this.outputLog=outputLog;this.cwd=cwd;this.arguments=arguments;this.root=root;this.pipe=pipe;this.stopped=stopped;
         }
         @Override public void onSessionFinished(TerminalSession from){
             synchronized(this){if(claimed||finished)return;finished=true;}
@@ -27,9 +27,13 @@ final class TerminalSessions {
             ExecutableFile.Prepared cleanup;File pid;
             synchronized(this){cleanup=prepared;prepared=null;pid=marker;marker=null;}
             trimFinished();
-            Tasks.IO.execute(()->{try{if(outputLog==null){File log=File.createTempFile("terminal-output-",".txt",logs);Files.write(log.toPath(),text.getBytes(StandardCharsets.UTF_8));outputLog=log;}}
-                catch(IOException e){android.util.Log.w("TerminalSessions","保存终端日志失败",e);}
-                finally{try{if(cleanup!=null)cleanup.close();if(pid!=null)Files.deleteIfExists(pid.toPath());}catch(IOException e){android.util.Log.w("TerminalSessions","清理终端临时文件失败",e);}}});
+            outputLog.save(text);
+            Tasks.IO.execute(() -> {
+                try { if (cleanup != null) cleanup.close(); }
+                catch (IOException error) { android.util.Log.w("TerminalSessions", "清理终端临时文件失败", error); }
+                try { if (pid != null) Files.deleteIfExists(pid.toPath()); }
+                catch (IOException error) { android.util.Log.w("TerminalSessions", "清理进程标记失败", error); }
+            });
         }
         public void onTextChanged(TerminalSession s){}public void onTitleChanged(TerminalSession s){}
         public void onCopyTextToClipboard(TerminalSession s,String text){}public void onPasteTextFromClipboard(TerminalSession s){}
@@ -41,11 +45,21 @@ final class TerminalSessions {
         public void logStackTrace(String tag,Exception e){android.util.Log.e(tag,e.getMessage(),e);}
     }
     static synchronized void park(Entry entry){entries.put(entry.id,entry);entry.session.updateTerminalSessionClient(entry);if(!entry.session.isRunning())entry.onSessionFinished(entry.session);trimFinished();}
-    private static synchronized void trimFinished(){int finished=0;for(Entry entry:entries.values())if(!entry.session.isRunning())finished++;Iterator<Entry> iterator=entries.values().iterator();while(finished>12&&iterator.hasNext())if(!iterator.next().session.isRunning()){iterator.remove();finished--;}}
+    private static synchronized void trimFinished() {
+        long finished = entries.values().stream().filter(entry -> !entry.session.isRunning()).count();
+        Iterator<Entry> iterator = entries.values().iterator();
+        while (finished > 12 && iterator.hasNext()) {
+            Entry entry = iterator.next();
+            if (entry.session.isRunning()) continue;
+            iterator.remove();
+            entry.outputLog.discard();
+            finished--;
+        }
+    }
     static synchronized Entry take(String id){Entry entry=entries.remove(id);if(entry!=null)synchronized(entry){entry.claimed=true;}return entry;}
     static synchronized List<Entry> list(){return new ArrayList<>(entries.values());}
     static synchronized void rename(String id,String title){Entry entry=entries.get(id);if(entry!=null)entry.title=title;}
-    static synchronized void forgetFinished(String id){Entry entry=entries.get(id);if(entry!=null&&!entry.session.isRunning())entries.remove(id);}
+    static synchronized void forgetFinished(String id){Entry entry=entries.get(id);if(entry!=null&&!entry.session.isRunning()){entries.remove(id);entry.outputLog.discard();}}
     static void localizeFinished(TerminalSession session,boolean stopped){
         TerminalEmulator emulator=session.getEmulator();if(emulator==null)return;
         String transcript=emulator.getScreen().getTranscriptText();

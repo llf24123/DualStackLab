@@ -30,6 +30,25 @@ public class Iteration49InstrumentedTest {
         }
     }
 
+    @Test public void syncPreviewIncludesEveryOperationAndSkippedRow() {
+        var ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var source = FileStore.local(new File(ctx.getCacheDir(), "preview.txt"));
+        var ops = new java.util.ArrayList<DirectorySync.Operation>();
+        for (int i = 0; i < 225; i++) {
+            ops.add(new DirectorySync.Operation("row-" + i, source, "", null, "", source, ""));
+        }
+        var preview = new DirectorySync.Preview(ops, List.of("已跳过的项目"));
+        try (var screen = androidx.test.core.app.ActivityScenario.launch(DirectoryCompareActivity.class)) {
+            screen.onActivity(a -> {
+                var dialog = a.showSyncPreview(preview);
+                var list = dialog.getListView();
+                assertEquals(226, list.getCount());
+                assertEquals("已有同名 · row-224", list.getItemAtPosition(224));
+                assertEquals("已跳过的项目", list.getItemAtPosition(225));
+                dialog.dismiss();
+            });
+        }
+    }
     @Test public void findsTextBeyondTwoMiBWithCorrectCrLfLineNumber() throws Exception {
         byte[] output = ("日志 " + "a".repeat(1024) + "\r\n").repeat(2300).concat("最后 needle-19").getBytes(StandardCharsets.UTF_8);
         assertTrue(output.length > 2 * 1024 * 1024);

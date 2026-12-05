@@ -14,7 +14,7 @@ final class SettingsBackup {
     private static final Set<String> BOOLEANS = Set.of("showHidden", "comfortable", "regex-left", "regex-right");
     private static final Set<String> INTEGERS = Set.of("sort-left", "sort-right");
     record Data(JSONObject main, String theme, ThemeMaterial material, Map<ThemeMaterial,IconStyle> iconStyles, List<DirectoryPlaces.Entry> bookmarks, List<DirectoryPlaces.Entry> recent,
-                Map<String, RenameExpression.Config> templates, Map<String, OpenMethods.Choice> openMethods, List<Integer> openOrder, JSONObject extras) { }
+                Map<String, RenameExpression.Config> templates, Map<String, OpenMethods.Choice> openMethods, List<Integer> openOrder, JSONObject extras, List<PaneBookmarks.Group> paneGroups) { }
     static byte[] export(Context context) throws Exception {
         new DirectoryPlaces(context);
         JSONObject main = new JSONObject(); var prefs = context.getSharedPreferences("MainActivity", 0);
@@ -32,6 +32,7 @@ final class SettingsBackup {
                 .put("openOrder", new JSONArray(OpenMethods.order(context)))
                 .put("extras", SettingsExtras.export(context))
                 .put("bookmarks", new JSONArray(places.getString("bookmarks", "[]")))
+                .put("paneGroups", PaneBookmarks.encode(new PaneBookmarks(context).groups()))
                 .put("recent", new JSONArray(places.getString("recent", "[]"))).toString(2).getBytes(StandardCharsets.UTF_8);
         if (data.length > LIMIT) throw new IOException("备份超过 2 MB，请减少书签后重试");
         return data;
@@ -73,7 +74,8 @@ final class SettingsBackup {
         return new Data(main, theme, material, Collections.unmodifiableMap(iconStyles),entries(json.getJSONArray("bookmarks")), entries(json.getJSONArray("recent")),
                 json.has("renameTemplates") ? RenameTemplates.read(json.getJSONObject("renameTemplates").toString()) : null,
                 json.has("openMethods") ? OpenMethods.read(json.getJSONObject("openMethods").toString()) : null,
-                json.has("openOrder") ? OpenMethods.parseOrder(json.getJSONArray("openOrder").toString()) : null, extras);
+                json.has("openOrder") ? OpenMethods.parseOrder(json.getJSONArray("openOrder").toString()) : null, extras,
+                json.has("paneGroups") ? PaneBookmarks.decode(json.getJSONArray("paneGroups")) : null);
     }
     private static List<DirectoryPlaces.Entry> entries(JSONArray array) throws Exception {
         if (array.length() > 5000) throw new IOException("备份中的目录数量过多");
@@ -93,7 +95,7 @@ final class SettingsBackup {
         }
         return List.copyOf(entries);
     }
-    private static void validateLocation(String key) throws IOException { validateLocation(key, 0); }
+    static void validateLocation(String key) throws IOException { validateLocation(key, 0); }
     private static void validateLocation(String key, int depth) throws IOException {
         if (key.isEmpty() || key.length() > 16384 || key.indexOf('\0') >= 0 || depth > 8) throw new IOException("目录地址无效");
         if (key.startsWith("/") || key.startsWith("root:/") || key.startsWith("content://")) return;
@@ -117,7 +119,6 @@ final class SettingsBackup {
         Map<String, ?> oldTemplates = new HashMap<>(templates.getAll()), oldMethods = new HashMap<>(openMethods.getAll());
         String templateJson = null, methodJson = null;
         if (data.extras != null) SettingsExtras.validate(data.extras);
-        SettingsExtras.Snapshot oldExtras = data.extras == null ? null : SettingsExtras.snapshot(context);
         if (data.templates != null) {
             Map<String, RenameExpression.Config> merged = merge ? RenameTemplates.load(context) : new LinkedHashMap<>();
             data.templates.forEach(merged::putIfAbsent); templateJson = RenameTemplates.encode(merged); RenameTemplates.read(templateJson);
@@ -126,6 +127,7 @@ final class SettingsBackup {
             Map<String, OpenMethods.Choice> merged = merge ? OpenMethods.load(context) : new TreeMap<>();
             data.openMethods.forEach(merged::putIfAbsent); methodJson = OpenMethods.encode(merged); OpenMethods.read(methodJson);
         }
+        SettingsExtras.Snapshot oldExtras = data.extras == null ? null : SettingsExtras.snapshot(context, data.extras.has("syntax"));
         try {
             var editor = main.edit();
             if (!merge) { for (String key : STRINGS) editor.remove(key); for (String key : BOOLEANS) editor.remove(key); for (String key : INTEGERS) editor.remove(key); }
@@ -141,8 +143,14 @@ final class SettingsBackup {
                 IconStyle value=data.iconStyles.get(family);
                 if(value!=null || !merge)IconStyle.write(themeEditor,family,value==null?IconStyle.FOLLOW:value);
             }
-            if (!editor.commit() || !themeEditor.commit()
-                    || !places.edit().putString("bookmarks", encode(bookmarks)).putString("recent", encode(recent)).commit()) throw new IOException("保存设置失败");
+            var placeEditor = places.edit().putString("bookmarks", encode(bookmarks)).putString("recent", encode(recent));
+            if (data.paneGroups != null) {
+                Map<String, PaneBookmarks.Group> groups = new LinkedHashMap<>();
+                if (merge) for (var group : new PaneBookmarks(context).groups()) groups.put(group.name(), group);
+                for (var group : data.paneGroups) groups.putIfAbsent(group.name(), group);
+                placeEditor.putString("paneGroups", PaneBookmarks.encode(groups.values()).toString());
+            }
+            if (!editor.commit() || !themeEditor.commit() || !placeEditor.commit()) throw new IOException("保存设置失败");
             if (templateJson != null && !templates.edit().putString("values", templateJson).commit()) throw new IOException("保存改名模板失败");
             var methodsEditor = openMethods.edit();
             if (methodJson != null) methodsEditor.putString("values", methodJson);
@@ -154,7 +162,7 @@ final class SettingsBackup {
             restore(templates, oldTemplates); restore(openMethods, oldMethods);
             try { SettingsExtras.restore(context, oldExtras); } catch (Exception rollback) { error.addSuppressed(rollback); }
             throw error;
-        }
+        } finally { if (oldExtras != null) oldExtras.close(); }
     }
     private static List<DirectoryPlaces.Entry> merge(List<DirectoryPlaces.Entry> first, List<DirectoryPlaces.Entry> second) {
         Map<String, DirectoryPlaces.Entry> values = new LinkedHashMap<>();

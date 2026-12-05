@@ -6,12 +6,22 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.archivers.tar.TarConstants;
+import org.apache.commons.compress.MemoryLimitException;
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry;
+import org.apache.commons.compress.archivers.sevenz.SevenZFile;
+import org.apache.commons.compress.archivers.sevenz.SevenZMethod;
+import org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration;
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile;
+import org.tukaani.xz.LZMA2Options;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.zip.CRC32;
 import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
@@ -89,6 +99,22 @@ public class ArchiveFormatsInstrumentedTest {
         assertArrayEquals(new String[]{"keep.txt"}, destination.list());
     }
 
+    @Test public void visibleDestinationRetainsCompletedFilesAfterAnExtractionFailure() throws Exception {
+        File archive = new File(work, "visible.tar");
+        try (TarArchiveOutputStream output = output(archive)) {
+            add(output, "new.txt", "new");
+            add(output, "keep.txt", "replace");
+        }
+        File destination = new File(work, "visible");
+        assertTrue(destination.mkdir());
+        File keep = new File(destination, "keep.txt");
+        Files.write(keep.toPath(), "original".getBytes(StandardCharsets.UTF_8));
+        assertThrows(IOException.class, () -> ArchiveOps.extractVisible(archive, List.of(""), destination, false));
+        assertEquals("new", new String(Files.readAllBytes(new File(destination, "new.txt").toPath()), StandardCharsets.UTF_8));
+        assertEquals("original", new String(Files.readAllBytes(keep.toPath()), StandardCharsets.UTF_8));
+        assertEquals(2, destination.list().length);
+    }
+
     @Test public void traversalAndLinksFailWithoutLeavingExtractedFiles() throws Exception {
         for (String kind : List.of("traversal", "symlink", "hardlink")) {
             File archive = new File(work, kind + ".tar");
@@ -158,6 +184,102 @@ public class ArchiveFormatsInstrumentedTest {
         try { ArchiveFormats.pack(store, List.of(FileStore.local(work)), nested, "7z"); fail("Self-inclusion accepted"); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("内部")); }
         assertFalse(nested.exists());
+    }
+
+    @Test public void sevenZWith256MiBDictionaryCopiesAndMovesToAnotherDirectory() throws Exception {
+        copyAndMoveSevenZ(32, 256 * 1024);
+    }
+
+    @Test public void sevenZWith384MiBDictionaryCopiesAndMovesToAnotherDirectory() throws Exception {
+        // Leave room for the app and the test's payload buffers.
+        Assume.assumeTrue("384 MiB dictionary requires a larger application heap",
+                Runtime.getRuntime().maxMemory() >= 480L * 1024 * 1024);
+        copyAndMoveSevenZ(33, 272 * 1024);
+    }
+
+    private void copyAndMoveSevenZ(int dictionaryProperty, int previousLimitKiB) throws Exception {
+        File archive = new File(work, "large-dictionary.7z");
+        byte[] payload = new byte[8 * 1024 * 1024];
+        byte[] pattern = new byte[8192];
+        new java.util.Random(79).nextBytes(pattern);
+        for (int offset = 0; offset < payload.length; offset += pattern.length)
+            System.arraycopy(pattern, 0, payload, offset, pattern.length);
+        byte[] kept = {12, 34, 56};
+        try (SevenZOutputFile out = new SevenZOutputFile(archive)) {
+            var options = new LZMA2Options(1);
+            options.setDictSize(64 * 1024);
+            out.setContentMethods(List.of(new SevenZMethodConfiguration(SevenZMethod.LZMA2, options)));
+            addSevenZFile(out, "folder/large.bin", payload);
+            addSevenZFile(out, "folder/keep.bin", kept);
+        }
+        setFirstLzma2DictionaryProperty(archive, dictionaryProperty);
+        try (SevenZFile old = SevenZFile.builder().setFile(archive).setMaxMemoryLimitKiB(previousLimitKiB).get()) {
+            var limit = assertThrows(MemoryLimitException.class, old::getNextEntry);
+            assertTrue(limit.getMemoryNeededInKb() > previousLimitKiB);
+        }
+
+        var source = FileStore.local(archive);
+        var entry = FileStore.archiveNode(source, "folder/large.bin", false, payload.length, 0);
+        File copied = new File(work, "copied");
+        File moved = new File(work, "moved");
+        assertTrue(copied.mkdir());
+        assertTrue(moved.mkdir());
+        store.copyAll(List.of(entry), FileStore.local(copied), false);
+        assertArrayEquals(payload, Files.readAllBytes(new File(copied, entry.name).toPath()));
+        var entries = ArchiveFormats.list(archive, "folder/");
+        assertEquals(2, entries.size());
+        assertTrue(entries.stream().allMatch(item -> item.modified() == 0));
+        store.copyAll(List.of(entry), FileStore.local(moved), true);
+        assertArrayEquals(payload, Files.readAllBytes(new File(moved, entry.name).toPath()));
+        assertEquals(List.of("keep.bin"), ArchiveFormats.list(archive, "folder/").stream().map(ArchiveOps.Item::name).toList());
+        try (InputStream input = ArchiveFormats.openEntry(archive, "folder/keep.bin")) {
+            assertArrayEquals(kept, input.readAllBytes());
+        }
+    }
+
+    @Test public void encryptedSevenZWriteBackKeepsOriginalArchive() throws Exception {
+        File source = new File(work, "private.txt");
+        Files.write(source.toPath(), new byte[]{7, 9});
+        File archive = new File(work, "private.7z");
+        char[] password = "fixture".toCharArray();
+        ArchiveFormats.pack(store, List.of(FileStore.local(source)), archive, "7z", 1, password);
+        byte[] original = Files.readAllBytes(archive.toPath());
+        ArchiveOps.setPassword(archive, password);
+        try {
+            var error = assertThrows(IOException.class, () -> ArchiveOps.removeAll(archive, java.util.Set.of("private.txt")));
+            assertTrue(error.getMessage().contains("加密设置"));
+            assertArrayEquals(original, Files.readAllBytes(archive.toPath()));
+        } finally { ArchiveOps.clearPassword(archive); }
+    }
+
+    private static void addSevenZFile(SevenZOutputFile out, String name, byte[] bytes) throws IOException {
+        SevenZArchiveEntry entry = new SevenZArchiveEntry();
+        entry.setName(name);
+        out.putArchiveEntry(entry);
+        out.write(bytes);
+        out.closeArchiveEntry();
+    }
+
+    /** Use a small encoder dictionary and increase the first folder's advertised decoder
+     * dictionary. All encoded distances still fit. Update the two 7z header CRCs. */
+    private static void setFirstLzma2DictionaryProperty(File file, int property) throws IOException {
+        byte[] archive = Files.readAllBytes(file.toPath());
+        ByteBuffer fields = ByteBuffer.wrap(archive).order(ByteOrder.LITTLE_ENDIAN);
+        int header = 32 + Math.toIntExact(fields.getLong(12));
+        int length = Math.toIntExact(fields.getLong(20));
+        int position = header;
+        while (position + 3 < header + length
+                && !(archive[position] == 0x21 && archive[position + 1] == 0x21
+                && archive[position + 2] == 1 && archive[position + 3] == 8)) position++;
+        assertTrue("LZMA2 folder missing", position + 3 < header + length);
+        archive[position + 3] = (byte) property;
+        CRC32 crc = new CRC32();
+        crc.update(archive, header, length);
+        fields.putInt(28, (int) crc.getValue());
+        crc.reset();
+        crc.update(archive, 12, 20);
+        fields.putInt(8, (int) crc.getValue());
+        Files.write(file.toPath(), archive);
     }
 
     @Test public void cancellingLargeBzipEntryRollsBackPartialOutput() throws Exception {

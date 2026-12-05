@@ -126,7 +126,7 @@ final class PropertyChecksums {
             throw new IOException("所选文件已被替换，请刷新后重新校验");
         return identity;
     }
-    private static InputStream openLocal(FileStore.Node node, String expected) throws IOException {
+    static InputStream openLocal(FileStore.Node node, String expected) throws IOException {
         // O_PATH classifies the leaf without opening a replaced device/FIFO. Reopen only
         // this pinned regular inode, so a path replacement cannot make open() block.
         final int pathOnly = 010000000;
@@ -159,7 +159,7 @@ final class PropertyChecksums {
             }
         } catch (android.system.ErrnoException error) { throw new IOException(error.getMessage(), error); }
     }
-    private static String localIdentity(StructStat stat) {
+    static String localIdentity(StructStat stat) {
         if (android.os.Build.VERSION.SDK_INT >= 27)
             return FileStore.statIdentity(stat) + ":" + stat.st_mtim.tv_nsec + ":" + stat.st_ctim.tv_sec + ":" + stat.st_ctim.tv_nsec;
         return FileStore.statIdentity(stat) + ":" + stat.st_ctime;

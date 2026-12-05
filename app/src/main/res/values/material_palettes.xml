@@ -1,118 +1,328 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 潮汐深海 (Tide) -->
     <style name="LabTideDay" parent="Theme.DualStack">
-        <item name="android:windowBackground">#F8FCFC</item>
-        <item name="android:colorBackground">#F8FCFC</item>
-        <item name="android:colorBackgroundFloating">#F8FCFC</item>
-        <item name="android:colorForeground">#192F3B</item>
-        <item name="android:textColorPrimary">#192F3B</item>
-        <item name="android:textColorSecondary">#4A626D</item>
-        <item name="android:colorAccent">#176B7C</item>
-        <item name="android:colorControlActivated">#176B7C</item>
-        <item name="android:colorControlNormal">#4A626D</item>
+        <item name="android:windowBackground">#F6FBFC</item>
+        <item name="android:colorBackground">#F6FBFC</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#132A36</item>
+        <item name="android:textColorPrimary">#132A36</item>
+        <item name="android:textColorSecondary">#466270</item>
+        <item name="android:colorAccent">#0F7488</item>
+        <item name="android:colorControlActivated">#0F7488</item>
+        <item name="android:colorControlNormal">#466270</item>
     </style>
     <style name="LabTideNight" parent="Theme.DualStack.Dark">
-        <item name="android:windowBackground">#111C23</item>
-        <item name="android:colorBackground">#111C23</item>
-        <item name="android:colorBackgroundFloating">#1D2B34</item>
-        <item name="android:colorForeground">#E3EEF1</item>
-        <item name="android:textColorPrimary">#E3EEF1</item>
-        <item name="android:textColorSecondary">#A6BCC6</item>
-        <item name="android:colorAccent">#76CED8</item>
-        <item name="android:colorControlActivated">#76CED8</item>
-        <item name="android:colorControlNormal">#A6BCC6</item>
+        <item name="android:windowBackground">#0D1821</item>
+        <item name="android:colorBackground">#0D1821</item>
+        <item name="android:colorBackgroundFloating">#172632</item>
+        <item name="android:colorForeground">#E4F1F6</item>
+        <item name="android:textColorPrimary">#E4F1F6</item>
+        <item name="android:textColorSecondary">#96B4C4</item>
+        <item name="android:colorAccent">#62D6E2</item>
+        <item name="android:colorControlActivated">#62D6E2</item>
+        <item name="android:colorControlNormal">#96B4C4</item>
     </style>
+
+    <!-- 冰川雾镜 (Frost) -->
     <style name="LabFrostDay" parent="Theme.DualStack">
-        <item name="android:windowBackground">#F9FAFB</item>
-        <item name="android:colorBackground">#F9FAFB</item>
-        <item name="android:colorBackgroundFloating">#F9FAFB</item>
-        <item name="android:colorForeground">#1D262E</item>
-        <item name="android:textColorPrimary">#1D262E</item>
-        <item name="android:textColorSecondary">#515E68</item>
-        <item name="android:colorAccent">#2166B6</item>
-        <item name="android:colorControlActivated">#2166B6</item>
-        <item name="android:colorControlNormal">#515E68</item>
+        <item name="android:windowBackground">#F6F8FB</item>
+        <item name="android:colorBackground">#F6F8FB</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#17222D</item>
+        <item name="android:textColorPrimary">#17222D</item>
+        <item name="android:textColorSecondary">#4F6070</item>
+        <item name="android:colorAccent">#1E67C8</item>
+        <item name="android:colorControlActivated">#1E67C8</item>
+        <item name="android:colorControlNormal">#4F6070</item>
     </style>
     <style name="LabFrostNight" parent="Theme.DualStack.Dark">
-        <item name="android:windowBackground">#101214</item>
-        <item name="android:colorBackground">#101214</item>
-        <item name="android:colorBackgroundFloating">#232629</item>
-        <item name="android:colorForeground">#F0F2F3</item>
-        <item name="android:textColorPrimary">#F0F2F3</item>
-        <item name="android:textColorSecondary">#B7BDC3</item>
-        <item name="android:colorAccent">#8BB7FF</item>
-        <item name="android:colorControlActivated">#8BB7FF</item>
-        <item name="android:colorControlNormal">#B7BDC3</item>
+        <item name="android:windowBackground">#0A0D12</item>
+        <item name="android:colorBackground">#0A0D12</item>
+        <item name="android:colorBackgroundFloating">#1B2028</item>
+        <item name="android:colorForeground">#F0F4F8</item>
+        <item name="android:textColorPrimary">#F0F4F8</item>
+        <item name="android:textColorSecondary">#A8B5C4</item>
+        <item name="android:colorAccent">#7DB4FF</item>
+        <item name="android:colorControlActivated">#7DB4FF</item>
+        <item name="android:colorControlNormal">#A8B5C4</item>
     </style>
+
+    <!-- 宣纸墨韵 (Paper) -->
     <style name="LabPaperDay" parent="Theme.DualStack">
-        <item name="android:windowBackground">#FCF6E9</item>
-        <item name="android:colorBackground">#FCF6E9</item>
-        <item name="android:colorBackgroundFloating">#FCF6E9</item>
-        <item name="android:colorForeground">#352F29</item>
-        <item name="android:textColorPrimary">#352F29</item>
-        <item name="android:textColorSecondary">#685C4F</item>
-        <item name="android:colorAccent">#80582D</item>
-        <item name="android:colorControlActivated">#80582D</item>
-        <item name="android:colorControlNormal">#685C4F</item>
+        <item name="android:windowBackground">#FBF5E8</item>
+        <item name="android:colorBackground">#FBF5E8</item>
+        <item name="android:colorBackgroundFloating">#FFFBF2</item>
+        <item name="android:colorForeground">#2F2720</item>
+        <item name="android:textColorPrimary">#2F2720</item>
+        <item name="android:textColorSecondary">#6A5C4D</item>
+        <item name="android:colorAccent">#8A5A2B</item>
+        <item name="android:colorControlActivated">#8A5A2B</item>
+        <item name="android:colorControlNormal">#6A5C4D</item>
     </style>
     <style name="LabPaperNight" parent="Theme.DualStack.Dark">
-        <item name="android:windowBackground">#201E1A</item>
-        <item name="android:colorBackground">#201E1A</item>
-        <item name="android:colorBackgroundFloating">#2E2A24</item>
-        <item name="android:colorForeground">#F2EADD</item>
-        <item name="android:textColorPrimary">#F2EADD</item>
-        <item name="android:textColorSecondary">#C5B7A4</item>
-        <item name="android:colorAccent">#DFBD89</item>
-        <item name="android:colorControlActivated">#DFBD89</item>
-        <item name="android:colorControlNormal">#C5B7A4</item>
+        <item name="android:windowBackground">#1B1814</item>
+        <item name="android:colorBackground">#1B1814</item>
+        <item name="android:colorBackgroundFloating">#2A251F</item>
+        <item name="android:colorForeground">#F3EADC</item>
+        <item name="android:textColorPrimary">#F3EADC</item>
+        <item name="android:textColorSecondary">#BFB09B</item>
+        <item name="android:colorAccent">#E2BC84</item>
+        <item name="android:colorControlActivated">#E2BC84</item>
+        <item name="android:colorControlNormal">#BFB09B</item>
     </style>
+
+    <!-- 极光流光 (Aurora) -->
+    <style name="LabAuroraDay" parent="Theme.DualStack">
+        <item name="android:windowBackground">#F5F8FC</item>
+        <item name="android:colorBackground">#F5F8FC</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#182038</item>
+        <item name="android:textColorPrimary">#182038</item>
+        <item name="android:textColorSecondary">#515E80</item>
+        <item name="android:colorAccent">#5B4EE6</item>
+        <item name="android:colorControlActivated">#5B4EE6</item>
+        <item name="android:colorControlNormal">#515E80</item>
+    </style>
+    <style name="LabAuroraNight" parent="Theme.DualStack.Dark">
+        <item name="android:windowBackground">#0C1020</item>
+        <item name="android:colorBackground">#0C1020</item>
+        <item name="android:colorBackgroundFloating">#171E36</item>
+        <item name="android:colorForeground">#EBF0FF</item>
+        <item name="android:textColorPrimary">#EBF0FF</item>
+        <item name="android:textColorSecondary">#9EAACC</item>
+        <item name="android:colorAccent">#6BE7D8</item>
+        <item name="android:colorControlActivated">#6BE7D8</item>
+        <item name="android:colorControlNormal">#9EAACC</item>
+    </style>
+
+    <!-- 曜石鎏金 (Obsidian) -->
+    <style name="LabObsidianDay" parent="Theme.DualStack">
+        <item name="android:windowBackground">#FAF9F7</item>
+        <item name="android:colorBackground">#FAF9F7</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#1C1A17</item>
+        <item name="android:textColorPrimary">#1C1A17</item>
+        <item name="android:textColorSecondary">#615B52</item>
+        <item name="android:colorAccent">#9A7028</item>
+        <item name="android:colorControlActivated">#9A7028</item>
+        <item name="android:colorControlNormal">#615B52</item>
+    </style>
+    <style name="LabObsidianNight" parent="Theme.DualStack.Dark">
+        <item name="android:windowBackground">#0D0E11</item>
+        <item name="android:colorBackground">#0D0E11</item>
+        <item name="android:colorBackgroundFloating">#191B20</item>
+        <item name="android:colorForeground">#F3EFE6</item>
+        <item name="android:textColorPrimary">#F3EFE6</item>
+        <item name="android:textColorSecondary">#A8A195</item>
+        <item name="android:colorAccent">#E5C07B</item>
+        <item name="android:colorControlActivated">#E5C07B</item>
+        <item name="android:colorControlNormal">#A8A195</item>
+    </style>
+
+    <!-- 森屿翡翠 (Forest) -->
+    <style name="LabForestDay" parent="Theme.DualStack">
+        <item name="android:windowBackground">#F4FAF6</item>
+        <item name="android:colorBackground">#F4FAF6</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#142B20</item>
+        <item name="android:textColorPrimary">#142B20</item>
+        <item name="android:textColorSecondary">#466456</item>
+        <item name="android:colorAccent">#1B7A54</item>
+        <item name="android:colorControlActivated">#1B7A54</item>
+        <item name="android:colorControlNormal">#466456</item>
+    </style>
+    <style name="LabForestNight" parent="Theme.DualStack.Dark">
+        <item name="android:windowBackground">#0E1813</item>
+        <item name="android:colorBackground">#0E1813</item>
+        <item name="android:colorBackgroundFloating">#182720</item>
+        <item name="android:colorForeground">#E4F3EA</item>
+        <item name="android:textColorPrimary">#E4F3EA</item>
+        <item name="android:textColorSecondary">#95B7A5</item>
+        <item name="android:colorAccent">#6CD9A4</item>
+        <item name="android:colorControlActivated">#6CD9A4</item>
+        <item name="android:colorControlNormal">#95B7A5</item>
+    </style>
+
+    <!-- 晚樱霞光 (Sakura) -->
+    <style name="LabSakuraDay" parent="Theme.DualStack">
+        <item name="android:windowBackground">#FDF7F9</item>
+        <item name="android:colorBackground">#FDF7F9</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#311C26</item>
+        <item name="android:textColorPrimary">#311C26</item>
+        <item name="android:textColorSecondary">#755665</item>
+        <item name="android:colorAccent">#B84572</item>
+        <item name="android:colorControlActivated">#B84572</item>
+        <item name="android:colorControlNormal">#755665</item>
+    </style>
+    <style name="LabSakuraNight" parent="Theme.DualStack.Dark">
+        <item name="android:windowBackground">#1A1218</item>
+        <item name="android:colorBackground">#1A1218</item>
+        <item name="android:colorBackgroundFloating">#291D26</item>
+        <item name="android:colorForeground">#F9EBF1</item>
+        <item name="android:textColorPrimary">#F9EBF1</item>
+        <item name="android:textColorSecondary">#C5A3B3</item>
+        <item name="android:colorAccent">#F29BB8</item>
+        <item name="android:colorControlActivated">#F29BB8</item>
+        <item name="android:colorControlNormal">#C5A3B3</item>
+    </style>
+
+    <!-- 北欧霜蓝 (Nord) -->
+    <style name="LabNordDay" parent="Theme.DualStack">
+        <item name="android:windowBackground">#F4F7FB</item>
+        <item name="android:colorBackground">#F4F7FB</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#222A38</item>
+        <item name="android:textColorPrimary">#222A38</item>
+        <item name="android:textColorSecondary">#55637A</item>
+        <item name="android:colorAccent">#3B6EA5</item>
+        <item name="android:colorControlActivated">#3B6EA5</item>
+        <item name="android:colorControlNormal">#55637A</item>
+    </style>
+    <style name="LabNordNight" parent="Theme.DualStack.Dark">
+        <item name="android:windowBackground">#1D222D</item>
+        <item name="android:colorBackground">#1D222D</item>
+        <item name="android:colorBackgroundFloating">#283040</item>
+        <item name="android:colorForeground">#ECEFF4</item>
+        <item name="android:textColorPrimary">#ECEFF4</item>
+        <item name="android:textColorSecondary">#A5B3C9</item>
+        <item name="android:colorAccent">#88C0D0</item>
+        <item name="android:colorControlActivated">#88C0D0</item>
+        <item name="android:colorControlNormal">#A5B3C9</item>
+    </style>
+
+    <!-- 琥珀暮色 (Sunset) -->
+    <style name="LabSunsetDay" parent="Theme.DualStack">
+        <item name="android:windowBackground">#FDF7F3</item>
+        <item name="android:colorBackground">#FDF7F3</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#311F19</item>
+        <item name="android:textColorPrimary">#311F19</item>
+        <item name="android:textColorSecondary">#76584D</item>
+        <item name="android:colorAccent">#C25632</item>
+        <item name="android:colorControlActivated">#C25632</item>
+        <item name="android:colorControlNormal">#76584D</item>
+    </style>
+    <style name="LabSunsetNight" parent="Theme.DualStack.Dark">
+        <item name="android:windowBackground">#1B1312</item>
+        <item name="android:colorBackground">#1B1312</item>
+        <item name="android:colorBackgroundFloating">#2B1E1C</item>
+        <item name="android:colorForeground">#F9ECE6</item>
+        <item name="android:textColorPrimary">#F9ECE6</item>
+        <item name="android:textColorSecondary">#C9ABA0</item>
+        <item name="android:colorAccent">#F2996E</item>
+        <item name="android:colorControlActivated">#F2996E</item>
+        <item name="android:colorControlNormal">#C9ABA0</item>
+    </style>
+
+    <!-- 弹窗基座与各材质弹窗主题 -->
     <style name="LabAlertDay" parent="@android:style/Theme.Material.Light.Dialog.Alert">
-        <item name="android:windowMinWidthMinor">82%</item>
-        <item name="android:windowMinWidthMajor">50%</item>
+        <item name="android:windowMinWidthMinor">84%</item>
+        <item name="android:windowMinWidthMajor">52%</item>
     </style>
     <style name="LabAlertNight" parent="@android:style/Theme.Material.Dialog.Alert">
-        <item name="android:windowMinWidthMinor">82%</item>
-        <item name="android:windowMinWidthMajor">50%</item>
+        <item name="android:windowMinWidthMinor">84%</item>
+        <item name="android:windowMinWidthMajor">52%</item>
     </style>
+
     <style name="AlertTideDay" parent="LabAlertDay">
-        <item name="android:colorAccent">#176B7C</item><item name="android:colorControlActivated">#176B7C</item>
-        <item name="android:textColorPrimary">#192F3B</item><item name="android:textColorSecondary">#4A626D</item>
+        <item name="android:colorAccent">#0F7488</item><item name="android:colorControlActivated">#0F7488</item>
+        <item name="android:textColorPrimary">#132A36</item><item name="android:textColorSecondary">#466270</item>
     </style>
     <style name="AlertTideNight" parent="LabAlertNight">
-        <item name="android:colorAccent">#76CED8</item><item name="android:colorControlActivated">#76CED8</item>
-        <item name="android:textColorPrimary">#E3EEF1</item><item name="android:textColorSecondary">#A6BCC6</item>
+        <item name="android:colorAccent">#62D6E2</item><item name="android:colorControlActivated">#62D6E2</item>
+        <item name="android:textColorPrimary">#E4F1F6</item><item name="android:textColorSecondary">#96B4C4</item>
     </style>
     <style name="AlertFrostDay" parent="LabAlertDay">
-        <item name="android:colorAccent">#2166B6</item><item name="android:colorControlActivated">#2166B6</item>
-        <item name="android:textColorPrimary">#1D262E</item><item name="android:textColorSecondary">#515E68</item>
+        <item name="android:colorAccent">#1E67C8</item><item name="android:colorControlActivated">#1E67C8</item>
+        <item name="android:textColorPrimary">#17222D</item><item name="android:textColorSecondary">#4F6070</item>
     </style>
     <style name="AlertFrostNight" parent="LabAlertNight">
-        <item name="android:colorAccent">#8BB7FF</item><item name="android:colorControlActivated">#8BB7FF</item>
-        <item name="android:textColorPrimary">#F0F2F3</item><item name="android:textColorSecondary">#B7BDC3</item>
+        <item name="android:colorAccent">#7DB4FF</item><item name="android:colorControlActivated">#7DB4FF</item>
+        <item name="android:textColorPrimary">#F0F4F8</item><item name="android:textColorSecondary">#A8B5C4</item>
+    </style>
+    <style name="TransferGlassDay" parent="AlertFrostDay">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+    <style name="TransferGlassNight" parent="AlertFrostNight">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
     </style>
     <style name="AlertPaperDay" parent="LabAlertDay">
-        <item name="android:colorAccent">#80582D</item><item name="android:colorControlActivated">#80582D</item>
-        <item name="android:textColorPrimary">#352F29</item><item name="android:textColorSecondary">#685C4F</item>
+        <item name="android:colorAccent">#8A5A2B</item><item name="android:colorControlActivated">#8A5A2B</item>
+        <item name="android:textColorPrimary">#2F2720</item><item name="android:textColorSecondary">#6A5C4D</item>
     </style>
     <style name="AlertPaperNight" parent="LabAlertNight">
-        <item name="android:colorAccent">#DFBD89</item><item name="android:colorControlActivated">#DFBD89</item>
-        <item name="android:textColorPrimary">#F2EADD</item><item name="android:textColorSecondary">#C5B7A4</item>
+        <item name="android:colorAccent">#E2BC84</item><item name="android:colorControlActivated">#E2BC84</item>
+        <item name="android:textColorPrimary">#F3EADC</item><item name="android:textColorSecondary">#BFB09B</item>
     </style>
+    <style name="AlertAuroraDay" parent="LabAlertDay">
+        <item name="android:colorAccent">#5B4EE6</item><item name="android:colorControlActivated">#5B4EE6</item>
+        <item name="android:textColorPrimary">#182038</item><item name="android:textColorSecondary">#515E80</item>
+    </style>
+    <style name="AlertAuroraNight" parent="LabAlertNight">
+        <item name="android:colorAccent">#6BE7D8</item><item name="android:colorControlActivated">#6BE7D8</item>
+        <item name="android:textColorPrimary">#EBF0FF</item><item name="android:textColorSecondary">#9EAACC</item>
+    </style>
+    <style name="AlertObsidianDay" parent="LabAlertDay">
+        <item name="android:colorAccent">#9A7028</item><item name="android:colorControlActivated">#9A7028</item>
+        <item name="android:textColorPrimary">#1C1A17</item><item name="android:textColorSecondary">#615B52</item>
+    </style>
+    <style name="AlertObsidianNight" parent="LabAlertNight">
+        <item name="android:colorAccent">#E5C07B</item><item name="android:colorControlActivated">#E5C07B</item>
+        <item name="android:textColorPrimary">#F3EFE6</item><item name="android:textColorSecondary">#A8A195</item>
+    </style>
+    <style name="AlertForestDay" parent="LabAlertDay">
+        <item name="android:colorAccent">#1B7A54</item><item name="android:colorControlActivated">#1B7A54</item>
+        <item name="android:textColorPrimary">#142B20</item><item name="android:textColorSecondary">#466456</item>
+    </style>
+    <style name="AlertForestNight" parent="LabAlertNight">
+        <item name="android:colorAccent">#6CD9A4</item><item name="android:colorControlActivated">#6CD9A4</item>
+        <item name="android:textColorPrimary">#E4F3EA</item><item name="android:textColorSecondary">#95B7A5</item>
+    </style>
+    <style name="AlertSakuraDay" parent="LabAlertDay">
+        <item name="android:colorAccent">#B84572</item><item name="android:colorControlActivated">#B84572</item>
+        <item name="android:textColorPrimary">#311C26</item><item name="android:textColorSecondary">#755665</item>
+    </style>
+    <style name="AlertSakuraNight" parent="LabAlertNight">
+        <item name="android:colorAccent">#F29BB8</item><item name="android:colorControlActivated">#F29BB8</item>
+        <item name="android:textColorPrimary">#F9EBF1</item><item name="android:textColorSecondary">#C5A3B3</item>
+    </style>
+    <style name="AlertNordDay" parent="LabAlertDay">
+        <item name="android:colorAccent">#3B6EA5</item><item name="android:colorControlActivated">#3B6EA5</item>
+        <item name="android:textColorPrimary">#222A38</item><item name="android:textColorSecondary">#55637A</item>
+    </style>
+    <style name="AlertNordNight" parent="LabAlertNight">
+        <item name="android:colorAccent">#88C0D0</item><item name="android:colorControlActivated">#88C0D0</item>
+        <item name="android:textColorPrimary">#ECEFF4</item><item name="android:textColorSecondary">#A5B3C9</item>
+    </style>
+    <style name="AlertSunsetDay" parent="LabAlertDay">
+        <item name="android:colorAccent">#C25632</item><item name="android:colorControlActivated">#C25632</item>
+        <item name="android:textColorPrimary">#311F19</item><item name="android:textColorSecondary">#76584D</item>
+    </style>
+    <style name="AlertSunsetNight" parent="LabAlertNight">
+        <item name="android:colorAccent">#F2996E</item><item name="android:colorControlActivated">#F2996E</item>
+        <item name="android:textColorPrimary">#F9ECE6</item><item name="android:textColorSecondary">#C9ABA0</item>
+    </style>
+
+    <!-- 强调色覆盖 -->
     <style name="AccentJadeDay">
         <item name="android:colorAccent">#167D68</item>
         <item name="android:colorControlActivated">#167D68</item>
     </style>
     <style name="AccentJadeNight">
-        <item name="android:colorAccent">#72CDB7</item>
-        <item name="android:colorControlActivated">#72CDB7</item>
+        <item name="android:colorAccent">#6CD4BC</item>
+        <item name="android:colorControlActivated">#6CD4BC</item>
     </style>
     <style name="AccentBlueDay">
-        <item name="android:colorAccent">#226BA3</item>
-        <item name="android:colorControlActivated">#226BA3</item>
+        <item name="android:colorAccent">#1E67C8</item>
+        <item name="android:colorControlActivated">#1E67C8</item>
     </style>
     <style name="AccentBlueNight">
-        <item name="android:colorAccent">#8BC7F2</item>
-        <item name="android:colorControlActivated">#8BC7F2</item>
+        <item name="android:colorAccent">#7DB4FF</item>
+        <item name="android:colorControlActivated">#7DB4FF</item>
     </style>
     <style name="AccentPlumDay">
         <item name="android:colorAccent">#71459A</item>
@@ -123,19 +333,33 @@
         <item name="android:colorControlActivated">#CBB1EE</item>
     </style>
     <style name="AccentTeaDay">
-        <item name="android:colorAccent">#855C28</item>
-        <item name="android:colorControlActivated">#855C28</item>
+        <item name="android:colorAccent">#8A5A2B</item>
+        <item name="android:colorControlActivated">#8A5A2B</item>
     </style>
     <style name="AccentTeaNight">
         <item name="android:colorAccent">#E5BD88</item>
         <item name="android:colorControlActivated">#E5BD88</item>
     </style>
     <style name="AccentGraphiteDay">
-        <item name="android:colorAccent">#505E69</item>
-        <item name="android:colorControlActivated">#505E69</item>
+        <item name="android:colorAccent">#4C5C68</item>
+        <item name="android:colorControlActivated">#4C5C68</item>
     </style>
     <style name="AccentGraphiteNight">
-        <item name="android:colorAccent">#C0C6CB</item>
-        <item name="android:colorControlActivated">#C0C6CB</item>
+        <item name="android:colorAccent">#BCC4CC</item>
+        <item name="android:colorControlActivated">#BCC4CC</item>
     </style>
+    <style name="AccentCyanDay"><item name="android:colorAccent">#087F8C</item><item name="android:colorControlActivated">#087F8C</item></style>
+    <style name="AccentCyanNight"><item name="android:colorAccent">#59DDE8</item><item name="android:colorControlActivated">#59DDE8</item></style>
+    <style name="AccentCoralDay"><item name="android:colorAccent">#C44747</item><item name="android:colorControlActivated">#C44747</item></style>
+    <style name="AccentCoralNight"><item name="android:colorAccent">#FF9292</item><item name="android:colorControlActivated">#FF9292</item></style>
+    <style name="AccentAmberDay"><item name="android:colorAccent">#A46300</item><item name="android:colorControlActivated">#A46300</item></style>
+    <style name="AccentAmberNight"><item name="android:colorAccent">#FFC36B</item><item name="android:colorControlActivated">#FFC36B</item></style>
+    <style name="AccentIndigoDay"><item name="android:colorAccent">#4F46B5</item><item name="android:colorControlActivated">#4F46B5</item></style>
+    <style name="AccentIndigoNight"><item name="android:colorAccent">#AAA5FF</item><item name="android:colorControlActivated">#AAA5FF</item></style>
+    <style name="AccentLimeDay"><item name="android:colorAccent">#4D7C0F</item><item name="android:colorControlActivated">#4D7C0F</item></style>
+    <style name="AccentLimeNight"><item name="android:colorAccent">#B7E27A</item><item name="android:colorControlActivated">#B7E27A</item></style>
+    <style name="AccentRoseDay"><item name="android:colorAccent">#B83280</item><item name="android:colorControlActivated">#B83280</item></style>
+    <style name="AccentRoseNight"><item name="android:colorAccent">#FF9BD1</item><item name="android:colorControlActivated">#FF9BD1</item></style>
+    <style name="AccentSkyDay"><item name="android:colorAccent">#0369A1</item><item name="android:colorControlActivated">#0369A1</item></style>
+    <style name="AccentSkyNight"><item name="android:colorAccent">#7DD3FC</item><item name="android:colorControlActivated">#7DD3FC</item></style>
 </resources>

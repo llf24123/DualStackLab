@@ -10,10 +10,11 @@ public class LabActivity extends ComponentActivity {
     private IconStyle appliedIcons;
     private int appliedAccent;
     private int[] palette;
+    private PersonalWallpaper.Style appliedPersonal;
     @Override public void onCreate(Bundle saved) {
         Ui.configure(this);
         applyNativeTheme();appliedIcons=Ui.fileIcons;appliedAccent=Ui.accentIndex;
-        appliedDark = Ui.dark; appliedMode=Ui.themeMode(this); palette = Ui.palette();
+        appliedPersonal=Ui.personal; appliedDark = Ui.dark; appliedMode=Ui.themeMode(this); palette = Ui.palette();
         super.onCreate(saved);
         RootShell.configure(FileManagerSettings.prefs(this).getString("su", "su"));
         RootAccess.setAutomatic(FileManagerSettings.prefs(this).getBoolean("root", true));
@@ -24,16 +25,16 @@ public class LabActivity extends ComponentActivity {
 
     protected void handleBack() { finish(); }
     private void applyNativeTheme() {
-        int theme=Ui.material.activityTheme(Ui.dark);setTheme(theme);
-        if(Ui.material!=ThemeMaterial.CLASSIC){
-            // Restore the material defaults even when only the optional accent overlay changed.
-            getTheme().applyStyle(theme,true);
-            if(Ui.accentIndex>=0)getTheme().applyStyle(accentOverlay(Ui.dark,Ui.accentIndex),true);
-        }
+        int theme = Ui.material.activityTheme(Ui.dark);
+        setTheme(theme);
+        // Reapply defaults when the accent is changed back to Follow material.
+        getTheme().applyStyle(theme, true);
+        applyAccent(getTheme());
     }
-    private static final int[] DAY={R.style.AccentJadeDay,R.style.AccentBlueDay,R.style.AccentPlumDay,R.style.AccentTeaDay,R.style.AccentGraphiteDay};
-    private static final int[] NIGHT={R.style.AccentJadeNight,R.style.AccentBlueNight,R.style.AccentPlumNight,R.style.AccentTeaNight,R.style.AccentGraphiteNight};
-    static int accentOverlay(boolean dark,int index){return (dark?NIGHT:DAY)[index];}
+    static void applyAccent(android.content.res.Resources.Theme theme) {
+        ThemeAccent preset = ThemeAccent.at(Ui.accentIndex);
+        if (preset != null) theme.applyStyle(preset.overlay(Ui.dark), true);
+    }
     @Override protected void onResume() {
         super.onResume(); applyAppearance();
     }
@@ -43,7 +44,9 @@ public class LabActivity extends ComponentActivity {
         boolean modeChanged=!mode.equals(appliedMode); appliedMode=mode;
         boolean iconsChanged=appliedIcons!=Ui.fileIcons,accentChanged=appliedAccent!=Ui.accentIndex;
         appliedIcons=Ui.fileIcons;appliedAccent=Ui.accentIndex;
-        if (palette != null && (!java.util.Arrays.equals(palette, Ui.palette()) || accentChanged)) {
+        boolean personalChanged = !Ui.personal.equals(appliedPersonal);
+        appliedPersonal = Ui.personal;
+        if (palette != null && (!java.util.Arrays.equals(palette, Ui.palette()) || accentChanged || personalChanged)) {
             applyNativeTheme();
             Ui.updateTheme(this, palette); appliedDark=Ui.dark; palette=Ui.palette(); onPaletteChanged();
         } else if(modeChanged||iconsChanged) onPaletteChanged();

@@ -13,7 +13,9 @@
         <provider android:name="com.dualstack.lab.CountingDocumentsProvider"
             android:authorities="com.dualstack.lab.test.documents"
             android:permission="android.permission.MANAGE_DOCUMENTS"
-            android:exported="true" android:grantUriPermissions="true" />
+            android:exported="true" android:grantUriPermissions="true">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
         <provider android:name="com.dualstack.lab.ExternalFixtureProvider"
             android:authorities="com.dualstack.lab.test.external"
             android:exported="true" android:grantUriPermissions="true" />

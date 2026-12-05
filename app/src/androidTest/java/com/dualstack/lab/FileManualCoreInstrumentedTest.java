@@ -19,6 +19,56 @@ public class FileManualCoreInstrumentedTest {
     @After public void cleanup()throws Exception{try(var paths=Files.walk(work.toPath())){for(var path:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}}
     File file(String name,byte[] bytes)throws IOException{File f=new File(work,name);Files.write(f.toPath(),bytes);return f;}
     HexDocument document(byte[] bytes)throws IOException{return new HexDocument(file(UUID.randomUUID()+".bin",bytes),work);}
+    @Test public void hexUnpublishedEditsDoNotConsumeScratchSpace() throws Exception {
+        assertThrows(IOException.class, () -> new HexDocument(new File(work,"missing.bin"),work));
+        assertEquals(0, Objects.requireNonNull(work.list()).length);
+        try (HexDocument doc = document(new byte[]{1, 2, 3})) {
+            File scratch = Objects.requireNonNull(work.listFiles((dir, name) -> name.startsWith("hex-edits-")))[0];
+            byte[] data = new byte[HexDocument.CLIP_LIMIT];
+            assertEquals(0, doc.replaceAll(new byte[]{4}, data, () -> false));
+            assertThrows(InterruptedIOException.class, () -> doc.replaceAll(new byte[]{1}, data, () -> true));
+            assertEquals(0, scratch.length());
+            assertFalse(doc.dirty());
+        }
+    }
+    @Test public void previousHexMatchWrapsToTheOnlyOccurrence() throws Exception {
+        HexSession session = new HexSession();
+        session.document = document(new byte[]{1, 2, 3, 4});
+        session.cursor = 1; session.query = new byte[]{2, 3};
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        try {
+            instrumentation.runOnMainSync(() -> session.find(false));
+            session.worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            instrumentation.runOnMainSync(() -> {
+                assertEquals(1, session.cursor);
+                assertEquals(2, session.selectedLength());
+            });
+        } finally {
+            instrumentation.runOnMainSync(session::onCleared);
+            assertTrue(session.worker.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+    @Test public void pidAndProjectRevisionReadersRejectDamagedMetadata() throws Exception {
+        File marker = file("marker", "4321\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("4321", ShellRunner.markerPid(marker));
+        assertTrue(ArchiveActivity.matchesProjectRevision(marker, "4321\n"));
+        try (RandomAccessFile oversized = new RandomAccessFile(marker, "rw")) { oversized.setLength(32L * 1024 * 1024); }
+        assertEquals("", ShellRunner.markerPid(marker));
+        assertFalse(ArchiveActivity.matchesProjectRevision(marker, "4321\n"));
+    }
+    @Test public void providerDocumentIdsSupplyOnlyTheLeafWhenTransferring() throws Exception {
+        assertEquals("旅行.jpg", FileStore.documentName(null, "primary:DCIM/旅行.jpg"));
+        assertEquals("公开版.zip", FileStore.documentName("文档/公开版.zip", "1287"));
+        assertEquals("图 1.png", FileStore.documentName("图 1.png", "primary:DCIM/1"));
+        assertEquals("document", FileStore.documentName(null, null));
+        FileStore store = new FileStore(context);
+        var uri = android.net.Uri.parse("content://" + ExternalFixtureProvider.AUTHORITY + "/qualified");
+        FileStore.Node shared = store.document(uri);
+        assertEquals(uri, shared.uri);
+        var copied = store.copy(shared, FileStore.local(work), false, new HashMap<>());
+        assertEquals(new File(work, "公开版.zip"), copied.file);
+        assertArrayEquals(ExternalFixtureProvider.zipBytes(), Files.readAllBytes(copied.file.toPath()));
+    }
     @Test public void hexRandomEditsMatchByteArrayAndUndoRedo()throws Exception{
         byte[] expected=new byte[2048];new Random(20).nextBytes(expected);
         try(HexDocument doc=document(expected)){
@@ -68,7 +118,15 @@ public class FileManualCoreInstrumentedTest {
     File zip(String name,Map<String,String> entries)throws IOException{File f=new File(work,name);try(ZipOutputStream out=new ZipOutputStream(new FileOutputStream(f))){for(var entry:entries.entrySet()){out.putNextEntry(new ZipEntry(entry.getKey()));out.write(entry.getValue().getBytes(StandardCharsets.UTF_8));out.closeEntry();}}return f;}
     @Test public void zipComparisonIncludesContentAndEmptyDirectories()throws Exception{
         File a=zip("a.zip",Map.of("empty/","","same.txt","same","change.txt","old","removed","x")),b=zip("b.zip",Map.of("same.txt","same","change.txt","new","added","x"));
-        try(FileComparison cmp=new FileComparison(context,FileStore.local(a),FileStore.local(b),()->false)){cmp.load("zip");assertEquals(5,cmp.compared);assertEquals(4,cmp.differences.size());assertTrue(cmp.differences.stream().anyMatch(d->d.name().equals("change.txt")&&d.label().equals("修改")));}
+        try(FileComparison cmp=new FileComparison(context,FileStore.local(a),FileStore.local(b),()->false)){
+            cmp.load("zip");
+            assertEquals(5,cmp.compared);
+            assertEquals(3,cmp.differences.size());
+            assertTrue(cmp.differences.stream().anyMatch(d->d.name().equals("empty/")&&d.label().equals("删除")));
+            assertTrue(cmp.differences.stream().anyMatch(d->d.name().equals("change.txt")&&d.label().equals("修改")));
+            assertTrue(cmp.differences.stream().anyMatch(d->d.left()!=null&&d.left().key().equals("removed")
+                    &&d.right()!=null&&d.right().key().equals("added")&&d.label().equals("重命名")));
+        }
     }
     @Test public void dexComparisonIdentifiesChangedClassAndSmali()throws Exception{
         File one=new File(work,"smali1"),two=new File(work,"smali2");one.mkdir();two.mkdir();String code=".class public LExample;\n.super Ljava/lang/Object;\n.method public static value()I\n.locals 1\nconst/4 v0, 0x1\nreturn v0\n.end method\n";

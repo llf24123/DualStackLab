@@ -2,6 +2,8 @@ package com.dualstack.lab;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.os.SystemClock;
 import android.view.*;
 import android.widget.FrameLayout;
@@ -18,12 +20,31 @@ public class ImageSwipeReliabilityInstrumentedTest {
         Fixture f = new Fixture(); long t = SystemClock.uptimeMillis();
         f.event(t,t,MotionEvent.ACTION_DOWN,200,200);
         f.event(t,t+100,MotionEvent.ACTION_MOVE,180,200);
-        assertEquals(-f.dp(20), f.view.getTranslationX(), 1f);
+        assertEquals(-f.dp(20), f.view.pageOffset(), 1f);
         f.event(t,t+200,MotionEvent.ACTION_MOVE,160,200);
-        assertEquals("The translated child must not subtract its own movement", -f.dp(40), f.view.getTranslationX(), 1f);
+        assertEquals("Moving the visible image must not subtract finger movement", -f.dp(40), f.view.pageOffset(), 1f);
         f.event(t,t+300,MotionEvent.ACTION_UP,160,200);
         assertEquals(1, f.pages.get());
     }); }
+    @Test public void neighboringPreviewIsDrawnBeforeFingerRelease() { onMain(() -> {
+        Fixture fixture = new Fixture();
+        Bitmap current = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+        Bitmap following = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+        current.eraseColor(Color.RED);
+        following.eraseColor(Color.BLUE);
+        fixture.view.setImageBitmap(current);
+        fixture.view.setAdjacentPreview(direction -> direction == 1 ? following : null);
+        long down = SystemClock.uptimeMillis();
+        fixture.event(down, down, MotionEvent.ACTION_DOWN, 225, 200);
+        fixture.event(down, down + 100, MotionEvent.ACTION_MOVE, 100, 200);
+        Bitmap frame = Bitmap.createBitmap(fixture.dp(400), fixture.dp(400), Bitmap.Config.ARGB_8888);
+        fixture.view.draw(new Canvas(frame));
+        assertEquals(Color.RED, frame.getPixel(fixture.dp(160), fixture.dp(200)));
+        assertEquals(Color.BLUE, frame.getPixel(fixture.dp(335), fixture.dp(200)));
+        assertEquals(0, fixture.pages.get());
+        fixture.event(down, down + 140, MotionEvent.ACTION_CANCEL, 100, 200);
+    }); }
+
     @Test public void slowHorizontalDragStillTurnsPage() { onMain(() -> {
         Fixture f = new Fixture(); f.swipe(200,200,100,200,1600);
         assertEquals(1, f.pages.get());

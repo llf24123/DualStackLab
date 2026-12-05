@@ -62,7 +62,11 @@ final class DeviceInfo {
         out.add("内存与存储", "内核可访问总内存（非标称 RAM）", FileStore.size(memory.totalMem));
         out.add("内存与存储", "当前可用内存", FileStore.size(memory.availMem));
         out.add("内存与存储", "低内存状态", memory.lowMemory);
-        out.add("内存与存储", "应用内存上限", manager.getMemoryClass() + " MiB");
+        Runtime runtime = Runtime.getRuntime();
+        out.add("内存与存储", "应用堆上限", runtime.maxMemory() / DecoderMemory.MIB + " MiB");
+        out.add("内存与存储", "应用堆已用", FileStore.size(runtime.totalMemory() - runtime.freeMemory()));
+        DecoderMemory.initialize(context);
+        out.add("内存与存储", "当前可用解码预算", FileStore.size(DecoderMemory.available()));
         try { out.add("内存与存储", "内存页大小", android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) + " B"); }
         catch (Exception e) { out.add("内存与存储", "内存页大小", "不可读取"); }
         storage(out, "数据分区", Environment.getDataDirectory());

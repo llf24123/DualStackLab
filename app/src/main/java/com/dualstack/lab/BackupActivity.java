@@ -37,17 +37,18 @@ public class BackupActivity extends LabActivity {
                 try { startActivityForResult(picker, code); } catch (Exception error) { Tasks.showError(this, error); }
             }); transfers.addView(button);
         }
-        if(styled)content.addView(SettingsDesign.label(this,"本机备份"));
-        LinearLayout local=styled?SettingsDesign.card(this):content;if(styled)content.addView(local);
-        Button workspace=SettingsDesign.command(this,"备份到公共数据目录",R.drawable.ic_save);local.addView(workspace);
-        workspace.setOnClickListener(v -> { if (working) return; working=true;
-            Tasks.run(this, () -> {
-                java.io.File directory=new java.io.File(FileManagerSettings.workspace(this), "backups");
-                if (!directory.isDirectory()&&!directory.mkdirs()) throw new IOException("无法创建备份目录");
-                java.io.File file=new java.io.File(directory,"settings-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS",java.util.Locale.ROOT).format(new java.util.Date())+".json");
-                java.nio.file.Files.write(file.toPath(),SettingsBackup.export(this),java.nio.file.StandardOpenOption.CREATE_NEW);return file;
-            },file->{working=false;Tasks.toast(this,"已备份到 "+file.getPath());},error->{working=false;Tasks.showError(this,error);});
-        });
+        if (FileManagerSettings.workspaceEnabled(this)) {
+            if(styled)content.addView(SettingsDesign.label(this,"本机备份"));
+            LinearLayout local=styled?SettingsDesign.card(this):content;if(styled)content.addView(local);
+            Button workspace=SettingsDesign.command(this,"备份到公共数据目录",R.drawable.ic_save);local.addView(workspace);
+            workspace.setOnClickListener(v -> { if (working) return; working=true;
+                Tasks.run(this, () -> {
+                    File directory = FileManagerSettings.openWorkspace(this, "backups");
+                    File file = new File(directory,"settings-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS",java.util.Locale.ROOT).format(new java.util.Date())+".json");
+                    java.nio.file.Files.write(file.toPath(),SettingsBackup.export(this),java.nio.file.StandardOpenOption.CREATE_NEW);return file;
+                },file->{working=false;Tasks.toast(this,"已备份到 "+file.getPath());},error->{working=false;Tasks.showError(this,error);});
+            });
+        }
         Ui.install(this, body);if(styled)SettingsDesign.chrome(this,body,toolbar);
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {

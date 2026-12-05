@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">双栈 Lab</string>
+    <string name="file_basket_count">文件篮 · %1$d 项</string>
+    <string name="conflict_preview_error">无法生成预览\n%1$s</string>
 </resources>

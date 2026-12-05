@@ -35,6 +35,8 @@ public class RootStreamingCopyInstrumentedTest {
         assertEquals(created.identity, written.identity); assertEquals(created.mode, written.mode);
         assertEquals(created.uid, written.uid); assertEquals(created.gid, written.gid);
         assertEquals(bytes.length, written.size); assertEquals(bytes.length, progress.transferred.get());
+        assertEquals("ROOT reports a digest over the exact bytes passed to successful Os.write calls",
+                FileStore.digest(new ByteArrayInputStream(bytes)), written.contentDigest);
         assertArrayEquals(bytes, Files.readAllBytes(new File(written.path).toPath()));
         RootFileOps.Result zero = create("zero.bin");
         assertEquals(0, session.execute(request(zero, 0), null, new ByteArrayInputStream(new byte[0])).size);
@@ -145,10 +147,12 @@ public class RootStreamingCopyInstrumentedTest {
         java.lang.reflect.Field cache = RootMutations.class.getDeclaredField("cached"), root = RootMutations.class.getDeclaredField("cachedRoot");
         cache.setAccessible(true); root.setAccessible(true); cache.set(null, session); root.set(null, true);
         FileStore store = new FileStore(context); FileStore.CopyLedger ledger = store.new CopyLedger(); ledger.record(target);
-        java.lang.reflect.Method copy = FileStore.class.getDeclaredMethod("copyContent", FileStore.Node.class, FileStore.Node.class, Set.class, FileStore.CopyLedger.class);
+        java.lang.reflect.Method copy = FileStore.class.getDeclaredMethod("copyContent", FileStore.Node.class, FileStore.Node.class,
+                Set.class, FileStore.CopyLedger.class, java.security.MessageDigest.class, FileStore.MoveMembers.class);
         copy.setAccessible(true);
         try {
-            copy.invoke(store, FileStore.archiveNode(FileStore.local(archive), "payload.bin", false, 0, 0), target, new HashSet<String>(), ledger);
+            copy.invoke(store, FileStore.archiveNode(FileStore.local(archive), "payload.bin", false, payload.length, 0),
+                    target, new HashSet<String>(), ledger, null, null);
             assertArrayEquals(payload, Files.readAllBytes(new File(created.path).toPath()));
             assertEquals(created.identity, FileStore.local(new File(created.path)).identity);
             assertSame(session, cache.get(null));

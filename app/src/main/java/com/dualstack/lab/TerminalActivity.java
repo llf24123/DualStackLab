@@ -26,11 +26,11 @@ public class TerminalActivity extends LabActivity {
     private TerminalSession session;
     private ExecutableFile.Prepared prepared;
     private File pidFile;
-    private volatile File outputLog;
+    private TerminalOutput outputLog;
     private TextView loading;
     private String cwd, arguments = "", introduction = "";
     private boolean useRoot, pipe, preparing, disposed, ctrl, alt, stopped;
-    private int terminalTextSize;
+    private float terminalTextSize;
     private TextView controlKey, altKey;
     private LinearLayout body, firstKeys, secondKeys;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -44,11 +44,15 @@ public class TerminalActivity extends LabActivity {
     public static final class TerminalState extends ViewModel {
         TerminalSession session;
         ExecutableFile.Prepared prepared;
-        File marker, outputLog, logs;
+        File marker;
+        TerminalOutput outputLog;
         String cwd, arguments;
         boolean root, pipe, stopped;
         @Override protected void onCleared() {
-            if (session != null) DetachedTerminal.releaseWhenFinished(session, prepared, marker, logs);
+            if (session != null) {
+                outputLog.discard();
+                DetachedTerminal.releaseWhenFinished(session, prepared, marker);
+            }
         }
     }
 
@@ -73,8 +77,7 @@ public class TerminalActivity extends LabActivity {
         terminal.setOnCreateContextMenuListener((contextMenu, view, info) -> {
             contextMenu.add("终端菜单").setOnMenuItemClickListener(item -> { menu(); return true; });
         });
-        terminalTextSize = Math.max(10, Math.min(30,
-                getSharedPreferences("terminal-appearance", 0).getInt("textSize", 13)));
+        terminalTextSize = savedTerminalTextSize();
         applyTerminalTextSize();
         terminal.setTypeface(Typeface.MONOSPACE);
         terminal.setBackgroundColor(Color.BLACK);
@@ -248,7 +251,8 @@ public class TerminalActivity extends LabActivity {
             env.put("HOME",home.getAbsolutePath());env.put("ENV",new File(home,".shrc").getAbsolutePath());env.put("HISTFILE",new File(home,".sh_history").getAbsolutePath());
             String[] environment = env.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toArray(String[]::new);
             stopped = false;
-            outputLog = null;
+            if (outputLog != null) outputLog.discard();
+            outputLog = new TerminalOutput(getFilesDir());
             introduction = displayCommand.isEmpty() ? "" : "$ " + displayCommand + "\r\n";
             session = new TerminalSession("/system/bin/sh", getFilesDir().getAbsolutePath(),
                     new String[]{"/system/bin/sh", "-c", launch}, environment, 10000, callbacks);
@@ -269,23 +273,30 @@ public class TerminalActivity extends LabActivity {
         return session == null || session.getEmulator() == null ? "" : session.getEmulator().getScreen().getTranscriptText();
     }
     TerminalView terminalView() { return terminal; }
-    int terminalTextSize() { return terminalTextSize; }
+    int terminalTextSize() { return Math.round(terminalTextSize); }
     private void applyTerminalTextSize() {
-        terminal.setTextSize(Math.round(terminalTextSize * getResources().getDisplayMetrics().scaledDensity));
-        terminal.invalidate();
+        applyTerminalTextSize(Float.NaN, Float.NaN);
+    }
+    private void applyTerminalTextSize(float focusX, float focusY) {
+        float pixels = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                terminalTextSize, getResources().getDisplayMetrics());
+        terminal.setTextSize(pixels, focusX, focusY);
+    }
+    private float savedTerminalTextSize() {
+        var preferences = getSharedPreferences("terminal-appearance", 0);
+        int rounded = preferences.getInt("textSize", 13);
+        float exact = preferences.getFloat("pinchTextSize", rounded);
+        // An explicit font size from Settings takes precedence over the last gesture.
+        return Math.max(10f, Math.min(30f, Math.round(exact) == rounded ? exact : rounded));
+    }
+    private void saveTerminalTextSize() {
+        getSharedPreferences("terminal-appearance", 0).edit()
+                .putInt("textSize", Math.round(terminalTextSize)).putFloat("pinchTextSize", terminalTextSize).apply();
     }
     private void finished(TerminalSession finished) {
         if (disposed || finished != session) return;
         TerminalSessions.localizeFinished(finished,stopped);terminal.onScreenUpdated();
-        if(outputLog!=null)return;
-        String text = terminalText();
-        Tasks.IO.execute(() -> {
-            try {
-                File log = File.createTempFile("terminal-output-", ".txt", getFilesDir());
-                Files.write(log.toPath(), text.getBytes(StandardCharsets.UTF_8));
-                handler.post(() -> { if (!disposed && finished == session) outputLog = log; });
-            } catch (IOException ignored) { }
-        });
+        if (outputLog != null && outputLog.file() == null) outputLog.save(terminalText());
     }
     private void stopSession() {
         TerminalSession current = session;
@@ -300,9 +311,8 @@ public class TerminalActivity extends LabActivity {
         try {
             for (int attempt = 0; marker != null && marker.length() == 0 && current.isRunning() && attempt < 10; attempt++)
                 Thread.sleep(25);
-            String pid = marker == null ? "" : new String(Files.readAllBytes(marker.toPath()), StandardCharsets.US_ASCII).trim();
+            String pid = ShellRunner.markerPid(marker);
             int nativePid = current.getPid();
-            if (!pid.matches("[1-9][0-9]*")) pid = "";
             if (nativePid > 0) {
                 // Magisk and interactive shells can create separate groups. Capture descendants before killing leaders.
                 String command = "table=$(/system/bin/toybox ps -A -o PID,PPID)\n"
@@ -320,7 +330,7 @@ public class TerminalActivity extends LabActivity {
     }
     private void menu() {
         terminal.stopTextSelectionMode();
-        MaterialDialogs.builder(this).setItems(new String[]{"执行设置", "重新执行", "停止", "结束输入", "复制输出", "粘贴", "清屏", "打开输出日志", "关闭", "会话列表", "新建 Shell 会话", "重命名会话", "终端设置", "编辑启动脚本"},
+        MaterialDialogs.builder(this).setItems(new String[]{"执行设置", "重新执行", "停止", "结束输入", "复制输出", "粘贴", "清屏", "打开输出日志", "关闭", "会话列表", "新建 Shell 会话", "重命名会话", "终端设置", "编辑启动脚本", "过滤输出日志"},
                 (dialog, index) -> {
                     switch (index) {
                         case 0 -> settings();
@@ -335,8 +345,9 @@ public class TerminalActivity extends LabActivity {
                         case 5 -> paste();
                         case 6 -> append("\u001b[2J\u001b[H");
                         case 7 -> {
-                            if (outputLog == null) { Tasks.toast(this, "进程结束后可打开输出日志"); return; }
-                            Intent intent = new Intent(this, EditorActivity.class); FileStore.local(outputLog).put(intent); startActivity(intent);
+                            File log = outputLog == null ? null : outputLog.file();
+                            if (log == null) { Tasks.toast(this, "进程结束后可打开输出日志"); return; }
+                            Intent intent = new Intent(this, EditorActivity.class); FileStore.local(log).put(intent); startActivity(intent);
                         }
                         case 8 -> finish();
                         case 9 -> sessions();
@@ -344,6 +355,11 @@ public class TerminalActivity extends LabActivity {
                         case 11 -> renameSession();
                         case 12 -> startActivity(new Intent(this,SettingsActivity.class).putExtra("query","终端"));
                         case 13 -> startupScript();
+                        case 14 -> {
+                            File log=outputLog==null?null:outputLog.file();
+                            if(log==null)Tasks.toast(this,"进程结束并保存输出后可过滤日志");
+                            else startActivity(new Intent(this,LogReaderActivity.class).putExtra("node",log.getPath()));
+                        }
                     }
                 }).show();
     }
@@ -357,10 +373,10 @@ public class TerminalActivity extends LabActivity {
         list.setOnItemClickListener((p,v,at,id)->{dialog.dismiss();if(at!=1)switchSession(at==0?null:parked.get(at-2).id);});
         list.setOnItemLongClickListener((p,v,at,id)->{if(at<2)return true;var entry=parked.get(at-2);if(entry.session.isRunning()){Tasks.toast(this,"切换到该会话后可停止进程");return true;}TerminalSessions.forgetFinished(entry.id);dialog.dismiss();sessions();return true;});dialog.show();
     }
-    private void park(){if(session==null||handedOff)return;handedOff=true;TerminalSessions.park(new TerminalSessions.Entry(sessionId,sessionTitle,getIntent(),session,prepared,pidFile,outputLog,getFilesDir(),cwd,arguments,useRoot,pipe,stopped));prepared=null;pidFile=null;}
+    private void park(){if(session==null||handedOff)return;handedOff=true;TerminalSessions.park(new TerminalSessions.Entry(sessionId,sessionTitle,getIntent(),session,prepared,pidFile,outputLog,cwd,arguments,useRoot,pipe,stopped));prepared=null;pidFile=null;}
     private void switchSession(String id){park();Intent intent=new Intent(this,TerminalActivity.class).putExtra("interactive",true).putExtra("cwd",cwd);if(id!=null)intent.putExtra("terminal-session",id);startActivity(intent);finish();}
     @Override protected void onSaveInstanceState(Bundle state){state.putString("terminal-id",sessionId);state.putString("terminal-title",sessionTitle);super.onSaveInstanceState(state);}
-    @Override protected void onResume(){super.onResume();if(terminal!=null){terminalTextSize=Math.max(10,Math.min(30,getSharedPreferences("terminal-appearance",0).getInt("textSize",13)));applyTerminalTextSize();if(FileManagerSettings.prefs(this).getBoolean("terminal-awake",false))getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}}
+    @Override protected void onResume(){super.onResume();if(terminal!=null){terminalTextSize=savedTerminalTextSize();applyTerminalTextSize();if(FileManagerSettings.prefs(this).getBoolean("terminal-awake",false))getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}}
     private void settings() {
         if (running()) { Tasks.toast(this, "请先停止当前进程"); return; }
         LinearLayout body = Ui.column(this); body.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
@@ -401,12 +417,12 @@ public class TerminalActivity extends LabActivity {
         synchronized (this) { disposed = true; file = prepared; prepared = null; }
         if (isChangingConfigurations() && session != null) {
             retained.session = session; retained.prepared = file; retained.marker = pidFile;
-            retained.outputLog = outputLog; retained.logs = getFilesDir();
+            retained.outputLog = outputLog;
             retained.cwd = cwd; retained.arguments = arguments;
             retained.root = useRoot; retained.pipe = pipe; retained.stopped = stopped;
         } else if(!handedOff&&session!=null) {
-            handedOff=true;TerminalSessions.park(new TerminalSessions.Entry(sessionId,sessionTitle,getIntent(),session,file,pidFile,outputLog,getFilesDir(),cwd,arguments,useRoot,pipe,stopped));
-        } else if(!handedOff) DetachedTerminal.releaseWhenFinished(session, file, pidFile, getFilesDir());
+            handedOff=true;TerminalSessions.park(new TerminalSessions.Entry(sessionId,sessionTitle,getIntent(),session,file,pidFile,outputLog,cwd,arguments,useRoot,pipe,stopped));
+        } else if(!handedOff) DetachedTerminal.releaseWhenFinished(session, file, pidFile);
         control.shutdown();
         super.onDestroy();
     }
@@ -423,17 +439,20 @@ public class TerminalActivity extends LabActivity {
         @Override public void setTerminalShellPid(TerminalSession from, int pid) { }
         @Override public Integer getTerminalCursorStyle() { return 0; }
         @Override public float onScale(float scale) {
-            if (!Float.isFinite(scale) || scale <= 0) return 1f;
-            if (scale > 1.04f || scale < .96f) {
-                int next = Math.max(10, Math.min(30, terminalTextSize + (scale > 1 ? 1 : -1)));
-                if (next != terminalTextSize) {
-                    terminalTextSize = next; applyTerminalTextSize();
-                    getSharedPreferences("terminal-appearance", 0).edit().putInt("textSize", next).apply();
-                }
-                return 1f;
-            }
-            return scale;
+            float adjusted = onScale(scale, Float.NaN, Float.NaN);
+            onScaleEnd();
+            return adjusted;
         }
+        @Override public float onScale(float scale, float focusX, float focusY) {
+            if (!Float.isFinite(scale) || scale <= 0) return 1f;
+            float next = Math.max(10f, Math.min(30f, terminalTextSize * scale));
+            if (next != terminalTextSize) {
+                terminalTextSize = next;
+                applyTerminalTextSize(focusX, focusY);
+            }
+            return 1f;
+        }
+        @Override public void onScaleEnd() { saveTerminalTextSize(); }
         @Override public void onSingleTapUp(MotionEvent event) { showKeyboard(); }
         @Override public boolean shouldBackButtonBeMappedToEscape() { return false; }
         @Override public boolean shouldEnforceCharBasedInput() { return false; }

@@ -21,12 +21,21 @@ public final class RootWriter {
         }
     }
     static RootFileOps.Result write(File target, File temporary, long size, String expected, InputStream payload, Verify verify) throws IOException, ErrnoException {
+        return write(target, temporary, size, expected, payload, verify, () -> {});
+    }
+    static RootFileOps.Result write(File target, File temporary, long size, String expected, InputStream payload,
+                                    Verify verify, Verify beforePublish) throws IOException, ErrnoException {
         if (!Objects.equals(target.getParent(), temporary.getParent())) throw new IOException("临时文件必须位于目标同目录");
         FileDescriptor rawParent = Os.open(target.getParent(), OsConstants.O_RDONLY, 0);
         ParcelFileDescriptor parent;
         try { parent = ParcelFileDescriptor.dup(rawParent); } finally { Os.close(rawParent); }
         try (ParcelFileDescriptor directory = parent) {
-            if (!OsConstants.S_ISDIR(Os.fstat(directory.getFileDescriptor()).st_mode)) throw new IOException("目标父路径不是目录");
+            StructStat parentStat = Os.fstat(directory.getFileDescriptor());
+            if (!OsConstants.S_ISDIR(parentStat.st_mode)) throw new IOException("目标父路径不是目录");
+            // FUSE/shared storage synthesizes owner and mode from the mount's mapping.
+            // Trying to reproduce root's synthetic uid/gid/mode on a replacement inode
+            // can fail even though the same directory accepts normal file creation.
+            boolean mappedOwner = RootFileOps.filesystemMapsOwner(parentStat.st_dev);
             String pinnedParent = "/proc/self/fd/" + directory.getFd() + "/";
             String destination = pinnedParent + target.getName(), staging = pinnedParent + temporary.getName();
             String before = fingerprint(destination, verify);
@@ -36,21 +45,29 @@ public final class RootWriter {
             boolean published = false;
             try {
                 FileDescriptor descriptor = Os.open(staging,
-                        OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW, 0600);
+                        OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW,
+                        mappedOwner ? original.st_mode & 07777 : 0600);
                 try (FileOutputStream output = new FileOutputStream(descriptor)) {
                     owned = identity(Os.fstat(descriptor));
                     FileStore.pump(payload, output, size);
                     StructStat staged = Os.fstat(descriptor);
                     if (size >= 0 && staged.st_size != size) throw new IOException("写入内容长度不完整");
-                    if (staged.st_uid != original.st_uid || staged.st_gid != original.st_gid)
-                        Os.fchown(descriptor, original.st_uid, original.st_gid);
-                    Os.fchmod(descriptor, original.st_mode & 07777);
+                    if (!mappedOwner) {
+                        if (staged.st_uid != original.st_uid || staged.st_gid != original.st_gid)
+                            Os.fchown(descriptor, original.st_uid, original.st_gid);
+                        Os.fchmod(descriptor, original.st_mode & 07777);
+                    }
                     Os.fsync(descriptor);
                     StructStat ready = Os.fstat(descriptor);
-                    if (ready.st_uid != original.st_uid || ready.st_gid != original.st_gid
-                            || (ready.st_mode & 07777) != (original.st_mode & 07777))
+                    if (!OsConstants.S_ISREG(ready.st_mode) || size >= 0 && ready.st_size != size
+                            || !mappedOwner && (ready.st_uid != original.st_uid || ready.st_gid != original.st_gid
+                            || (ready.st_mode & 07777) != (original.st_mode & 07777)))
                         throw new IOException("无法保留原文件权限");
+                    String finalStamp = PropertyChecksums.localIdentity(Os.lstat(destination));
                     if (!before.equals(fingerprint(destination, verify))) throw new IOException("原文件已在外部改变，请重新打开");
+                    beforePublish.check();
+                    if (!finalStamp.equals(PropertyChecksums.localIdentity(Os.lstat(destination))))
+                        throw new IOException("提交前原文件已变化，来源保留");
                     requireOwned(staging, owned);
                     // rename(2) replaces the final directory entry instead of following a destination symlink.
                     Os.rename(staging, destination);
@@ -88,8 +105,11 @@ public final class RootWriter {
                 StructStat before = Os.fstat(descriptor);
                 if (!identity(selected).equals(identity(before))) throw new IOException("保存目标身份已变化");
                 String digest = FileStore.digest(new FilterInputStream(input) {
+                    private long lastCheck = android.os.SystemClock.uptimeMillis();
                     @Override public int read(byte[] buffer, int offset, int length) throws IOException {
-                        verify.check(); return super.read(buffer, offset, length);
+                        long now = android.os.SystemClock.uptimeMillis();
+                        if (now - lastCheck >= 100) { verify.check(); lastCheck = now; }
+                        return super.read(buffer, offset, length);
                     }
                 });
                 if (!FileStore.statIdentity(before).equals(FileStore.statIdentity(Os.fstat(descriptor))))

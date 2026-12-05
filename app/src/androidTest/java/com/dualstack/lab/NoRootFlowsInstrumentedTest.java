@@ -64,21 +64,16 @@ public class NoRootFlowsInstrumentedTest {
     @Test public void missingBookmarkOpensItsExistingParentAndThePaneRemainsUsable() throws Exception {
         File missing = new File(work, "missing/nested");
         DirectoryPlaces bookmarks = new DirectoryPlaces(context);
+        bookmarks.clear(true);
         bookmarks.bookmark(DirectoryPlaces.Entry.from(FileStore.directory(missing, false)));
         launch();
+        scenario.onActivity(activity -> invoke(field(activity, "left"), "navigate", FileStore.directory(right, false)));
+        await(right);
         scenario.onActivity(activity -> invoke(activity, "directorySheet"));
-        UiObject2 bookmark = device.wait(Until.findObject(By.desc("目录快捷项 nested")), 1500);
-        if (bookmark == null) {
-            UiObject2 panel = device.wait(Until.findObject(By.desc("最近与书签面板")), 5000); assertNotNull(panel);
-            android.graphics.Rect bounds = panel.getVisibleBounds();
-            for (int i = 0; i < 4 && bookmark == null; i++) {
-                device.swipe(bounds.centerX(), bounds.bottom - 30, bounds.centerX(), bounds.top + 30, 12);
-                bookmark = device.wait(Until.findObject(By.desc("目录快捷项 nested")), 1000);
-            }
-        }
+        UiObject2 bookmark = device.wait(Until.findObject(By.desc("目录快捷项 nested")), 5000);
         assertNotNull(bookmark); bookmark.click();
         await(work);
-        device.wait(Until.gone(By.desc("最近与书签面板")), 5000);
+        assertTrue(device.wait(Until.gone(By.desc("最近与书签面板")), 5000));
         UiObject2 child = device.wait(Until.findObject(By.text("child")), 5000); assertNotNull(child); child.click();
         await(new File(work, "child"));
     }
@@ -172,6 +167,46 @@ public class NoRootFlowsInstrumentedTest {
             system.awaitConfirmationAndCancel();
             awaitMainAfterInstall();
         }
+    }
+    @Test public void explicitSystemInstallStillRequiresConfirmationWhenRootIsAvailable() throws Exception {
+        try (SystemInstallUi system = new SystemInstallUi(context, device)) {
+            system.requireInitialSource(true);
+            openInstallDialog(installFixture("explicit-system.apk"));
+            UiObject2 features = device.findObject(By.pkg(context.getPackageName()).text("功能"));
+            assertNotNull(features); features.click();
+            UiObject2 systemInstall = device.wait(Until.findObject(By.pkg(context.getPackageName()).text("系统安装")), 5000);
+            assertNotNull(systemInstall);
+
+            SharedPreferences prefs = FileManagerSettings.prefs(context);
+            String previousSu = prefs.getString("su", null);
+            String inertSu = "/system/bin/false";
+            try {
+                assertTrue(prefs.edit().putString("su", inertSu).putBoolean("root", true).commit());
+                RootShell.configure(inertSu);
+                RootAccess.setAutomatic(true);
+                // Report a cached ROOT grant without allowing a real silent installation.
+                long now = SystemClock.elapsedRealtime();
+                setRootProbeValue("available", true);
+                setRootProbeValue("grantedUntil", now + 30000);
+                setRootProbeValue("checkedAt", now);
+                assertTrue(RootAccess.known());
+
+                systemInstall.click();
+                system.awaitConfirmation();
+            } finally {
+                RootAccess.setAutomatic(false);
+                prefs.edit().putString("su", previousSu).putBoolean("root", false).commit();
+                RootShell.configure(previousSu == null ? "su" : previousSu);
+            }
+            // The simulated grant tests the install route. The file panes still need real access.
+            system.cancelConfirmation();
+            awaitMainAfterInstall();
+        }
+    }
+    private static void setRootProbeValue(String name, Object value) throws ReflectiveOperationException {
+        Field field = RootAccess.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(null, value);
     }
     @Test public void grantingApkSourceInSettingsContinuesToSystemConfirmation() throws Exception {
         try (SystemInstallUi system = new SystemInstallUi(context, device)) {

@@ -263,6 +263,7 @@ final class FileStatistics {
                 return known;
             }
             if (requested.container != null) return archiveEntry(requested);
+            if (RemoteMount.owns(requested.uri)) return remoteEntry(store.document(requested.uri));
             if (requested.uri != null) {
                 try (Cursor row = store.context().getContentResolver().query(requested.uri,
                         DOCUMENT_COLUMNS, null, null, null, scan.signal)) {
@@ -324,6 +325,11 @@ final class FileStatistics {
                 }
                 return children;
             }
+            if (RemoteMount.owns(node.uri)) {
+                var children=store.list(node,scan.signal);
+                for(var child:children)listed.put(child,remoteEntry(child));
+                return children;
+            }
             if (node.uri != null) return documentChildren(node);
             requireDirectory(directory, localEntry(node));
             List<FileStore.Node> children = new ArrayList<>();
@@ -355,6 +361,9 @@ final class FileStatistics {
         }
         @Override public boolean canInspectConcurrently(FileStore.Node node) {
             return node.file != null && node.uri == null && node.container == null && !node.root;
+        }
+        private static Entry remoteEntry(FileStore.Node node) {
+            return new Entry(node,node.key(),node.directory?Kind.DIRECTORY:Kind.FILE,node.size);
         }
         private List<FileStore.Node> documentChildren(FileStore.Node parent) throws IOException {
             Uri children = DocumentsContract.isTreeUri(parent.uri)
@@ -400,6 +409,7 @@ final class FileStatistics {
             String known = archiveIds.get(source.key()); if (known != null) return known;
             String identity;
             if (source.container != null) identity = "archive:" + archiveId(source.container) + "!/" + source.entry;
+            else if (RemoteMount.owns(source.uri)) identity = source.key();
             else if (source.uri != null) identity = documentIdentity(source.uri);
             else {
                 FileStore.Node node = RootAccess.automatic(source);

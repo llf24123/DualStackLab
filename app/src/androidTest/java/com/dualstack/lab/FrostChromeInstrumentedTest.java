@@ -3,11 +3,15 @@ package com.dualstack.lab;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -117,8 +121,54 @@ public class FrostChromeInstrumentedTest {
         node(By.desc("更多操作")).click();menu=node(By.desc("更多操作列表"));
         BySelector settings=By.desc("设置");
         for(int i=0;i<6 && menu.findObject(settings)==null;i++){menu.scroll(Direction.DOWN,.68f);menu=node(By.desc("更多操作列表"));}
-        UiObject2 entry=menu.findObject(settings);assertNotNull("Settings must be reachable at the end",entry);entry.click();
+        // The first visible sliver of a row may still be moving after the fling.
+        menu.scroll(Direction.DOWN, 1f);
+        device.waitForIdle();
+        node(By.desc("更多操作列表").hasDescendant(settings)).findObject(settings).click();
         node(By.desc("设置分类：外观与显示"));device.pressBack();node(By.desc("更多操作"));
+    }
+
+    @Test public void overflowRimStaysAtTheWindowEdgeWhileCommandsScroll() {
+        node(By.desc("更多操作")).click();
+        node(By.desc("更多操作列表"));
+        screen.onActivity(activity -> {
+            Dialog dialog = (Dialog) ManualAlignmentInstrumentedTest.field(activity, "frostMore");
+            ViewGroup content = dialog.findViewById(android.R.id.content);
+            ArrayList<View> found = new ArrayList<>();
+            content.findViewsWithText(found, "更多操作列表", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            ScrollView scroll = (ScrollView) found.get(0);
+            int maxScroll = scroll.getChildAt(0).getHeight() - scroll.getHeight();
+            assertTrue("Fixture requires a scrolling menu", maxScroll > 0);
+            Bitmap pixels = Bitmap.createBitmap(content.getWidth(), content.getHeight(), Bitmap.Config.ARGB_8888);
+            try {
+                for (int offset : new int[]{0, maxScroll / 2, maxScroll, 0}) {
+                    scroll.scrollTo(0, offset);
+                    assertEquals(offset, scroll.getScrollY());
+                    pixels.eraseColor(Color.TRANSPARENT);
+                    content.draw(new Canvas(pixels));
+                    int height = pixels.getHeight();
+                    assertTrue("Bottom rim moved into the commands at scrollY=" + offset,
+                            hasLightRim(pixels, height - 1));
+                    for (int y = Ui.dp(ctx, 30); y < height - Ui.dp(ctx, 30); y++) {
+                        assertFalse("A second rim crossed the menu at y=" + y + ", scrollY=" + offset,
+                                hasLightRim(pixels, y));
+                    }
+                }
+            } finally {
+                pixels.recycle();
+            }
+        });
+    }
+
+    private static boolean hasLightRim(Bitmap pixels, int y) {
+        int hits = 0;
+        // The translucent stroke may be composited directly over dark glyphs at the viewport edge.
+        for (int i = 2; i <= 10; i++) {
+            int color = pixels.getPixel(pixels.getWidth() * i / 12, y);
+            if (Color.alpha(color) >= 140 && Math.min(Color.red(color), Math.min(Color.green(color), Color.blue(color))) >= 190)
+                hits++;
+        }
+        return hits >= 8;
     }
 
     private UiObject2 node(BySelector selector){UiObject2 v=device.wait(Until.findObject(selector),6000);assertNotNull(selector.toString(),v);return v;}

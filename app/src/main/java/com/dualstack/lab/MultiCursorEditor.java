@@ -4,11 +4,16 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.view.KeyEvent;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
 import io.github.rosemoe.sora.event.ContentChangeEvent;
+import io.github.rosemoe.sora.event.LayoutStateChangeEvent;
 import io.github.rosemoe.sora.event.SelectionChangeEvent;
+import io.github.rosemoe.sora.util.IntPair;
 import io.github.rosemoe.sora.widget.CodeEditor;
 
 import java.util.ArrayList;
@@ -23,14 +28,161 @@ final class MultiCursorEditor extends CodeEditor {
     private int primary;
     private boolean applying;
     private Runnable changed;
+    private final ScaleGestureDetector pinch;
+    private final Runnable pinchFrame = this::applyPinchFrame;
+    private final Runnable wordwrapFrame = this::applyDeferredWordwrap;
+    private Runnable wrapEnabled;
+    private Runnable deferredWordwrap;
+    private boolean pinchReflow, multiTouch, layoutBusy, frameQueued, zoomPending, anchorValid;
+    private float minZoom, maxZoom, wantedZoom, focusX, focusY, anchorFraction;
+    private int anchorLine, anchorColumn;
 
     MultiCursorEditor(Context context) {
         super(context);
-        subscribeEvent(ContentChangeEvent.class, (e, unsubscribe) -> { if (!applying) clearCursors(); });
+        subscribeEvent(ContentChangeEvent.class, (e, unsubscribe) -> {
+            anchorValid = zoomPending = false;
+            if (!applying) clearCursors();
+        });
         subscribeEvent(SelectionChangeEvent.class, (e, unsubscribe) -> {
             if (!applying && hasCursors() && (ranges.get(primary).start != e.getLeft().index
                     || ranges.get(primary).end != e.getRight().index)) clearCursors();
         });
+        subscribeEvent(LayoutStateChangeEvent.class, (e, unsubscribe) -> {
+            layoutBusy = e.isLayoutBusy();
+            if (!layoutBusy) {
+                if (deferredWordwrap != null) {
+                    postOnAnimation(wordwrapFrame);
+                    return;
+                }
+                restorePinchAnchor();
+                if (!multiTouch && !zoomPending) anchorValid = false;
+                schedulePinchFrame();
+            }
+        });
+        pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
+                if (!multiTouch || !pinchReflow) return false;
+                wantedZoom = zoomPending ? wantedZoom : getTextSizePx();
+                return true;
+            }
+
+            @Override public boolean onScale(ScaleGestureDetector detector) {
+                float factor = detector.getScaleFactor();
+                if (Float.isFinite(factor) && factor > 0) {
+                    focusX = detector.getFocusX();
+                    focusY = detector.getFocusY();
+                    wantedZoom = Math.max(minZoom, Math.min(maxZoom, wantedZoom * factor));
+                    zoomPending = true;
+                    schedulePinchFrame();
+                }
+                return true;
+            }
+        });
+        pinch.setQuickScaleEnabled(false);
+        pinch.setStylusScaleEnabled(false);
+    }
+
+    void setPinchReflow(boolean enabled, Runnable onWrapEnabled) {
+        pinchReflow = enabled;
+        wrapEnabled = onWrapEnabled;
+    }
+
+    @Override public void setWordwrap(boolean enabled, boolean keepWords, boolean supportRtl) {
+        deferredWordwrap = null;
+        if (!enabled) {
+            anchorValid = zoomPending = false;
+            if (pinchReflow && isWordwrap() && layoutBusy) {
+                // Finish the current measurement before changing layouts. The replacement
+                // layout owns its own busy state until its rows are ready for editing.
+                deferredWordwrap = () -> super.setWordwrap(false, keepWords, supportRtl);
+                return;
+            }
+        }
+        super.setWordwrap(enabled, keepWords, supportRtl);
+    }
+
+    private void applyDeferredWordwrap() {
+        if (layoutBusy || deferredWordwrap == null) return;
+        Runnable update = deferredWordwrap;
+        deferredWordwrap = null;
+        anchorValid = zoomPending = false;
+        update.run();
+    }
+
+    @Override public void setScaleTextSizes(float minSize, float maxSize) {
+        super.setScaleTextSizes(minSize, maxSize);
+        minZoom = minSize;
+        maxZoom = maxSize;
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (!pinchReflow || !isScalable() || !isEnabled() || event.isFromSource(InputDevice.SOURCE_MOUSE))
+            return super.onTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            multiTouch = false;
+            anchorValid = false;
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN && !multiTouch && !isFormatting()
+                && !getEventHandler().hasAnyHeldHandle()) {
+            multiTouch = true;
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.onTouchEvent(cancel);
+            cancel.recycle();
+            getParent().requestDisallowInterceptTouchEvent(true);
+        }
+        pinch.onTouchEvent(event);
+        if (!multiTouch) return super.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) multiTouch = false;
+        return true;
+    }
+
+    private void schedulePinchFrame() {
+        if (!zoomPending || frameQueued || layoutBusy || deferredWordwrap != null || !isAttachedToWindow()) return;
+        frameQueued = true;
+        postOnAnimation(pinchFrame);
+    }
+
+    private void applyPinchFrame() {
+        frameQueued = false;
+        if (!zoomPending || layoutBusy || deferredWordwrap != null || !pinchReflow || !isScalable()) return;
+        zoomPending = false;
+        if (Math.abs(wantedZoom - getTextSizePx()) < .05f) return;
+        if (!anchorValid) {
+            long position = getPointPositionOnScreen(focusX, focusY);
+            anchorLine = IntPair.getFirst(position);
+            anchorColumn = IntPair.getSecond(position);
+            anchorFraction = Math.max(0f, Math.min(1f,
+                    (focusY - getCharOffsetY(anchorLine, anchorColumn) + getRowHeight()) / getRowHeight()));
+            anchorValid = true;
+        }
+        setTextSizePxDirect(wantedZoom);
+        restorePinchAnchor();
+        if (!isWordwrap()) {
+            setWordwrap(true, isAntiWordBreaking(), isWordwrapRtlDisplaySupport());
+            if (wrapEnabled != null) wrapEnabled.run();
+        } else {
+            // Keep displaying the previous rows until the next wrapped layout is ready.
+            createLayout(false);
+        }
+        invalidate();
+    }
+
+    private void restorePinchAnchor() {
+        if (!anchorValid) return;
+        int line = Math.min(anchorLine, getLineCount() - 1);
+        int column = Math.min(anchorColumn, getText().getColumnCount(line));
+        float targetY = getCharOffsetY(line, column) - (1f - anchorFraction) * getRowHeight();
+        getEventHandler().scrollBy(isWordwrap() ? -getOffsetX() : 0, targetY - focusY);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(pinchFrame);
+        removeCallbacks(wordwrapFrame);
+        deferredWordwrap = null;
+        frameQueued = zoomPending = multiTouch = anchorValid = false;
+        super.onDetachedFromWindow();
     }
 
     boolean hasCursors() { return ranges.size() > 1; }

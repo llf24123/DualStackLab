@@ -12,8 +12,6 @@ import java.nio.file.Files;
 import java.util.*;
 
 final class RarArchiveOps {
-    private static final long MAX_DICTIONARY = 256L * 1024 * 1024;
-    private static final long MAX_EXTRACTED = 4L * 1024 * 1024 * 1024;
 
     private RarArchiveOps() {}
 
@@ -69,7 +67,8 @@ final class RarArchiveOps {
         return names;
     }
     static InputStream openEntry(File file, String entry) throws IOException {
-        Archive archive = open(file);
+        var reader = openDecoder(file);
+        Archive archive = reader.value;
         try {
             FileHeader match = null;
             for (FileHeader header : archive.getFileHeaders()) {
@@ -80,37 +79,53 @@ final class RarArchiveOps {
             if (match.isEncrypted() || match.isSplitAfter()) {
                 File temporary = File.createTempFile("rar-member-", ".tmp");
                 try {
-                    extractVerified(file, archive, match, temporary, MAX_EXTRACTED);
-                    archive.close();
+                    extractVerified(file, archive, match, temporary, new ExtractionSpace(temporary.getParentFile()).member(match.getFullUnpackSize(), 0));
+                    reader.close();
                     return new FilterInputStream(new FileInputStream(temporary)) {
                         @Override public void close() throws IOException {
                             try { super.close(); } finally { Files.deleteIfExists(temporary.toPath()); }
                         }
                     };
-                } catch (Exception error) {
+                } catch (Exception | OutOfMemoryError error) {
                     Files.deleteIfExists(temporary.toPath());
                     throw error;
                 }
             }
             InputStream content = archive.getInputStream(match);
             return new FilterInputStream(content) {
+                @Override public int read(byte[] bytes, int start, int length) throws IOException {
+                    Tasks.Progress.check();
+                    return in.read(bytes, start, length);
+                }
                 @Override public void close() throws IOException {
-                    try { super.close(); } finally { archive.close(); }
+                    try { super.close(); } finally { reader.close(); }
                 }
             };
-        } catch (Exception error) {
-            try { archive.close(); } catch (IOException ignored) { }
-            throw io("无法读取 RAR 条目", error);
+        } catch (Exception | OutOfMemoryError error) {
+            try { reader.close(); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            if (error instanceof OutOfMemoryError memory) throw new IOException("当前可用内存不足，无法解码 RAR", memory);
+            throw io("无法读取 RAR 条目", (Exception) error);
         }
     }
 
 
     static void extract(File file, String prefix, File output, boolean selected) throws IOException {
+        extract(file, List.of(prefix), output, selected);
+    }
+    static void extract(File file, List<String> entries, File output, boolean selected) throws IOException {
         if (!output.isDirectory() && !output.mkdirs()) throw new IOException("无法创建输出目录");
-        String selectedName = prefix.endsWith("/") ? prefix.substring(0, prefix.length() - 1) : prefix;
-        selectedName = selectedName.substring(selectedName.lastIndexOf('/') + 1);
+        ArchiveSelection selection = new ArchiveSelection(entries, selected);
+        ExtractionSpace space = new ExtractionSpace(output);
         long total = 0;
-        try (Archive archive = open(file)) {
+        try (var reader = openDecoder(file)) {
+            Archive archive = reader.value;
+            long expected = 0;
+            for (FileHeader header : archive.getFileHeaders()) {
+                Tasks.Progress.check();
+                if (!header.isDirectory() && selection.relative(normalize(header.getFileName())) != null) expected = ArchiveOps.addSize(expected, header.getFullUnpackSize());
+            }
+            space.checkTotal(expected);
+            Tasks.Progress.budget("解压文件", expected);
             for (FileHeader header : archive.getFileHeaders()) {
                 String path = normalize(header.getFileName());
                 Tasks.Progress.step(path);
@@ -118,10 +133,8 @@ final class RarArchiveOps {
                 boolean directory = header.isDirectory() || path.endsWith("/");
                 String normalized = directory && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
                 ArchiveOps.validateEntry(normalized);
-                if (!prefix.isEmpty() && !normalized.equals(prefix) && !(prefix.endsWith("/") && path.startsWith(prefix))) continue;
-                String relative = prefix.endsWith("/") ? path.substring(prefix.length()) : path;
-                if (selected && !prefix.isEmpty()) relative = prefix.endsWith("/") ? selectedName + "/" + relative : selectedName;
-                if (relative.isEmpty()) continue;
+                String relative = selection.relative(directory ? normalized + "/" : normalized);
+                if (relative == null) continue;
                 File target = ArchiveOps.safeTarget(output, relative);
                 if (directory) {
                     if (!target.mkdirs() && !target.isDirectory()) throw new IOException("创建目录失败");
@@ -133,20 +146,38 @@ final class RarArchiveOps {
                 if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("创建目录失败");
                 File tmp = File.createTempFile(".extract-", ".tmp", parent);
                 try {
-                    total += extractVerified(file, archive, header, tmp, MAX_EXTRACTED - total);
+                    total += extractVerified(file, archive, header, tmp, space.member(header.getFullUnpackSize(), total));
+                    Tasks.Progress.check();
                     Files.move(tmp.toPath(), target.toPath());
                 } finally { Files.deleteIfExists(tmp.toPath()); }
             }
+            selection.checkComplete();
         } catch (Exception error) {
             throw io("RAR 解压失败", error);
+        } catch (OutOfMemoryError error) {
+            throw new IOException("当前可用内存不足，无法解码 RAR", error);
         }
     }
 
     private static Archive open(File file) throws IOException {
+        return open(file, DecoderMemory.MAX);
+    }
+    private static DecoderMemory.Reader<Archive> openDecoder(File file) throws IOException {
+        var lease = DecoderMemory.acquire(DecoderMemory.MAX);
+        try { return new DecoderMemory.Reader<>(open(file, lease.bytes), lease); }
+        catch (OutOfMemoryError failure) {
+            lease.close();
+            throw new IOException("当前可用内存不足，无法解码 RAR", failure);
+        } catch (IOException | RuntimeException failure) {
+            lease.close();
+            throw failure;
+        }
+    }
+    private static Archive open(File file, long dictionaryLimit) throws IOException {
         char[] value = ArchiveOps.password(file);
         char[] password = value == null ? null : value.clone();
         try {
-            var options = ArchiveOptions.builder().maxDictionarySize(MAX_DICTIONARY);
+            var options = ArchiveOptions.builder().maxDictionarySize(dictionaryLimit);
             if (password != null) options.password(password);
             return new Archive(file, options.build());
         } catch (WrongPasswordException wrongPassword) {
@@ -184,14 +215,14 @@ final class RarArchiveOps {
     }
 
     private static long extractVerified(File file, Archive archive, FileHeader header, File output, long limit) throws Exception {
-        if (header.getFullUnpackSize() > limit) throw new IOException("本次解压超过 4 GiB 上限");
+        if (header.getFullUnpackSize() > limit) throw new IOException("解压输出超过目标磁盘可用空间或文件系统单文件限制");
         long[] bytes = {0};
         try (OutputStream target = new BufferedOutputStream(new FileOutputStream(output))) {
             archive.extractFile(header, new OutputStream() {
                 @Override public void write(int value) throws IOException { write(new byte[]{(byte) value}, 0, 1); }
                 @Override public void write(byte[] data, int start, int count) throws IOException {
                     Tasks.Progress.check();
-                    if (count > limit - bytes[0]) throw new IOException("本次解压超过 4 GiB 上限");
+                    if (count > limit - bytes[0]) throw new IOException("解压输出超过目标磁盘可用空间或文件系统单文件限制");
                     target.write(data, start, count);
                     bytes[0] += count;
                     Tasks.Progress.bytes(count);

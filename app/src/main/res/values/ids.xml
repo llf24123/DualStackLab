@@ -1,4 +1,6 @@
 <resources>
     <item name="motion_color" type="id" />
     <item name="material_surface" type="id" />
+    <item name="chrome_ink" type="id" />
+    <item name="wallpaper_host" type="id" />
 </resources>

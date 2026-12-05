@@ -15,6 +15,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -49,11 +50,14 @@ final class FrostMoreMenu {
         ScrollView scroll=new ScrollView(a);scroll.setFillViewport(false);scroll.setClipToPadding(false);
         scroll.setContentDescription("更多操作列表");scroll.addView(menu);
         if(Build.VERSION.SDK_INT>=28)scroll.setAccessibilityPaneTitle("更多操作");
-        dialog.setContentView(scroll);Window w=dialog.getWindow();if(w==null)return dialog;
+        // The glass rim and corner clip belong to the viewport, outside the scrolling commands.
+        FrameLayout panel = new FrameLayout(a);
+        panel.addView(scroll);
+        dialog.setContentView(panel);Window w=dialog.getWindow();if(w==null)return dialog;
         w.setTitle("更多操作");w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         w.setDimAmount(0f);w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         w.setElevation(Ui.dp(a,12));w.setWindowAnimations(Ui.motionEnabled()?R.style.FrostOverflowMotion:0);
-        GlassWindow.installOverflow(w,scroll);place(w,anchor,menu);
+        GlassWindow.installOverflow(w,panel);place(w,anchor,menu);
         dialog.show();return dialog;
     }
 
@@ -85,7 +89,7 @@ final class FrostMoreMenu {
         ColorStateList colors=new ColorStateList(STATES,new int[]{Ui.ACCENT,Ui.ACCENT,Ui.ACCENT,Ui.TEXT});
         ImageView icon=Ui.image(c,drawable,Ui.TEXT);icon.setImageTintList(colors);icon.setDuplicateParentStateEnabled(true);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);row.addView(icon,new LinearLayout.LayoutParams(Ui.dp(c,22),Ui.dp(c,22)));
-        TextView label=Ui.text(c,title,16,Ui.TEXT);label.setTextColor(colors);label.setDuplicateParentStateEnabled(true);
+        TextView label=Ui.text(c,title,16,Ui.TEXT);label.setTextColor(new ColorStateList(STATES,new int[]{Ui.ACCENT,Ui.ACCENT,Ui.ACCENT,Ui.interfaceInk(Ui.TEXT)}));label.setDuplicateParentStateEnabled(true);
         label.setPaddingRelative(Ui.dp(c,12),0,0,0);label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(label,new LinearLayout.LayoutParams(0,-2,1));return row;
     }

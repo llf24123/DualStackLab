@@ -13,7 +13,6 @@ import android.text.TextUtils;
 import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import com.android.apksig.ApkVerifier;
 import java.io.*;
 import java.text.*;
@@ -34,7 +33,7 @@ public class InstalledAppsActivity extends LabActivity {
     private ListView list;
     private BaseAdapter adapter;
     private FrameLayout frame;
-    private SwipeRefreshLayout refresh;
+    private ElasticRefreshLayout refresh;
     private TextView empty;
     private int selectedTab, sort, generation;
     private boolean extracting;
@@ -91,9 +90,8 @@ public class InstalledAppsActivity extends LabActivity {
         list.setAdapter(adapter); frame.addView(list, new FrameLayout.LayoutParams(-1, -1));
         empty = Ui.text(this, "读取中…", 14, Ui.MUTED); empty.setGravity(Gravity.CENTER);
         frame.addView(empty, new FrameLayout.LayoutParams(-1, -1)); list.setEmptyView(empty);
-        refresh = new SwipeRefreshLayout(this); refresh.addView(frame); refresh.setColorSchemeColors(Ui.ACCENT);
-        refresh.setOnChildScrollUpCallback((parent, child) -> list.canScrollVertically(-1));
-        refresh.setOnRefreshListener(this::reload); body.addView(refresh, new LinearLayout.LayoutParams(-1, 0, 1));
+        refresh = new ElasticRefreshLayout(this, frame, list, this::reload);
+        body.addView(refresh, new LinearLayout.LayoutParams(-1, 0, 1));
         list.setOnItemClickListener((parent, view, position, id) -> details(visible.get(position)));
         list.setOnItemLongClickListener((parent, view, position, id) -> { copy(visible.get(position).name()); return true; });
         Ui.install(this, body);
@@ -132,7 +130,7 @@ public class InstalledAppsActivity extends LabActivity {
         return new LinearLayout.LayoutParams(w < 0 ? w : Ui.dp(this, w), h < 0 ? h : Ui.dp(this, h));
     }
     private void reload() {
-        int token = ++generation; long started = SystemClock.uptimeMillis(); refresh.setRefreshing(true);
+        int token = ++generation; refresh.setRefreshing(true);
         Tasks.run(this, () -> {
             List<App> apps = new ArrayList<>();
             for (PackageInfo info : getPackageManager().getInstalledPackages(0)) {
@@ -146,10 +144,9 @@ public class InstalledAppsActivity extends LabActivity {
         }, apps -> {
             if (token != generation) return;
             all.clear(); all.addAll(apps); apply();
-            refresh.postDelayed(() -> { if (token == generation) refresh.setRefreshing(false); },
-                    Math.max(0, 380 - (SystemClock.uptimeMillis() - started)));
+            refresh.setRefreshing(extracting);
             list.animate().cancel(); list.setAlpha(1f);
-        }, error -> { refresh.setRefreshing(false); empty.setText(error.getMessage()); Tasks.showError(this, error); });
+        }, error -> { if (token == generation) { refresh.setRefreshing(extracting); empty.setText(error.getMessage()); Tasks.showError(this, error); } });
     }
     private void apply() {
         String needle = query.getText().toString().toLowerCase(Locale.ROOT); visible.clear();
@@ -284,7 +281,7 @@ public class InstalledAppsActivity extends LabActivity {
         if(ToolAppearance.classic())frame.setBackgroundColor(Ui.PANEL);else ThemeMaterial.paint(frame,ThemeMaterial.Surface.PAGE);
     }
     @Override protected void onPaletteChanged() {
-        if(frame!=null)updatePage();if(refresh!=null)refresh.setColorSchemeColors(Ui.ACCENT);if(adapter!=null)apply();
+        if(frame!=null)updatePage();if(refresh!=null)refresh.edge.invalidate();if(adapter!=null)apply();
     }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("tab", selectedTab); out.putInt("sort", sort); out.putString("query", query.getText().toString()); }
 }

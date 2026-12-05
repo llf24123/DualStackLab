@@ -21,11 +21,20 @@ final class HexDocument implements Closeable {
     private final Deque<State> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
 
     HexDocument(File snapshot, File cache) throws IOException {
-        original = snapshot; additions = File.createTempFile("hex-edits-", ".tmp", cache);
-        RandomAccessFile opened = new RandomAccessFile(snapshot, "r");
-        try { edits = new RandomAccessFile(additions, "rw"); }
-        catch (IOException e) { opened.close(); Files.deleteIfExists(additions.toPath()); throw e; }
-        base = opened; size = base.length(); pieces = size == 0 ? List.of() : List.of(new Piece(false, 0, size));
+        original = snapshot;
+        base = new RandomAccessFile(snapshot, "r");
+        File staged = null;
+        try {
+            size = base.length();
+            pieces = size == 0 ? List.of() : List.of(new Piece(false, 0, size));
+            additions = staged = File.createTempFile("hex-edits-", ".tmp", cache);
+            edits = new RandomAccessFile(additions, "rw");
+        } catch (IOException | RuntimeException failure) {
+            try { base.close(); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+            if (staged != null) try { Files.deleteIfExists(staged.toPath()); }
+            catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
     }
     long size() { return size; }
     boolean dirty() { return revision != savedRevision; }
@@ -99,7 +108,7 @@ final class HexDocument implements Closeable {
     long replaceAll(byte[] pattern, byte[] replacement, BooleanSupplier cancelled) throws IOException {
         if (pattern.length == 0 || pattern.length > CLIP_LIMIT || replacement.length > CLIP_LIMIT) throw new IOException("搜索或替换长度无效");
         int[] table = prefix(pattern); int matched = 0; long count = 0, lastEnd = 0;
-        List<Piece> result = new ArrayList<>(); long append = edits.length(); edits.seek(append); edits.write(replacement);
+        List<Piece> result = new ArrayList<>(); long append = edits.length();
         for (long pos = 0; pos < size;) {
             check(cancelled); byte[] data = read(pos, 65536);
             for (int i = 0; i < data.length; i++) {
@@ -114,7 +123,13 @@ final class HexDocument implements Closeable {
             } pos += data.length;
         }
         check(cancelled);
-        if (count > 0) { result.addAll(slice(lastEnd, size)); commit(result, Math.addExact(size, Math.multiplyExact(count, replacement.length - (long)pattern.length))); }
+        if (count > 0) {
+            result.addAll(slice(lastEnd, size));
+            long length = Math.addExact(size, Math.multiplyExact(count, replacement.length - (long)pattern.length));
+            edits.seek(append);
+            edits.write(replacement);
+            commit(result, length);
+        }
         return count;
     }
     void writeTo(File output, BooleanSupplier cancelled) throws IOException {

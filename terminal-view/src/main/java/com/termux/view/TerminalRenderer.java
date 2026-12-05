@@ -22,7 +22,7 @@ import com.termux.terminal.WcWidth;
  */
 public final class TerminalRenderer {
 
-    final int mTextSize;
+    final float mTextSize;
     final Typeface mTypeface;
     private final Paint mTextPaint = new Paint();
 
@@ -37,12 +37,13 @@ public final class TerminalRenderer {
 
     private final float[] asciiMeasures = new float[127];
 
-    public TerminalRenderer(int textSize, Typeface typeface) {
+    public TerminalRenderer(float textSize, Typeface typeface) {
         mTextSize = textSize;
         mTypeface = typeface;
 
         mTextPaint.setTypeface(typeface);
         mTextPaint.setAntiAlias(true);
+        mTextPaint.setSubpixelText(true);
         mTextPaint.setTextSize(textSize);
 
         mFontLineSpacing = (int) Math.ceil(mTextPaint.getFontSpacing());

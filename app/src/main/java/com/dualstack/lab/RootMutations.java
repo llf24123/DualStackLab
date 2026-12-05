@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.system.OsConstants;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryNotEmptyException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,27 +38,44 @@ final class RootMutations {
         try { return node(call(context, RootFileOps.Request.create(directorySpec(parent), name, directory))); }
         catch (IOException error) { if (localFailure != null) error.addSuppressed(localFailure); throw error; }
     }
-    static void writeEmpty(Context context, FileStore.Node target, InputStream payload, long size) throws IOException {
+    static String writeEmpty(Context context, FileStore.Node target, InputStream payload, long size) throws IOException {
         RootFileOps.Spec targetSpec = new RootFileOps.Spec(target.path(), target.identity, target.parentIdentity, null, false);
         RootFileOps.Result result = call(context, RootFileOps.Request.writeEmpty(targetSpec, size), true, payload);
         if (result == null || !Objects.equals(target.identity, result.identity) || !Objects.equals(target.parentIdentity, result.parentIdentity))
             throw new IOException("新文件写入返回了不同的目标身份");
+        if (result.contentDigest == null || !result.contentDigest.matches("[0-9a-f]{64}"))
+            throw new IOException("ROOT 写入未返回有效的目标摘要");
+        return result.contentDigest;
     }
     static String replace(Context context, FileStore.Node target, InputStream payload, long size, String expected) throws IOException {
+        requireWorker();
+        return replace(context, target, payload, size, expected, null);
+    }
+    static String replace(Context context, FileStore.Node target, InputStream payload, long size, String expected,
+                          ArchiveOps.ArchiveGuard destination) throws IOException {
+        return replaceNode(context, target, payload, size, expected, destination).identity;
+    }
+    static FileStore.Node replaceNode(Context context, FileStore.Node target, InputStream payload, long size, String expected,
+                                      ArchiveOps.ArchiveGuard destination) throws IOException {
         requireWorker();
         String[] fields = expected.split(":", 3);
         if (fields.length != 3 || !fields[0].matches("[0-9]+") || !fields[1].matches("[0-9]+"))
             throw new IOException("ROOT 保存基线无效");
         String parent = RootDirectoryReader.stat(target.file.getParent(), "%d:%i", true);
         RootFileOps.Spec selected = new RootFileOps.Spec(target.path(), fields[0] + ":" + fields[1], parent, null, false);
-        RootFileOps.Result result = call(context, RootFileOps.Request.replace(selected, size, expected), true, payload);
+        RootFileOps.Result result = call(context, RootFileOps.Request.replace(selected, size, expected), true, payload,
+                destination == null ? null : (event, name) -> { if (event == RootFileOps.STEP) destination.verify(); return true; });
         if (result == null || result.size != size || !parent.equals(result.parentIdentity)) throw new IOException("ROOT 保存返回无效结果");
-        return result.identity;
+        return node(result);
     }
     static FileStore.Node createShared(FileStore.Node parent, String name, boolean directory) throws IOException {
         requireWorker();
         if (!StorageNavigation.appManagedStorage(parent.file)) throw new IOException("目标不是应用可写的共享存储");
         return node(RootFileOps.createShared(RootFileOps.Request.create(sharedDirectorySpec(parent), name, directory)));
+    }
+    static FileStore.Node moveLocal(FileStore.Node source, FileStore.Node parent, String name) throws IOException {
+        RootFileOps.Result result = RootFileOps.moveShared(RootFileOps.Request.rename(spec(source), directorySpec(parent), name, true));
+        return result == null ? null : FileStore.local(new File(result.path));
     }
     static FileStore.Node moveShared(FileStore.Node source, FileStore.Node parent, String name) throws IOException {
         requireWorker();
@@ -88,6 +106,12 @@ final class RootMutations {
     /** Returns null when the non-copying fast path is unavailable and its owned staging is gone. */
     static FileStore.Node moveIfSameFileSystem(Context context, FileStore.Node source, FileStore.Node parent, String name) throws IOException {
         return node(call(context, RootFileOps.Request.rename(spec(source), directorySpec(parent), name, true)), source);
+    }
+    static FileStore.Node moveReplace(Context context, FileStore.Node source, FileStore.Node target, String expected) throws IOException {
+        RootFileOps.Request request = RootFileOps.Request.moveReplace(spec(source), spec(target), expected);
+        RootFileOps.Result result = source.root || target.root ? call(context, request) : RootFileOps.moveReplaceLocal(request);
+        if (result == null) return null;
+        return target.root ? node(result) : FileStore.local(target.file);
     }
     static void delete(Context context, Collection<FileStore.Node> nodes) throws IOException {
         List<RootFileOps.Spec> specs = new ArrayList<>();
@@ -156,6 +180,9 @@ final class RootMutations {
         return call(context, request, root, null);
     }
     private static RootFileOps.Result call(Context context, RootFileOps.Request request, boolean root, InputStream payload) throws IOException {
+        return call(context, request, root, payload, null);
+    }
+    private static RootFileOps.Result call(Context context, RootFileOps.Request request, boolean root, InputStream payload, EventHook hook) throws IOException {
         // Do not let the UI wait on a class monitor held by an IO worker or by su authorization.
         requireWorker();
         synchronized (RootMutations.class) {
@@ -163,7 +190,9 @@ final class RootMutations {
             if (cached != null && (cachedRoot != root || !cached.isAlive() || SystemClock.elapsedRealtime() - cached.created >= LIFETIME_MS)) close();
             try {
                 if (cached == null) { cached = new Session(context.getApplicationContext(), root); cachedRoot = root; }
-                return cached.execute(request, null, payload);
+                return cached.execute(request, hook, payload);
+            } catch (DirectoryNotEmptyException retained) {
+                throw retained;
             } catch (IOException | RuntimeException failure) {
                 // A failed cross-profile/filesystem operation must not carry helper state into
                 // the next transfer. Do not replay: the failed request may have partly completed.
@@ -259,6 +288,7 @@ final class RootMutations {
             byte[] buffer = streaming ? new byte[RootFileOps.PAYLOAD_LIMIT] : null;
             if (!isAlive()) throw new IOException("ROOT helper 已关闭；请求未发送");
             boolean prepared = false, cancelling = false;
+            long bytesSent = 0;
             IOException callbackFailure = null;
             activePayload = payload;
             armTimeout();
@@ -294,12 +324,21 @@ final class RootMutations {
                                     int single = payload.read(); count = single == -1 ? -1 : 1;
                                     if (single != -1) buffer[0] = (byte) single;
                                 }
+                                // Pipes often yield only a few KiB per read. Fill a frame for large,
+                                // known-length files before paying another helper round trip.
+                                int frame = (int) Math.min(buffer.length, Math.max(0L, request.size - bytesSent));
+                                while (request.size >= buffer.length && count > 0 && count < frame) {
+                                    Tasks.Progress.check();
+                                    int more = payload.read(buffer, count, frame - count);
+                                    if (more <= 0) break;
+                                    count += more;
+                                }
                                 Tasks.Progress.check();
                             } catch (IOException error) { callbackFailure = error; cancelling = true; count = -2; }
                             input.writeInt(count);
                             if (count > 0) input.write(buffer, 0, count);
                             input.flush();
-                            if (count > 0) Tasks.Progress.bytes(count);
+                            if (count > 0) { bytesSent += count; Tasks.Progress.bytes(count); }
                             break;
                         case RootFileOps.VERIFY:
                             if (!prepared || request.operation != RootFileOps.REPLACE) throw new IOException("ROOT helper 非法校验边界");
@@ -311,6 +350,8 @@ final class RootMutations {
                             break;
                         case RootFileOps.ERROR:
                             // A complete ERROR terminates exactly one request; it is not a transport retry.
+                            if (request.operation == RootFileOps.DELETE_EMPTY && event.errno == OsConstants.ENOTEMPTY)
+                                throw new DirectoryNotEmptyException(event.text);
                             throw new RemoteFailure(event.text);
                         case RootFileOps.CANCELLED:
                             if (!prepared || !cancelling) throw new IOException("意外 CANCELLED");
@@ -320,7 +361,7 @@ final class RootMutations {
                         default: throw new IOException("ROOT helper 响应顺序错误");
                     }
                 }
-            } catch (RemoteFailure | SourceFailure | Tasks.CancelledException error) {
+            } catch (DirectoryNotEmptyException | RemoteFailure | SourceFailure | Tasks.CancelledException error) {
                 throw error;
             } catch (IOException error) {
                 abort(); throw diagnostic(error);

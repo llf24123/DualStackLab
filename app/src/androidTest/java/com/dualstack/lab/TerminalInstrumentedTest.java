@@ -243,8 +243,9 @@ public class TerminalInstrumentedTest {
 
     @Test public void doubleBackLeavesProcessRunningUntilNaturalExit() throws Exception {
         File done = new File(work, "continued.txt");
+        File release = new File(work, "allow-exit");
         File source = script("continue.sh", "printf CONTINUE_READY\n"
-                + "sleep 4\nprintf natural-exit > continued.txt\n");
+                + "while [ ! -f allow-exit ]; do sleep 0.1; done\nprintf natural-exit > continued.txt\n");
         launch(source, false, false); output("CONTINUE_READY");
         com.termux.terminal.TerminalSession[] child = {null};
         scenario.onActivity(activity -> child[0] = activity.terminalView().getCurrentSession());
@@ -257,6 +258,7 @@ public class TerminalInstrumentedTest {
             SystemClock.sleep(30);
         assertEquals(androidx.lifecycle.Lifecycle.State.DESTROYED, scenario.getState());
         assertTrue("Returning must keep the PTY child alive", child[0].isRunning());
+        Files.createFile(release.toPath());
         deadline = SystemClock.uptimeMillis() + 10000;
         while ((!done.exists() || child[0].isRunning()) && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(30);
         assertTrue(done.exists()); assertFalse(child[0].isRunning());
@@ -276,7 +278,7 @@ public class TerminalInstrumentedTest {
     }
 
     @Test public void selectionActionsAreChineseAndOutsideTapCancelsSelection() throws Exception {
-        File source = script("selection.sh", "printf 'SELECT_ALPHA SELECT_BETA\\n'; sleep 10\n");
+        File source = script("selection.sh", "printf 'SELECT_ALPHA SELECT_BETA\\n'; read value\n");
         launch(source, false, false); output("SELECT_ALPHA");
         scenario.onActivity(activity -> {
             ((ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE))

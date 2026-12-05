@@ -119,6 +119,16 @@ final class ShellRunner {
     void closeInput() throws IOException {
         synchronized (inputLock) { if (process != null) process.getOutputStream().close(); }
     }
+    static String markerPid(File file) {
+        if (file == null || !java.nio.file.Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return "";
+        try (InputStream input = java.nio.file.Files.newInputStream(file.toPath())) {
+            byte[] bytes = FileStore.readBytes(input, 17);
+            if (bytes.length == 17) return "";
+            String value = new String(bytes, StandardCharsets.US_ASCII).trim();
+            if (!value.matches("[1-9][0-9]{0,9}")) return "";
+            return Integer.parseInt(value) > 1 ? value : "";
+        } catch (IOException | NumberFormatException ignored) { return ""; }
+    }
     void stop() {
         stopped = true;
         Process running = process;
@@ -128,8 +138,8 @@ final class ShellRunner {
             for (int attempt = 0; pidFile != null && pidFile.length() == 0 && running.isAlive() && attempt < 10; attempt++)
                 Thread.sleep(25);
             if (pidFile != null && pidFile.length() > 0) {
-                String pid = new String(java.nio.file.Files.readAllBytes(pidFile.toPath()), StandardCharsets.US_ASCII).trim();
-                if (pid.matches("[1-9][0-9]*")) {
+                String pid = markerPid(pidFile);
+                if (!pid.isEmpty()) {
                     signalGroup(pid, "TERM");
                     Thread.sleep(150);
                     signalGroup(pid, "KILL");

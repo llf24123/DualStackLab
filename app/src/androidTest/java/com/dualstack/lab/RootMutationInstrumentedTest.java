@@ -122,7 +122,9 @@ public class RootMutationInstrumentedTest {
         try (RootMutations.Session session = session(false)) {
             File directory = new File(fixture, "owned-dir"); assertTrue(directory.mkdir());
             File sentinel = text(directory, "foreign-child", "keep");
-            expectError(() -> session.execute(RootFileOps.Request.deleteEmpty(List.of(spec(directory))), null));
+            assertThrows(java.nio.file.DirectoryNotEmptyException.class,
+                    () -> session.execute(RootFileOps.Request.deleteEmpty(List.of(spec(directory))), null));
+            assertTrue(session.isAlive());
             assertEquals("keep", read(sentinel));
             File empty = new File(fixture, "empty"); assertTrue(empty.mkdir());
             expectError(() -> session.execute(RootFileOps.Request.deleteEmpty(List.of(spec(empty),
@@ -131,7 +133,8 @@ public class RootMutationInstrumentedTest {
             RootFileOps.Spec stale = new RootFileOps.Spec(empty.getPath(), "0:0", id(Os.stat(fixture.getPath())), null, false);
             expectError(() -> session.execute(RootFileOps.Request.deleteEmpty(List.of(stale)), null));
             assertTrue(empty.exists());
-            expectError(() -> session.execute(RootFileOps.Request.deleteEmpty(List.of(spec(empty))), (event, name) -> {
+            assertThrows(java.nio.file.DirectoryNotEmptyException.class,
+                    () -> session.execute(RootFileOps.Request.deleteEmpty(List.of(spec(empty))), (event, name) -> {
                 if (event == RootFileOps.STEP) text(empty, "late-foreign-child", "late");
                 return true;
             }));

@@ -8,7 +8,7 @@ import java.util.*;
 import org.json.*;
 
 final class FileMenuOrder {
-    static final String[] LABELS = {"复制", "移动", "删除", "重命名", "工具", "压缩", "解压", "属性", "分享", "打开方式", "添加书签", "文件对比"};
+    static final String[] LABELS = {"复制", "移动", "删除", "重命名", "工具", "压缩", "解压", "属性", "分享", "打开方式", "添加书签", "文件对比", "加入文件篮"};
     static List<Integer> parse(String value) throws IOException {
         try {
             JSONArray array = new JSONArray(value); List<Integer> result = new ArrayList<>();

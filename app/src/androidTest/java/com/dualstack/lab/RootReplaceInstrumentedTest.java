@@ -40,6 +40,45 @@ public class RootReplaceInstrumentedTest {
         }
         assertArrayEquals(new String[]{"target.bin"}, work.list());
     }
+    @Test public void helperMoveChecksConfirmedVersionAndCancellationBeforeRename() throws Exception {
+        File file = new File(work, "source.bin"); Files.write(file.toPath(), new byte[]{7,9});
+        FileStore.Node source = FileStore.local(file), destination = FileStore.local(target);
+        var from = new RootFileOps.Spec(file.getPath(), source.identity, source.parentIdentity, null, false);
+        var to = new RootFileOps.Spec(target.getPath(), destination.identity, destination.parentIdentity, null, false);
+        String version = new FileStore(context).identity(destination);
+        failure(() -> session.execute(RootFileOps.Request.moveReplace(from, to, version + "changed"), null));
+        var request = RootFileOps.Request.moveReplace(from, to, version);
+        failure(() -> session.execute(request, (code,name) -> code != RootFileOps.STEP));
+        assertTrue(file.exists()); assertArrayEquals(new byte[]{1,2,3,4}, Files.readAllBytes(target.toPath()));
+        int mode = android.system.Os.stat(file.getPath()).st_mode & 0777;
+        assertNull(session.execute(request, (code, name) -> {
+            if (code == RootFileOps.STEP) try { android.system.Os.chmod(file.getPath(), mode ^ 0040); }
+            catch (android.system.ErrnoException e) { throw new IOException(e); }
+            return true;
+        }));
+        assertTrue(file.exists()); android.system.Os.chmod(file.getPath(), mode);
+        var moved = session.execute(request, null);
+        assertEquals(source.identity, moved.identity); assertFalse(file.exists());
+        assertArrayEquals(new byte[]{7,9}, Files.readAllBytes(target.toPath()));
+    }
+    @Test public void rootTaggedMoveStreamsWhenTargetPermissionsMustBePreserved() throws Exception {
+        installFixtureChannels();
+        File dir = new File(work, "from"); assertTrue(dir.mkdir());
+        File file = new File(dir, target.getName());
+        byte[] bytes = new byte[2 * 1024 * 1024 + 31]; new Random(93).nextBytes(bytes);
+        Files.write(file.toPath(), bytes);
+        android.system.Os.chmod(file.getPath(), 0644); android.system.Os.chmod(target.getPath(), 0600);
+        var source = FileStore.local(file, true); var parent = FileStore.directory(work, true);
+        FileStore store = new FileStore(context);
+        var existing = FileStore.local(target, true);
+        TransferPlan plan = new TransferPlan();
+        plan.directoryNames.put(parent.key(), Set.of(target.getName()));
+        plan.items.add(new TransferPlan.Item(source, parent, FileStore.ConflictPolicy.OVERWRITE, existing, store.identity(existing)));
+        var out = store.executePlan(plan, true);
+        assertFalse(file.exists()); assertEquals(1, out.size()); assertEquals(FileStore.local(target).identity, out.get(0).identity);
+        assertEquals(0600, android.system.Os.stat(target.getPath()).st_mode & 0777);
+        assertArrayEquals(bytes, Files.readAllBytes(target.toPath()));
+    }
     @Test public void sameSizeSameTimeConflictAndBadLengthsKeepTheOriginal() throws Exception {
         RootFileOps.Request stale = request(1); FileTime modified = Files.getLastModifiedTime(target.toPath());
         byte[] foreign = new byte[]{9, 9, 9, 9}; Files.write(target.toPath(), foreign); Files.setLastModifiedTime(target.toPath(), modified);
@@ -101,6 +140,25 @@ public class RootReplaceInstrumentedTest {
             File payload = new File(work, "payload-" + i); byte[] bytes = new byte[]{(byte) i, 6, 7}; Files.write(payload.toPath(), bytes);
             revision = store.write(node, payload, revision);
             assertArrayEquals(bytes, Files.readAllBytes(target.toPath())); assertSame(session, get(RootMutations.class, "cached"));
+        }
+    }
+    @Test public void mappedStorageOverwriteUsesFilesystemOwnershipMapping() throws Exception {
+        File external = context.getExternalFilesDir("mapped-overwrite");
+        assertNotNull(external); assertTrue(external.isDirectory() || external.mkdirs());
+        File destination = new File(external, "target.bin"), payload = new File(external, "payload.bin");
+        byte[] original = new byte[4097], replacement = new byte[8193];
+        new Random(17).nextBytes(original); new Random(19).nextBytes(replacement);
+        Files.write(destination.toPath(), original); Files.write(payload.toPath(), replacement);
+        installFixtureChannels();
+        try {
+            FileStore store = new FileStore(context); FileStore.Node selected = FileStore.local(destination, true);
+            String revision = store.fingerprint(selected);
+            store.write(selected, payload, revision);
+            assertArrayEquals(replacement, Files.readAllBytes(destination.toPath()));
+            assertEquals(Set.of("payload.bin", "target.bin"), new HashSet<>(Arrays.asList(external.list())));
+        } finally {
+            Files.deleteIfExists(payload.toPath()); Files.deleteIfExists(destination.toPath());
+            Files.deleteIfExists(external.toPath());
         }
     }
     @Test public void suppliedArchiveMovesWithRootTaggedSource() throws Exception {

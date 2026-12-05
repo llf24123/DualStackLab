@@ -170,17 +170,28 @@ public class EditorFeaturesInstrumentedTest {
             assertFalse("Back closed search instead of leaving", activity.isFinishing());
         });
     }
-    @Test public void readOnlyEditorHidesReplaceAndSymbols() throws Exception {
-        File file = new File(work, "view.txt"); Files.write(file.toPath(), "abc abc".getBytes(StandardCharsets.UTF_8));
+    @Test public void readOnlyEditorSupportsSearchOptionsButHidesReplacement() throws Exception {
+        File file = new File(work, "view.txt");
+        Files.write(file.toPath(), "abc\nABC\nabc abc\n".getBytes(StandardCharsets.UTF_8));
         Intent intent = new Intent(context, EditorActivity.class); FileStore.local(file).put(intent); intent.putExtra("readOnly", true);
         scenario = ActivityScenario.launch(intent);
         await(() -> flag("loaded") && !flag("reading"));
         scenario.onActivity(activity -> {
             invoke(activity, "openSearch");
-            assertEquals(View.GONE, ((View) get(activity, "replaceRow")).getVisibility());
+            assertEquals(View.GONE, ((View) get(activity, "replaceInput")).getVisibility());
+            assertEquals(View.GONE, ((View) get(activity, "replaceActions")).getVisibility());
             invoke(activity, "updateSymbolBar");
             assertEquals(View.GONE, ((View) ((View) get(activity, "symbols")).getParent()).getVisibility());
+            View regex = (View) get(activity, "regexToggle");
+            View matchCase = (View) get(activity, "caseToggle");
+            assertTrue(regex.isShown());
+            assertTrue(matchCase.isShown());
+            regex.performClick();
+            ((EditText) get(activity, "findInput")).setText("^abc$");
         });
+        await(() -> text("matchCount").endsWith("/1"));
+        scenario.onActivity(activity -> ((View) get(activity, "caseToggle")).performClick());
+        await(() -> text("matchCount").endsWith("/2"));
     }
     @Test public void statusShowsCursorSelectionAndSizeAndJumpsToLine() throws Exception {
         File file = new File(work, "lines.ini");
@@ -235,6 +246,48 @@ public class EditorFeaturesInstrumentedTest {
             });
         } finally { context.getSharedPreferences("editor-display", 0).edit().clear().commit(); }
     }
+    @Test public void failedPageReadRetainsHistoryAndClosingSearchCancelsTheWorker() throws Exception {
+        File file = new File(work, "paged.txt");
+        byte[] data = new byte[EditorActivity.LIMIT + 1024];
+        java.util.Arrays.fill(data, (byte) 'a');
+        for (int i = 100; i < data.length; i += 101) data[i] = 10;
+        // An invalid UTF-8 byte far beyond the encoding sample.
+        data[0] = (byte) 0xef; data[1] = (byte) 0xbb; data[2] = (byte) 0xbf;
+        data[EditorActivity.PAGE + 10] = (byte) 0xff;
+        Files.write(file.toPath(), data);
+        open(file);
+        assertTrue(flag("paged"));
+        String original = editorText();
+        scenario.onActivity(a -> invoke(a, "changePage", true));
+        await(() -> !flag("reading"));
+        assertTrue(flag("loaded"));
+        assertTrue(editable());
+        assertEquals(original, editorText());
+        scenario.onActivity(a -> {
+            assertEquals(0L, get(a, "offset"));
+            assertTrue(((java.util.Deque<?>) get(a, "previousPages")).isEmpty());
+        });
+        var device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        device.pressBack();
+        try (var bytes = new java.io.RandomAccessFile(file, "rw")) {
+            bytes.seek(EditorActivity.PAGE + 10); bytes.write('b');
+        }
+        scenario.onActivity(a -> invoke(a, "changePage", true));
+        await(() -> !flag("reading") && flag("loaded"));
+        scenario.onActivity(a -> {
+            assertEquals((long) EditorActivity.PAGE, get(a, "offset"));
+            assertEquals(1, ((java.util.Deque<?>) get(a, "previousPages")).size());
+            invoke(a, "openSearch");
+            ((EditText) get(a, "findInput")).setText("not in this file");
+            invoke(a, "searchPages", true);
+            var task = (java.util.concurrent.Future<?>) get(a, "pageSearch");
+            assertNotNull(task);
+            invoke(a, "closeSearch");
+            assertTrue(task.isCancelled());
+            assertNull(get(a, "pageSearch"));
+        });
+    }
+
     private void open(File file) {
         if (scenario != null) scenario.close();
         Intent intent = new Intent(context, EditorActivity.class); FileStore.local(file).put(intent);

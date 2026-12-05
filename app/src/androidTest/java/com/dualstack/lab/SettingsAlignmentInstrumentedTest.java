@@ -20,14 +20,14 @@ public class SettingsAlignmentInstrumentedTest {
     @Before public void setup() throws Exception {
         context = InstrumentationRegistry.getInstrumentation().getTargetContext(); store = new FileStore(context);
         work = Files.createTempDirectory(context.getCacheDir().toPath(), "settings41-").toFile();
-        original = SettingsExtras.snapshot(context);
+        original = SettingsExtras.snapshot(context, true);
         for (String group : SettingsExtras.GROUPS) context.getSharedPreferences(group, 0).edit().clear().commit();
         for (File syntax : MtsxSyntax.installed(context)) Files.delete(syntax.toPath());
         for (String name : List.of("MainActivity", "appearance", "directory-places", RenameTemplates.PREFS, OpenMethods.PREFS))
             otherPrefs.put(name, new HashMap<>(context.getSharedPreferences(name, 0).getAll()));
     }
     @After public void cleanup() throws Exception {
-        SettingsExtras.restore(context, original);
+        try (var snapshot = original) { SettingsExtras.restore(context, snapshot); }
         for (var entry : otherPrefs.entrySet()) {
             var edit = context.getSharedPreferences(entry.getKey(), 0).edit().clear();
             for (var item : entry.getValue().entrySet()) {
@@ -37,6 +37,19 @@ public class SettingsAlignmentInstrumentedTest {
             } edit.commit();
         }
         try (var paths = Files.walk(work.toPath())) { for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path); }
+    }
+    @Test public void damagedSyntaxIsBoundedOnExportAndRestorableOnImportFailure() throws Exception {
+        File folder = MtsxSyntax.folder(context);
+        Files.createDirectories(folder.toPath());
+        File file = new File(folder, "damaged.mtsx");
+        byte[] damaged = new byte[MtsxSyntax.LIMIT + 1]; damaged[damaged.length - 1] = 42;
+        Files.write(file.toPath(), damaged);
+        assertThrows(IOException.class, () -> SettingsBackup.export(context));
+        try (var snapshot = SettingsExtras.snapshot(context, true)) {
+            Files.delete(file.toPath());
+            SettingsExtras.restore(context, snapshot);
+            assertArrayEquals(damaged, Files.readAllBytes(file.toPath()));
+        }
     }
     private File text(String name, String value) throws IOException { File file = new File(work,name); Files.write(file.toPath(),value.getBytes(StandardCharsets.UTF_8)); return file; }
     private String read(File file) throws IOException { return new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8); }

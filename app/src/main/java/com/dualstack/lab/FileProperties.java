@@ -55,7 +55,7 @@ final class FileProperties {
             if (nodes.stream().anyMatch(n -> !parent(n).equals(parent(first)))) directory = "多个目录";
             TextView location = row(activity, body, "目录", directory);
             location.setMinHeight(dp(activity,48)); location.setMaxLines(2); location.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            location.setOnClickListener(v -> message(activity, "完整路径", nodes.stream().map(n -> n.uri != null ? n.uri.toString() : n.path()).collect(java.util.stream.Collectors.joining("\n"))));
+            location.setOnClickListener(v -> message(activity, "完整路径", nodes.stream().map(n -> n.uri != null && !RemoteMount.owns(n.uri) ? n.uri.toString() : n.path()).collect(java.util.stream.Collectors.joining("\n"))));
             if (single) row(activity, body, "类型", first.directory ? "文件夹" : first.container != null ? "归档内文件" : "文件");
             size = row(activity, body, single ? "大小" : "总大小", "正在计算…"); size.setContentDescription("属性大小");
             if (!single || first.directory) {
@@ -425,6 +425,7 @@ final class FileProperties {
         catch (NumberFormatException error) { throw new IOException("UID/GID 必须为 0–2147483647 的整数"); }
     }
     private static String parent(FileStore.Node node) {
+        if(RemoteMount.owns(node.uri)){var parent=RemoteMount.parent(node);return parent==null?node.path():parent.path();}
         if (node.uri != null) {
             try {
                 String id = android.provider.DocumentsContract.getDocumentId(node.uri);

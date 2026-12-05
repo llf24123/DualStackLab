@@ -77,6 +77,26 @@ public class ManualAlignmentInstrumentedTest {
         assertTrue(device.wait(Until.gone(By.desc("最近与书签面板")),8000));
         await(a->(int)field(pane(a,true),"historyGeneration")>generation[0]);
     }
+    @Test public void bulkSelectionWaitsForPublishedFilterResults() {
+        launch();
+        screen.onActivity(activity -> {
+            invoke(activity, "quickFilter");
+            var bar = (InlineFilterBar) field(activity, "inlineFilter");
+            ((EditText) field(bar, "input")).setText("/^image");
+            bar.finishLastValid();
+            Object pane = pane(activity, true);
+            assertEquals(true, field(pane, "resultsPending"));
+            invoke(pane, "selectAll");
+            assertTrue(((List<?>) invoke(pane, "chosen")).isEmpty());
+        });
+        count(1);
+        screen.onActivity(activity -> {
+            Object pane = pane(activity, true);
+            invoke(pane, "selectAll");
+            var chosen = (List<FileStore.Node>) invoke(pane, "chosen");
+            assertEquals(List.of("image.png"), chosen.stream().map(node -> node.name).toList());
+        });
+    }
     @Test public void filterSyntaxHandlesNegationRegexUnicodeAndLiteralPrefixes() {
         assertTrue(FileNameFilter.compile("ZIP",false).matches("file.zip"));
         assertFalse(FileNameFilter.compile("!zip",false).matches("FILE.ZIP"));

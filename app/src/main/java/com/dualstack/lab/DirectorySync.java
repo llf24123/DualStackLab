@@ -8,7 +8,13 @@ import java.util.*;
 final class DirectorySync {
     record Parent(FileStore.Node anchor, List<String> missing) { }
     record Operation(String relative, FileStore.Node source, String sourceVersion,
-                     Parent parent, String parentIdentity, FileStore.Node target, String targetVersion) { }
+                     Parent parent, String parentIdentity, FileStore.Node target, String targetVersion,
+                     String sourceSha, String targetSha) {
+        Operation(String relative, FileStore.Node source, String sourceVersion, Parent parent, String parentIdentity,
+                  FileStore.Node target, String targetVersion) {
+            this(relative, source, sourceVersion, parent, parentIdentity, target, targetVersion, null, null);
+        }
+    }
     record Preview(List<Operation> operations, List<String> skipped) { }
     private record Reviewed(Operation operation, String targetIdentity) { }
 
@@ -38,10 +44,18 @@ final class DirectorySync {
                 if (!priorSource.equals(DirectoryCompare.metadata(source)) || !priorTarget.equals(DirectoryCompare.metadata(target)))
                     throw new IOException("比较后项目已变化，请重新校验");
                 if (source.directory && target != null) throw new IOException("目标目录已存在，目录属性不参与同步");
+                String sourceSha = leftToRight ? row.leftSha() : row.rightSha();
+                String targetSha = leftToRight ? row.rightSha() : row.leftSha();
+                if (row.hashesRequired() && !source.directory) {
+                    if (sourceSha == null || target != null && targetSha == null)
+                        throw new IOException("旧报告缺少文件校验值，请重新校验");
+                    store.verifyComparedHash(source, sourceSha);
+                    if (target != null) store.verifyComparedHash(target, targetSha);
+                }
                 store.validateCopy(source, targetParent.anchor);
-                operations.add(new Operation(row.name(), source, version(store, source), targetParent,
+                operations.add(new Operation(row.name(), source, version(store, source, sourceSha), targetParent,
                         parentIdentity(targetParent.anchor, parents), target,
-                        target == null ? null : version(store, target)));
+                        target == null ? null : version(store, target, targetSha), sourceSha, targetSha));
             } catch (IOException rejected) { skipped.add(row.name() + " · " + rejected.getMessage()); }
         }
         return new Preview(List.copyOf(operations), List.copyOf(skipped));
@@ -53,7 +67,7 @@ final class DirectorySync {
         List<Reviewed> selected = new ArrayList<>();
         for (Operation operation : preview.operations) {
             Tasks.Progress.check();
-            if (!operation.sourceVersion.equals(version(store, operation.source)) || link(operation.source))
+            if (!operation.sourceVersion.equals(version(store, operation.source, operation.sourceSha)) || link(operation.source))
                 throw new IOException("来源已变化：" + operation.relative);
             Parent parent = operation.parent;
             if (!operation.parentIdentity.equals(parentIdentity(parent.anchor, parents)))
@@ -62,17 +76,17 @@ final class DirectorySync {
             if (!parent.missing.isEmpty() && directory.containsKey(parent.missing.get(0)))
                 throw new IOException("目标父目录已变化，请重新预览：" + operation.relative);
             FileStore.Node current = parent.missing.isEmpty() ? directory.get(operation.source.name) : null;
-            String identity = current == null ? null : store.identity(current);
+            String identity = current == null || operation.targetSha != null ? null : store.identity(current);
             if (current == null ? operation.target != null : operation.target == null
                     || !current.key().equals(operation.target.key()) || link(current)
-                    || !Objects.equals(operation.targetVersion, version(store, current)))
+                    || !Objects.equals(operation.targetVersion, version(store, current, operation.targetSha)))
                 throw new IOException("目标已变化，请重新预览：" + operation.relative);
             if (current != null && conflict == FileStore.ConflictPolicy.SKIP) continue;
             selected.add(new Reviewed(operation, identity));
         }
         Map<String, Map<String, FileStore.Node>> created = new HashMap<>();
         TransferPlan plan = new TransferPlan();
-        int directories = 0;
+        int directories = 0, verifiedFiles = 0;
         for (Reviewed reviewed : selected) {
             Tasks.Progress.check();
             Operation operation = reviewed.operation;
@@ -84,13 +98,18 @@ final class DirectorySync {
                 continue;
             }
             FileStore.Node target = operation.target;
+            if (operation.sourceSha != null) {
+                if (store.copyComparedFile(operation.source, parent, target, operation.sourceSha, operation.targetSha) != null)
+                    verifiedFiles++;
+                continue;
+            }
             plan.items.add(new TransferPlan.Item(operation.source, parent,
                     target == null ? FileStore.ConflictPolicy.SKIP : conflict, target,
                     reviewed.targetIdentity));
             if (!plan.directoryNames.containsKey(parent.key()))
                 plan.directoryNames.put(parent.key(), new HashSet<>(children(store, parent, listings).keySet()));
         }
-        return directories + (plan.items.isEmpty() ? 0 : store.executePlan(plan, false).size());
+        return directories + verifiedFiles + (plan.items.isEmpty() ? 0 : store.executePlan(plan, false).size());
     }
 
     private static FileStore.Node createDirectory(FileStore store, FileStore.Node parent, String name,
@@ -105,7 +124,8 @@ final class DirectorySync {
         return directory;
     }
 
-    private static String version(FileStore store, FileStore.Node node) throws IOException {
+    private static String version(FileStore store, FileStore.Node node, String expectedSha) throws IOException {
+        if (expectedSha != null && RemoteMount.owns(node.uri)) return node.key() + ":" + node.size + ":" + node.modified;
         if (node.file != null && !node.root) {
             var attrs = Files.readAttributes(node.file.toPath(), java.nio.file.attribute.BasicFileAttributes.class,
                     java.nio.file.LinkOption.NOFOLLOW_LINKS);

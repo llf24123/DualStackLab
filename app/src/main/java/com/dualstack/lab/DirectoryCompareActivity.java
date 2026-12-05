@@ -122,18 +122,27 @@ public class DirectoryCompareActivity extends LabActivity {
             return DirectorySync.preview(store, from, to, chosen, leftToRight);
         }, preview -> {
             syncing = false; updateSync(); start.setEnabled(true);
-            List<String> lines = new ArrayList<>();
-            for (var op : preview.operations()) {
+            showSyncPreview(preview);
+        }, this::syncError);
+    }
+    AlertDialog showSyncPreview(DirectorySync.Preview preview) {
+        var operations = preview.operations();
+        List<String> lines = new AbstractList<>() {
+            @Override public int size() { return operations.size() + preview.skipped().size(); }
+            @Override public String get(int index) {
+                if (index >= operations.size()) return preview.skipped().get(index - operations.size());
+                var op = operations.get(index);
                 String action = op.source().directory ? "新建目录" : op.target() != null ? "已有同名"
                         : op.parent().missing().isEmpty() ? "新增" : "新建父目录并复制";
-                lines.add(action + " · " + op.relative());
+                return action + " · " + op.relative();
             }
-            lines.addAll(preview.skipped());
-            MaterialDialogs.builder(this).setTitle("同步预览 · " + preview.operations().size() + " 项")
-                    .setItems(lines.stream().limit(200).toArray(String[]::new), null).setNegativeButton("取消", null)
-                    .setNeutralButton(preview.operations().isEmpty() ? null : "跳过同名", (d, w) -> applySync(preview, FileStore.ConflictPolicy.SKIP))
-                    .setPositiveButton(preview.operations().isEmpty() ? null : "同步并覆盖同名", (d, w) -> applySync(preview, FileStore.ConflictPolicy.OVERWRITE)).show();
-        }, this::syncError);
+        };
+        long conflicts = operations.stream().filter(op -> op.target() != null).count();
+        return MaterialDialogs.builder(this).setTitle("同步预览 · " + operations.size() + " 项，同名 " + conflicts + " 项")
+                .setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, lines), null)
+                .setNegativeButton("取消", null)
+                .setNeutralButton(operations.isEmpty() ? null : "跳过同名", (d, w) -> applySync(preview, FileStore.ConflictPolicy.SKIP))
+                .setPositiveButton(operations.isEmpty() ? null : "同步并覆盖同名", (d, w) -> applySync(preview, FileStore.ConflictPolicy.OVERWRITE)).show();
     }
     private void applySync(DirectorySync.Preview preview, FileStore.ConflictPolicy policy) {
         syncing = true; updateSync(); start.setEnabled(false);

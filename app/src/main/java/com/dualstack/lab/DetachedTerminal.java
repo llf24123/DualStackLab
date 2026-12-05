@@ -4,48 +4,38 @@ import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Owns temporary execution files after the terminal page closes, until the child exits. */
 final class DetachedTerminal implements TerminalSessionClient {
     private final ExecutableFile.Prepared prepared;
-    private final File marker, logs;
+    private final File marker;
     private final AtomicBoolean released = new AtomicBoolean();
 
-    private DetachedTerminal(ExecutableFile.Prepared prepared, File marker, File logs) {
-        this.prepared = prepared; this.marker = marker; this.logs = logs;
+    private DetachedTerminal(ExecutableFile.Prepared prepared, File marker) {
+        this.prepared = prepared; this.marker = marker;
     }
 
-    static void releaseWhenFinished(TerminalSession session, ExecutableFile.Prepared prepared, File marker, File logs) {
-        DetachedTerminal owner = new DetachedTerminal(prepared, marker, logs);
+    static void releaseWhenFinished(TerminalSession session, ExecutableFile.Prepared prepared, File marker) {
+        DetachedTerminal owner = new DetachedTerminal(prepared, marker);
         if (session != null && session.isRunning()) {
             session.updateTerminalSessionClient(owner);
             if (!session.isRunning()) owner.onSessionFinished(session);
-        } else owner.release(null);
+        } else owner.release();
     }
 
     @Override public void onSessionFinished(TerminalSession session) {
-        String text = session.getEmulator() == null ? "" : session.getEmulator().getScreen().getTranscriptText();
-        release(text);
+        release();
     }
 
-    private void release(String text) {
+    private void release() {
         if (!released.compareAndSet(false, true)) return;
         Tasks.IO.execute(() -> {
-            try {
-                if (text != null) {
-                    File log = File.createTempFile("terminal-output-", ".txt", logs);
-                    Files.write(log.toPath(), text.getBytes(StandardCharsets.UTF_8));
-                }
-            } catch (IOException error) { android.util.Log.w("DetachedTerminal", "无法保存终端输出", error); }
-            finally {
-                try { if (prepared != null) prepared.close(); }
-                catch (IOException error) { android.util.Log.w("DetachedTerminal", "无法清理执行文件", error); }
-                try { if (marker != null) Files.deleteIfExists(marker.toPath()); }
-                catch (IOException error) { android.util.Log.w("DetachedTerminal", "无法清理进程标记", error); }
-            }
+            try { if (prepared != null) prepared.close(); }
+            catch (IOException error) { android.util.Log.w("DetachedTerminal", "无法清理执行文件", error); }
+            try { if (marker != null) Files.deleteIfExists(marker.toPath()); }
+            catch (IOException error) { android.util.Log.w("DetachedTerminal", "无法清理进程标记", error); }
         });
     }
 

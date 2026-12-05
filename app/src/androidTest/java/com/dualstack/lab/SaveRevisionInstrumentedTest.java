@@ -86,9 +86,10 @@ public class SaveRevisionInstrumentedTest {
     @Test public void toolbarMenuAndDirectBodyControlsCannotUndoOrRedoDuringBackup() throws Exception {
         launchDocument("original");
         for (boolean undo : new boolean[]{true, false}) {
+            scenario.onActivity(activity -> editor(activity).setText(undo ? A : B));
+            awaitEditor("Editor did not finish laying out the fixture", activity -> editor(activity).isEditable());
             scenario.onActivity(activity -> {
                 CodeEditor editor = editor(activity);
-                editor.setText(undo ? A : B);
                 editor.setSelection(0, editor.getText().length());
                 editor.insertText(undo ? "-B" : "-C", 2);
                 if (undo) {

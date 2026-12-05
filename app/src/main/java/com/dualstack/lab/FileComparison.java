@@ -24,13 +24,14 @@ final class FileComparison implements Closeable {
     static final int TEXT_LIMIT = 4 * 1024 * 1024;
     record Item(String key, String digest, long bytes, File text) {}
     record Difference(String name, Item left, Item right) {
-        String label() { return left == null ? "新增" : right == null ? "删除" : "修改"; }
+        String label() { return left == null ? "新增" : right == null ? "删除" : !left.key.equals(right.key) ? "重命名" : "修改"; }
     }
     final File directory;
     final FileStore store;
     final BooleanSupplier cancelled;
     final List<Difference> differences = new ArrayList<>();
     final List<FileStore.Node> sources;
+    final List<File> zipSources = new ArrayList<>();
     String leftText, rightText;
     final TextMerge.Snapshot[] textSnapshots = new TextMerge.Snapshot[2];
     int compared;
@@ -46,7 +47,50 @@ final class FileComparison implements Closeable {
         }
         Map<String,Item> a=index(sources.get(0),mode),b=index(sources.get(1),mode);TreeSet<String> keys=new TreeSet<>(a.keySet());keys.addAll(b.keySet());
         for(String key:keys){check();Item left=a.get(key),right=b.get(key);if(left==null||right==null||!left.digest.equals(right.digest))differences.add(new Difference(key,left,right));}
+        if (mode.equals("zip")) matchRenames();
         compared=keys.size();
+    }
+    private void matchRenames() {
+        Map<String,List<Item>> added = new HashMap<>(), removed = new HashMap<>();
+        for (var d : differences) {
+            if (d.left == null && !d.right.key.endsWith("/")) added.computeIfAbsent(d.right.digest,k->new ArrayList<>()).add(d.right);
+            if (d.right == null && !d.left.key.endsWith("/")) removed.computeIfAbsent(d.left.digest,k->new ArrayList<>()).add(d.left);
+        }
+        List<Difference> renamed = new ArrayList<>(); Set<String> paired = new HashSet<>();
+        for (var entry : removed.entrySet()) {
+            List<Item> dest = added.get(entry.getKey());
+            if (entry.getValue().size()!=1 || dest==null || dest.size()!=1) continue;
+            Item a=entry.getValue().get(0), b=dest.get(0);
+            paired.add(a.key); paired.add(b.key);
+            renamed.add(new Difference(a.key+" → "+b.key,a,b));
+        }
+        differences.removeIf(d->paired.contains(d.name)); differences.addAll(renamed);
+        differences.sort(Comparator.comparing(Difference::name));
+    }
+    String content(Item member, int side) throws IOException {
+        if (member != null && zipSources.size()==2 && MainActivity.isText(member.key) && member.bytes<=TEXT_LIMIT) {
+            try(InputStream in=ArchiveOps.openEntry(zipSources.get(side),member.key)) {
+                try { return TextCodec.decode(bounded(in,TEXT_LIMIT),null).text(); }
+                catch (IOException binary) { check(); return content(member); }
+            }
+        }
+        return content(member);
+    }
+    void exportChanged(OutputStream destination) throws IOException {
+        if (zipSources.size()!=2) throw new IOException("请先完成 ZIP 对比");
+        try (var zip=new java.util.zip.ZipOutputStream(new BufferedOutputStream(destination));
+             var reader=new ArchiveOps.ReadSession(zipSources.get(1))) {
+            byte[] block = new byte[65536];
+            for (Difference d : differences) {
+                check(); Item item=d.right; if(item==null) continue;
+                ArchiveOps.validateEntry(item.key);
+                zip.putNextEntry(new java.util.zip.ZipEntry(item.key));
+                if(!item.key.endsWith("/")) try(InputStream in=reader.open(item.key)) {
+                    int n; while((n=in.read(block))!=-1) { check(); zip.write(block,0,n); }
+                }
+                zip.closeEntry();
+            }
+        }
     }
     byte[] bounded(InputStream in,int limit)throws IOException {
         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[32768];int n;
@@ -54,12 +98,13 @@ final class FileComparison implements Closeable {
     }
     private File snapshot(FileStore.Node node)throws IOException {
         FileStore.checkName(node.name);File folder=Files.createTempDirectory(directory.toPath(),"source-").toFile();
-        File file=new File(folder,node.name);ArchiveCopies.copy(store,node,file,cancelled);return file;
+        File file=new File(folder,node.name);ArchiveCopies.copyForComparison(store,node,file,cancelled);return file;
     }
     private Map<String,Item> index(FileStore.Node source,String mode)throws Exception {
         File file=snapshot(source);Map<String,Item> result=new TreeMap<>();boolean apk=source.name.toLowerCase(Locale.ROOT).endsWith(".apk");
         switch(mode){
             case "zip" -> {
+                zipSources.add(file);
                 try(ArchiveOps.ReadSession reader=new ArchiveOps.ReadSession(file)) {
                 for(String key:ArchiveOps.entryNames(file)){check();if(result.containsKey(key))throw new IOException("归档有重复路径："+key);
                     if(key.endsWith("/")){result.put(key,new Item(key,"directory",0,null));continue;}

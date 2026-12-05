@@ -362,6 +362,63 @@ public class UiWorkflowTest {
         findLong(By.text("drag.txt")); clickDescription("返回");
     }
 
+    @Test public void editorSearchStaysBelowTextAndAboveKeyboard() throws Exception {
+        Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30);
+        String keyboardSetting = device.executeShellCommand("settings get secure show_ime_with_hard_keyboard").trim();
+        device.executeShellCommand("settings put secure show_ime_with_hard_keyboard 1");
+        try {
+            File note = new File(left, "search-layout.txt");
+            writeText(note, "alpha\nbeta\nalpha\n");
+            Intent intent = new Intent(context, EditorActivity.class);
+            FileStore.local(note).put(intent);
+            ActivityScenario<EditorActivity> editorScenario = ActivityScenario.launch(intent);
+            scenario = editorScenario;
+            find(By.textContains("UTF-8"));
+            clickDescription("查找与替换");
+            UiObject2 findInput = find(By.desc("查找内容"));
+            int initialBottom = findInput.getVisibleBounds().bottom;
+            editorScenario.onActivity(activity -> {
+                View panel = searchPanel(activity);
+                assertFalse(keyboardVisible(panel));
+                assertSearchPanelAtBottom(panel);
+            });
+
+            findInput.click();
+            await(() -> {
+                boolean[] visible = {false};
+                editorScenario.onActivity(activity -> visible[0] = keyboardVisible(searchPanel(activity)));
+                UiObject2 input = device.findObject(By.desc("查找内容"));
+                return visible[0] && input != null && input.getVisibleBounds().bottom < initialBottom;
+            });
+            editorScenario.onActivity(activity -> assertSearchPanelAtBottom(searchPanel(activity)));
+
+            clickDescription("关闭查找");
+            find(By.textContains("UTF-8"));
+            assertFalse(device.hasObject(By.desc("查找内容")));
+        } finally {
+            device.executeShellCommand("null".equals(keyboardSetting)
+                    ? "settings delete secure show_ime_with_hard_keyboard"
+                    : "settings put secure show_ime_with_hard_keyboard " + keyboardSetting);
+        }
+    }
+
+    private static View searchPanel(EditorActivity activity) {
+        return (View) ManualAlignmentInstrumentedTest.field(activity, "searchBar");
+    }
+
+    private static boolean keyboardVisible(View view) {
+        WindowInsets insets = view.getRootWindowInsets();
+        return insets != null && insets.isVisible(WindowInsets.Type.ime());
+    }
+
+    private void assertSearchPanelAtBottom(View panel) {
+        ViewGroup root = (ViewGroup) panel.getParent();
+        CodeEditor editor = findEditor(root);
+        assertNotNull(editor);
+        assertTrue(panel.getTop() >= editor.getBottom());
+        assertEquals(root.getHeight() - root.getPaddingBottom(), panel.getBottom());
+    }
+
     @Test public void editorRegexReplaceUndoRedoSaveAndReopen() throws Exception {
         File note = new File(left, "note.txt"); writeText(note, "one 12\none 34\n");
         Intent intent = new Intent(context, EditorActivity.class);
@@ -588,26 +645,28 @@ public class UiWorkflowTest {
     }
 
     @Test public void installedAppDetailsCopyPathsTabsAndScriptPipeUi() throws Exception {
-        startMain(); clickDescription("位置与工具"); clickText("已安装应用");
+        startMain(); openInstalledAppsFromDrawer();
         find(By.desc("用户应用标签")); clickDescription("系统应用标签");
         await(() -> !find(By.desc("已安装应用列表")).getChildren().isEmpty());
         clickDescription("用户应用标签"); clickDescription("搜索应用");
         find(By.desc("应用搜索输入")).setText(context.getPackageName());
         find(By.desc("应用 " + context.getPackageName())).click();
         assertEquals(context.getPackageName(), find(By.desc("应用详情 包名")).getText());
-        find(By.desc("应用详情 UID")); find(By.desc("应用详情 最低系统"));
+        appDetail("UID", Direction.DOWN);
+        appDetail("最低系统", Direction.UP);
+        appDetail("签名状态", Direction.UP);
         await(() -> find(By.desc("应用详情 签名状态")).getText().contains("V2"));
-        find(By.desc("应用详情 包名")).longClick();
+        appDetail("包名", Direction.UP).longClick();
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
             assertEquals(context.getPackageName(), clipboard.getPrimaryClip().getItemAt(0).getText().toString());
         });
         captureReview("installed-details-050.png");
-        clickDescription("应用详情 数据目录 1");
+        appDetail("数据目录 1", Direction.DOWN).click();
         await(() -> device.hasObject(By.desc("双栈 Lab · " + context.getApplicationInfo().dataDir)));
-        clickDescription("位置与工具"); clickText("已安装应用");
+        openInstalledAppsFromDrawer();
         find(By.desc("应用 " + context.getPackageName())); captureReview("installed-list-050.png");
-        find(By.desc("应用 " + context.getPackageName())).click(); clickDescription("应用详情 APK 路径");
+        find(By.desc("应用 " + context.getPackageName())).click(); appDetail("APK 路径", Direction.DOWN).click();
         String apkDirectory = new File(context.getApplicationInfo().sourceDir).getParent();
         await(() -> device.hasObject(By.desc("双栈 Lab · " + apkDirectory)));
         find(By.desc("左窗口文件列表"));
@@ -1109,6 +1168,29 @@ public class UiWorkflowTest {
                 bounds.right - bounds.width() / 8, item.centerY(), 20));
         find(By.desc("操作"));
     }
+    private void openInstalledAppsFromDrawer() {
+        clickDescription("位置与工具");
+        UiObject2 drawer = find(By.desc("位置与工具列表"));
+        // In a short landscape drawer only the subtitle of this clickable row may be on screen.
+        BySelector apps = By.text(java.util.regex.Pattern.compile("已安装应用|查看应用与安装信息"));
+        for (int page = 0; page < 12 && drawer.findObject(apps) == null; page++) {
+            drawer.scroll(Direction.DOWN, .45f);
+            device.waitForIdle();
+            drawer = find(By.desc("位置与工具列表"));
+        }
+        find(apps).click();
+    }
+
+    private UiObject2 appDetail(String name, Direction direction) {
+        BySelector target = By.desc("应用详情 " + name);
+        UiObject2 scroll = find(By.clazz("android.widget.ScrollView"));
+        for (int i = 0; i < 15 && scroll.findObject(target) == null; i++) {
+            scroll.scroll(direction, .55f);
+            device.waitForIdle();
+        }
+        return find(target);
+    }
+
     private void clickText(String text) {
         click(By.text(text));
         if (text.equals("打开终端")) { find(By.desc("Shell 输出")); await(() -> device.findObjects(By.clazz("android.widget.EditText")).size() == 3); }

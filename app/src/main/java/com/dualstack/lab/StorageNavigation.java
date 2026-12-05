@@ -30,6 +30,14 @@ final class StorageNavigation {
         throw new IOException("找不到可进入的上级目录");
     }
 
+    static FileStore.Node restoreDirectory(FileStore.Node saved) throws IOException {
+        // Protected and document-backed directories must be checked by their own storage provider.
+        if (saved.file == null || AndroidDataAccess.path(saved) != null) return saved;
+        var path = saved.file.toPath();
+        if (Files.notExists(path)) return jump(saved.file);
+        return saved;
+    }
+
     static FileStore.Node location(FileStore.Node node) {
         if (node == null || node.file == null) return node;
         String path = normalized(node.file);

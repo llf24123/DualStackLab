@@ -88,6 +88,11 @@ final class SystemInstallUi extends Instrumentation.ActivityMonitor implements A
     }
 
     void awaitConfirmationAndCancel() {
+        awaitConfirmation();
+        cancelConfirmation();
+    }
+
+    void awaitConfirmation() {
         await("Expected a new sealed session and a system confirmation showing " + LABEL, () -> {
             if (!confirmationVisible()) return false;
             var matches = installer.getMySessions().stream().filter(s -> !existing.contains(s.getSessionId()) && s.isSealed()
@@ -96,6 +101,9 @@ final class SystemInstallUi extends Instrumentation.ActivityMonitor implements A
             confirmationSession = matches.get(0).getSessionId(); return true;
         });
         assertEquals("Confirmation must precede any installation", installedBefore, installedAt());
+    }
+
+    void cancelConfirmation() {
         // Prefer the explicit system Cancel button; Back can move some installers to the background.
         String pkg = device.getCurrentPackageName();
         var cancel = device.findObject(By.pkg(pkg).res("android", "button2").enabled(true));

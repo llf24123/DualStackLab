@@ -55,8 +55,8 @@ public class NewFeatureUiInstrumentedTest {
         File a = new File(left, "folder"), b = new File(right, "folder"); assertTrue(a.mkdir()); assertTrue(b.mkdir());
         write(a, "same.txt", "new-content"); write(b, "same.txt", "old"); write(b, "untouched.txt", "keep"); launch();
         object(By.desc("左窗口文件列表")).findObject(By.text("folder")).longClick(); object(By.desc("文件操作 复制")).click();
-        object(By.desc("同名处理 合并")).click(); object(By.textContains("来源：")); object(By.textContains("11 字节")); screenshot("conflict-details");
-        object(By.desc("同名处理 覆盖")).click();
+        object(By.desc("同名处理 合并")).click(); object(By.text("确定")).click(); object(By.textContains("待写入项")); object(By.textContains("11 B")); screenshot("conflict-details");
+        object(By.desc("同名处理 覆盖")).click(); object(By.text("确定")).click();
         long until = SystemClock.uptimeMillis() + 10000;
         while (new File(b, "same.txt").length() != 11 && SystemClock.uptimeMillis() < until) SystemClock.sleep(100);
         assertEquals(11, new File(b, "same.txt").length()); assertTrue(new File(b, "untouched.txt").exists());

@@ -74,13 +74,21 @@ final class EditorDrafts {
         synchronized (DISK) {
             File[] files = directory.listFiles((dir, name) -> name.endsWith(".draft"));
             if (files == null) return 0;
+            Set<String> retained = new HashSet<>();
+            for (var entry : EditorDocuments.list(context)) retained.add(entry.id());
             for (File file : files) {
                 String id = file.getName().substring(0, file.getName().length() - ".draft".length());
-                if (claimed(id)) continue;
+                if (claimed(id) || retained.contains(id)) continue;
                 long time;
-                try { State state = readFile(file); time = state == null ? 0 : state.metadata().optLong("time", file.lastModified()); }
+                try (DataInputStream input = openDraft(file)) { time = readHeader(input, file).metadata.optLong("time", file.lastModified()); }
                 catch (IOException malformed) { time = file.lastModified(); }
-                if (time < cutoff) { new AtomicFile(file).delete(); removed++; }
+                if (time < cutoff) {
+                    synchronized (OWNERS) {
+                        if (claimed(id) || EditorDocuments.list(context).stream().anyMatch(entry -> id.equals(entry.id()))) continue;
+                        new AtomicFile(file).delete();
+                        removed++;
+                    }
+                }
             }
         }
         return removed;
@@ -89,17 +97,25 @@ final class EditorDrafts {
         File directory = new File(context.getFilesDir(), "editor-drafts");
         synchronized (DISK) {
             File[] files = directory.listFiles((dir, name) -> name.endsWith(".draft") || name.endsWith(".draft.bak"));
-            State latest = null;
             if (files == null) return null;
+            record Candidate(File file, long time) {}
+            List<Candidate> matches = new ArrayList<>();
+            Set<File> visited = new HashSet<>();
             for (File candidate : files) {
                 File file = candidate.getName().endsWith(".bak")
                         ? new File(directory, candidate.getName().substring(0, candidate.getName().length() - 4)) : candidate;
-                State state;
-                try { state = readFile(file); } catch (IOException malformed) { continue; }
-                if (state != null && !claimed(state.id()) && state.document().equals(document) && (latest == null
-                        || state.metadata().optLong("time") > latest.metadata().optLong("time"))) latest = state;
+                if (!visited.add(file)) continue;
+                try (DataInputStream input = openDraft(file)) {
+                    Header header = readHeader(input, file);
+                    if (!claimed(header.id) && document.equals(header.document))
+                        matches.add(new Candidate(file, header.metadata.optLong("time")));
+                } catch (IOException malformed) { /* Other drafts remain available. */ }
             }
-            return latest;
+            matches.sort(Comparator.comparingLong(Candidate::time).reversed());
+            for (Candidate candidate : matches) {
+                try { return readFile(candidate.file); } catch (IOException malformed) { /* Try the previous matching draft. */ }
+            }
+            return null;
         }
     }
     private static void write(File file, State state) throws IOException {
@@ -120,23 +136,30 @@ final class EditorDrafts {
             throw failure instanceof IOException ? (IOException) failure : new IOException("草稿写入失败", failure);
         }
     }
-    private static State readFile(File file) throws IOException {
-        AtomicFile atomic = new AtomicFile(file);
-        if (!file.exists() && !new File(file.getPath() + ".bak").exists()) return null;
-        try (DataInputStream input = new DataInputStream(new BufferedInputStream(atomic.openRead()))) {
-            if (input.readInt() != MAGIC) throw new IOException("草稿格式错误");
-            int headerLength = input.readInt();
-            if (headerLength < 0 || headerLength > 1024 * 1024) throw new IOException("草稿元数据损坏");
-            byte[] bytes = new byte[headerLength]; input.readFully(bytes);
+    private record Header(String id, String document, long revision, JSONObject metadata, int characters) {}
+    private static DataInputStream openDraft(File file) throws IOException {
+        return new DataInputStream(new BufferedInputStream(new AtomicFile(file).openRead()));
+    }
+    private static Header readHeader(DataInputStream input, File file) throws IOException {
+        if (input.readInt() != MAGIC) throw new IOException("草稿格式错误");
+        int headerLength = input.readInt();
+        if (headerLength < 0 || headerLength > 1024 * 1024) throw new IOException("草稿元数据损坏");
+        byte[] bytes = new byte[headerLength]; input.readFully(bytes);
+        int length = input.readInt();
+        if (length < 0 || 12L + headerLength + 2L * length != file.length()) throw new IOException("草稿正文损坏");
+        try {
             JSONObject header = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            int length = input.readInt();
-            if (length < 0 || (long) length * 2 > file.length()) throw new IOException("草稿正文损坏");
-            char[] text = new char[length];
-            for (int i = 0; i < text.length; i++) text[i] = input.readChar();
-            if (input.read() != -1) throw new IOException("草稿包含多余内容");
             String id = header.getString("id"); UUID.fromString(id);
-            return new State(id, header.getString("document"), header.getLong("revision"),
-                    header.getJSONObject("metadata"), new Content(new String(text)));
+            return new Header(id, header.getString("document"), header.getLong("revision"), header.getJSONObject("metadata"), length);
         } catch (JSONException | IllegalArgumentException malformed) { throw new IOException("草稿格式错误", malformed); }
+    }
+    private static State readFile(File file) throws IOException {
+        if (!file.exists() && !new File(file.getPath() + ".bak").exists()) return null;
+        try (DataInputStream input = openDraft(file)) {
+            Header header = readHeader(input, file);
+            char[] text = new char[header.characters];
+            for (int i = 0; i < text.length; i++) text[i] = input.readChar();
+            return new State(header.id, header.document, header.revision, header.metadata, new Content(new String(text)));
+        }
     }
 }

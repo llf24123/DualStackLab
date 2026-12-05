@@ -16,7 +16,7 @@ import java.util.zip.*;
 
 final class ApkDialog {
     static void show(Activity activity, FileStore.Node node, Runnable browse, Runnable tools,
-                     Tasks.Done<File> install, Tasks.Done<File> silent, Tasks.Done<File> jump) {
+                     Tasks.Done<File> systemInstall, Tasks.Done<File> install, Tasks.Done<File> jump) {
         File[] ready = {null};
         boolean[] handedOff={false};
         LinearLayout body = Ui.column(activity);
@@ -48,12 +48,12 @@ final class ApkDialog {
             dialog.getButton(-1).setEnabled(false);
             dialog.getButton(-1).setOnClickListener(x -> {
                 if(ready[0]==null)return;
-                handedOff[0]=true;dialog.dismiss();(RootAccess.known()?silent:install).accept(ready[0]);
+                handedOff[0]=true;dialog.dismiss();install.accept(ready[0]);
             });
             dialog.getButton(-3).setOnClickListener(x -> MaterialDialogs.builder(activity).setTitle("APK 功能")
                     .setItems(ready[0]==null?new String[]{"APK 编辑工具", "复制全部信息"}:new String[]{"APK 编辑工具", "复制全部信息", "系统安装"}, (d, which) -> {
                         if (which == 0) { dialog.dismiss(); tools.run(); }
-                        else if(which==2){handedOff[0]=true;dialog.dismiss();install.accept(ready[0]);}
+                        else if(which==2){handedOff[0]=true;dialog.dismiss();systemInstall.accept(ready[0]);}
                         else {
                             StringBuilder text = new StringBuilder(name.getText() + "\n" + version.getText());
                             fields.forEach((key, value) -> text.append('\n').append(key).append(": ").append(value.getText()));

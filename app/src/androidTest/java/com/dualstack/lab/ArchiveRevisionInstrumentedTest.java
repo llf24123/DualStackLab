@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.widget.TextView;
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -167,7 +166,9 @@ public class ArchiveRevisionInstrumentedTest {
     @Test public void refreshedDexCannotRecompileOldProjectAndDoesNotDeleteUserFiles() throws Exception {
         File oldDex = dex("old-dex", 1), newDex = dex("new-dex", 2);
         open(zip("input.apk", Map.of("classes.dex", Files.readAllBytes(oldDex.toPath()))));
-        File project = new File(work, "user-project");
+        File project = Files.createTempDirectory(((File) call(activity, "outputDir")).toPath(), "revision-test-").toFile();
+        owned.add(project);
+        owned.add((File) call(activity, "projectRevisionFile", project));
         synchronized (field(activity, "workspaceLock")) {
             @SuppressWarnings("unchecked") Map<String, File> projects = (Map<String, File>) field(activity, "projects");
             projects.put("classes.dex", project);
@@ -195,6 +196,49 @@ public class ArchiveRevisionInstrumentedTest {
         assertNotEquals(snapshot().revision(), text(revisionFile));
     }
 
+    @Test public void encryptedDexCanBeReadTwiceFromTheSameWorkspace() throws Exception {
+        char[] pass = "test-fixture".toCharArray();
+        File archive = new File(work, "encrypted.apk");
+        var entry = new net.lingala.zip4j.model.ZipParameters();
+        entry.setFileNameInZip("classes.dex"); entry.setEncryptFiles(true);
+        entry.setEncryptionMethod(net.lingala.zip4j.model.enums.EncryptionMethod.AES);
+        byte[] content = Files.readAllBytes(dex("dex-fixture", 1).toPath());
+        try (var zip = new net.lingala.zip4j.ZipFile(archive, pass)) {
+            zip.addStream(new ByteArrayInputStream(content), entry);
+        }
+        open(archive);
+        synchronized (field(activity, "workspaceLock")) {
+            ArchiveOps.setPassword(workspace(), pass);
+            for (int i = 0; i < 2; i++) {
+                File copy = (File) call(activity, "dexFile", "classes.dex");
+                assertArrayEquals(content, Files.readAllBytes(copy.toPath()));
+            }
+        }
+    }
+    @Test public void archiveOutputsFollowTheWorkspaceSwitchAndSelectedPath() throws Exception {
+        open(zip("paths.zip", Map.of("file.txt", bytes("input"))));
+        var prefs = FileManagerSettings.prefs(context);
+        String oldPath = prefs.getString("workspace", null);
+        boolean hadSwitch = prefs.contains(FileManagerSettings.WORKSPACE_ENABLED);
+        boolean wasEnabled = FileManagerSettings.workspaceEnabled(context);
+        File custom = new File(work, "user-selected");
+        try {
+            prefs.edit().putString("workspace", custom.getPath())
+                    .putBoolean(FileManagerSettings.WORKSPACE_ENABLED, false).commit();
+            assertEquals(context.getExternalFilesDir("projects"), call(activity, "outputDir"));
+            File privateProject = (File) call(activity, "project", "classes.dex");
+            assertFalse(custom.exists());
+            prefs.edit().putBoolean(FileManagerSettings.WORKSPACE_ENABLED, true).commit();
+            assertEquals(new File(custom, "projects"), call(activity, "outputDir"));
+            assertTrue(new File(custom, "projects").isDirectory());
+            assertNotEquals(privateProject, call(activity, "project", "classes.dex"));
+        } finally {
+            var restore = prefs.edit().putString("workspace", oldPath);
+            if (hadSwitch) restore.putBoolean(FileManagerSettings.WORKSPACE_ENABLED, wasEnabled);
+            else restore.remove(FileManagerSettings.WORKSPACE_ENABLED);
+            restore.commit();
+        }
+    }
     private void open(File file) {
         source = file;
         Intent intent = new Intent(context, ArchiveActivity.class); FileStore.local(file).put(intent);
@@ -205,7 +249,6 @@ public class ArchiveRevisionInstrumentedTest {
             scenario.onActivity(value -> status[0] = ((TextView) field(value, "summary")).getText().toString());
             return status[0].contains(" 项 · ") && snapshot().revision() != null;
         });
-        owned.add(workspace().getParentFile());
     }
     private void change(Tasks.Job<Boolean> job) {
         scenario.onActivity(value -> invoke(value, "change", job));
@@ -226,7 +269,7 @@ public class ArchiveRevisionInstrumentedTest {
     }
     private boolean refreshing() {
         boolean[] value = {false};
-        scenario.onActivity(a -> value[0] = ((SwipeRefreshLayout) field(a, "refresh")).isRefreshing()); return value[0];
+        scenario.onActivity(a -> value[0] = ((ElasticRefreshLayout) field(a, "refresh")).isRefreshing()); return value[0];
     }
     private Snapshot snapshot() {
         synchronized (field(activity, "workspaceLock")) {

@@ -1,12 +1,17 @@
 package com.dualstack.lab;
 
 import android.content.*;
+import android.net.Uri;
 import android.os.*;
+import android.provider.DocumentsContract;
 import android.widget.TextView;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.By;
+import androidx.test.uiautomator.UiDevice;
+import androidx.test.uiautomator.Until;
 import org.json.*;
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -20,6 +25,7 @@ import java.util.concurrent.atomic.*;
 import java.util.function.BooleanSupplier;
 import java.util.zip.*;
 import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
 
 @RunWith(AndroidJUnit4.class)
 public class OperationOptimizationInstrumentedTest {
@@ -35,6 +41,180 @@ public class OperationOptimizationInstrumentedTest {
     @After public void cleanup() throws Exception {
         ArchiveOps.testRewriteBoundary = null;
         store.delete(FileStore.local(work));
+    }
+    @Test public void crossFilesystemMovePreservesAllBytes() throws Exception {
+        File external = context.getExternalFilesDir(null);
+        assumeTrue("external and private app storage must be separate filesystems",
+                android.system.Os.stat(external.getAbsolutePath()).st_dev
+                        != android.system.Os.stat(context.getFilesDir().getAbsolutePath()).st_dev);
+        File source = File.createTempFile("large-move-", ".bin", external);
+        File target = new File(work, source.getName());
+        byte[] block = new byte[128 * 1024];
+        for (int i = 0; i < block.length; i++) block[i] = (byte) (i * 31);
+        try {
+            try (OutputStream output = new BufferedOutputStream(new FileOutputStream(source))) {
+                for (int i = 0; i < 64; i++) output.write(block);
+                output.write(97);
+            }
+            var progress = new Tasks.Progress();
+            var executor = Executors.newSingleThreadExecutor();
+            boolean[] reread = {false};
+            List<FileStore.Node> moved;
+            try {
+                var task = executor.submit(() -> progress.run(() -> store.copyAll(List.of(FileStore.local(source)),
+                        FileStore.directory(work, false), true)));
+                while (!task.isDone()) {
+                    if ("核对移动内容".equals(progress.phase) || "校验文件".equals(progress.phase)) reread[0] = true;
+                    SystemClock.sleep(10);
+                }
+                moved = task.get();
+            } finally { executor.shutdownNow(); }
+            assertEquals(1, moved.size());
+            assertFalse("cross-filesystem move must verify the streamed write without rereading the whole file", reread[0]);
+            assertFalse("successful move removes its source", source.exists());
+            assertTrue(target.isFile());
+            assertEquals(8L * 1024 * 1024 + 1, target.length());
+            try (InputStream input = new FileInputStream(target)) {
+                for (int i = 0; i < 64; i++) assertArrayEquals(block, FileStore.readBytes(input, block.length));
+                assertEquals(97, input.read());
+                assertEquals(-1, input.read());
+            }
+        } finally {
+            Files.deleteIfExists(source.toPath());
+            Files.deleteIfExists(target.toPath());
+        }
+    }
+    @Test public void videoFromAppDataToDownloadUsesOnePass() throws Exception {
+        File folder = new File(context.getExternalFilesDir(null), "Telegram/Telegram Video");
+        Files.createDirectories(folder.toPath());
+        File source = File.createTempFile("dsl-video-", ".mp4", folder);
+        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File output = new File(downloads, source.getName());
+        long size = Long.parseLong(InstrumentationRegistry.getArguments().getString("videoBytes", "33554433"));
+        try {
+            try (RandomAccessFile f = new RandomAccessFile(source, "rw")) {
+                f.setLength(size); f.write(91); f.seek(size - 1); f.write(127);
+            }
+            var progress = new Tasks.Progress();
+            long start = SystemClock.elapsedRealtime();
+            long[] lastCopy = {start};
+            boolean[] scanned = {false};
+            var executor = Executors.newSingleThreadExecutor();
+            try {
+                var task = executor.submit(() -> progress.run(() -> store.copyAll(List.of(FileStore.local(source)),
+                        FileStore.local(downloads), true, FileStore.ConflictPolicy.KEEP_BOTH, Set.of())));
+                while (!task.isDone()) {
+                    if ("核对移动内容".equals(progress.phase) || "校验文件".equals(progress.phase)) scanned[0] = true;
+                    if (progress.transferred.get() < size) lastCopy[0] = SystemClock.elapsedRealtime();
+                    SystemClock.sleep(10);
+                }
+                assertEquals(output, task.get().get(0).file);
+            } finally { executor.shutdownNow(); }
+            long end = SystemClock.elapsedRealtime();
+            android.util.Log.i("DownloadMovePerf", "bytes=" + progress.transferred.get() + " totalMs=" + (end-start)
+                    + " afterCopyMs=" + (end-lastCopy[0]) + " reread=" + scanned[0]);
+            assertFalse(scanned[0]);
+            assertFalse(source.exists());
+            try (RandomAccessFile result = new RandomAccessFile(output, "r")) {
+                assertEquals(size, result.length()); assertEquals(91, result.read());
+                result.seek(size - 1); assertEquals(127, result.read());
+            }
+        } finally {
+            Files.deleteIfExists(source.toPath());
+            Files.deleteIfExists(output.toPath());
+        }
+    }
+    @Test public void publishedDownloadMoveRetryDeletesSourceWithoutSecondRead() throws Exception {
+        File folder = new File(context.getExternalFilesDir(null), "Telegram/Telegram Video");
+        Files.createDirectories(folder.toPath());
+        File source = File.createTempFile("dsl-retry-video-", ".mp4", folder);
+        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File output = new File(downloads, source.getName());
+        long size = 16L * 1024 * 1024 + 7;
+        try {
+            try (RandomAccessFile file = new RandomAccessFile(source, "rw")) {
+                file.setLength(size); file.write(41); file.seek(size - 1); file.write(93);
+            }
+            var progress = new Tasks.Progress();
+            var executor = Executors.newSingleThreadExecutor();
+            boolean[] reread = {false};
+            long[] copyFinished = {Long.MAX_VALUE};
+            try {
+                var task = executor.submit(() -> progress.run(() -> {
+                    DownloadMove receipt = DownloadMove.copy(store, FileStore.local(source), FileStore.local(downloads), source.getName());
+                    assertNotNull("MediaStore should publish the completed file", receipt);
+                    assertTrue(output.isFile());
+                    copyFinished[0] = progress.transferred.get();
+                    FileStore.MoveMembers cleanup = store.new MoveMembers();
+                    cleanup.recordDownload(FileStore.local(source), receipt.output(), receipt);
+                    cleanup.remove(null);
+                    return true;
+                }));
+                while (!task.isDone()) {
+                    if (progress.transferred.get() >= size
+                            && ("核对移动内容".equals(progress.phase) || "校验文件".equals(progress.phase)))
+                        reread[0] = true;
+                    SystemClock.sleep(10);
+                }
+                assertTrue(task.get());
+            } finally { executor.shutdownNow(); }
+            assertEquals(size, copyFinished[0]);
+            assertFalse("retry cleanup must not hash or compare the complete files", reread[0]);
+            assertFalse("successful retry cleanup removes only the unchanged source", source.exists());
+            try (RandomAccessFile result = new RandomAccessFile(output, "r")) {
+                assertEquals(size, result.length()); assertEquals(41, result.read());
+                result.seek(size - 1); assertEquals(93, result.read());
+            }
+        } finally {
+            Files.deleteIfExists(source.toPath());
+            Files.deleteIfExists(output.toPath());
+        }
+    }
+    @Test public void externalTreeMovesLargeFileWithoutStreaming() throws Exception {
+        var device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        String folder = "tree-move-" + UUID.randomUUID();
+        device.executeShellCommand("mkdir /sdcard/Documents/" + folder);
+        String rootId = "primary:Documents/" + folder;
+        String authority = "com.android.externalstorage.documents";
+        Uri tree = DocumentsContract.buildTreeDocumentUri(authority, rootId);
+        Uri fixture = DocumentsContract.buildDocumentUriUsingTree(tree, rootId);
+        var resolver = context.getContentResolver();
+        try (var screen = ActivityScenario.launch(MainActivity.class)) {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildDocumentUri(authority, rootId));
+            screen.onActivity(activity -> activity.startActivityForResult(picker, 9184));
+            var select = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)use this folder|使用此文件夹|使用这个文件夹"))), 15000);
+            assertNotNull(select);
+            assertTrue(select.isEnabled());
+            select.click();
+            var allow = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)allow|允许"))), 8000);
+            assertNotNull(allow);
+            allow.click();
+            assertTrue(device.wait(Until.hasObject(By.pkg(context.getPackageName()).depth(0)), 10000));
+            String directory = DocumentsContract.Document.MIME_TYPE_DIR;
+            Uri target = DocumentsContract.createDocument(resolver, fixture, directory, "dest");
+            Uri source = DocumentsContract.createDocument(resolver, fixture, "application/octet-stream", "large.bin");
+            assertNotNull(target);
+            assertNotNull(source);
+            long length = 3L * 1024 * 1024 * 1024;
+            try (var fd = resolver.openFileDescriptor(source, "rw")) {
+                android.system.Os.ftruncate(fd.getFileDescriptor(), length);
+                android.system.Os.pwrite(fd.getFileDescriptor(), new byte[]{73}, 0, 1, length - 1);
+            }
+            var progress = new Tasks.Progress();
+            var moved = progress.run(() -> store.copyAll(List.of(store.document(source)), store.document(target), true));
+            assertEquals(0, progress.transferred.get());
+            assertEquals(1, moved.size());
+            try (var fd = resolver.openFileDescriptor(moved.get(0).uri, "r")) {
+                assertEquals(length, android.system.Os.fstat(fd.getFileDescriptor()).st_size);
+                byte[] last = new byte[1];
+                assertEquals(1, android.system.Os.pread(fd.getFileDescriptor(), last, 0, 1, length - 1));
+                assertEquals(73, last[0]);
+            }
+            assertEquals(Set.of("dest"), store.listNames(store.document(fixture)));
+        } finally {
+            device.executeShellCommand("rm -rf /sdcard/Documents/" + folder);
+        }
     }
     @Test public void archiveDirectoryCannotCopyOrMoveIntoItsOwnNestedArchive() throws Exception {
         File inner = zip("inner.zip", Map.of("keep", "keep"));
@@ -117,6 +297,33 @@ public class OperationOptimizationInstrumentedTest {
         assertEquals(List.of("keep"), ArchiveOps.entryNames(archive));
         assertEquals("A", readText(new File(output, "a").toPath()));
         assertEquals("B", readText(new File(output, "b").toPath()));
+    }
+    @Test public void movingOutPreservesZipEditedInPlaceWithRestoredTimestamp() throws Exception {
+        File archive = new File(work, "same-size-edit.zip");
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(archive))) {
+            zip.setComment("before");
+            zip.putNextEntry(new ZipEntry("a"));
+            zip.write('A');
+            zip.closeEntry();
+        }
+        var modified = Files.getLastModifiedTime(archive.toPath());
+        FileStore.Node container = FileStore.local(archive);
+        File output = directory("same-size-output");
+        ArchiveOps.testRewriteBoundary = editing -> {
+            assertEquals(archive, editing);
+            try (var file = new java.io.RandomAccessFile(archive, "rw")) {
+                file.seek(file.length() - 6);
+                file.writeBytes("edited");
+            }
+            Files.setLastModifiedTime(archive.toPath(), modified);
+        };
+        assertThrows(Tasks.PartialTransferException.class, () ->
+                store.copyAll(List.of(member(container, "a")), FileStore.local(output), true));
+        try (var zip = new java.util.zip.ZipFile(archive)) {
+            assertEquals("edited", zip.getComment());
+            assertNotNull(zip.getEntry("a"));
+        }
+        assertEquals("A", readText(new File(output, "a").toPath()));
     }
     @Test public void crossArchiveMoveRebuildsEachArchiveOnce() throws Exception {
         File source = zip("from.zip", Map.of("a", "A", "b", "B", "keep", "keep"));

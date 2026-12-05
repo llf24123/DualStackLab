@@ -190,9 +190,16 @@ public final class TerminalView extends View {
             public boolean onScale(float focusX, float focusY, float scale) {
                 if (mEmulator == null || isSelectingText()) return true;
                 mScaleFactor *= scale;
-                mScaleFactor = mClient.onScale(mScaleFactor);
+                mScaleFactor = mClient.onScale(mScaleFactor, focusX, focusY);
                 return true;
             }
+
+            @Override public boolean onScaleBegin() {
+                mScaleFactor = 1f;
+                return mEmulator != null && !isSelectingText();
+            }
+
+            @Override public void onScaleEnd() { mClient.onScaleEnd(); }
 
             @Override
             public boolean onFling(final MotionEvent e2, float velocityX, float velocityY) {
@@ -511,11 +518,26 @@ public final class TerminalView extends View {
     /**
      * Sets the text size, which in turn sets the number of rows and columns.
      *
-     * @param textSize the new font size, in density-independent pixels.
+     * @param textSize the new font size, in pixels.
      */
-    public void setTextSize(int textSize) {
-        mRenderer = new TerminalRenderer(textSize, mRenderer == null ? Typeface.MONOSPACE : mRenderer.mTypeface);
-        updateSize();
+    public void setTextSize(float textSize) {
+        setTextSize(textSize, Float.NaN, Float.NaN);
+    }
+
+    public void setTextSize(float textSize, float focusX, float focusY) {
+        TerminalRenderer old = mRenderer;
+        if (old != null && old.mTextSize == textSize) return;
+        mRenderer = new TerminalRenderer(textSize, old == null ? Typeface.MONOSPACE : old.mTypeface);
+        int[] anchor = null;
+        int focusRow = 0;
+        if (old != null && mEmulator != null && mTopRow < 0 && Float.isFinite(focusY)) {
+            int column = Math.max(0, Math.min(mEmulator.mColumns - 1, (int) (focusX / old.mFontWidth)));
+            int row = Math.max(0, Math.min(mEmulator.mRows - 1, (int) (focusY / old.mFontLineSpacing)));
+            anchor = new int[]{column, mTopRow + row};
+            focusRow = (int) (focusY / mRenderer.mFontLineSpacing);
+        }
+        updateSize(anchor, focusRow);
+        invalidate();
     }
 
     public void setTypeface(Typeface newTypeface) {
@@ -993,6 +1015,10 @@ public final class TerminalView extends View {
 
     /** Check if the terminal size in rows and columns should be updated. */
     public void updateSize() {
+        updateSize(null, 0);
+    }
+
+    private void updateSize(int[] anchor, int focusRow) {
         int viewWidth = getWidth();
         int viewHeight = getHeight();
         if (viewWidth == 0 || viewHeight == 0 || mTermSession == null) return;
@@ -1002,7 +1028,7 @@ public final class TerminalView extends View {
         int newRows = Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
 
         if (mEmulator == null || (newColumns != mEmulator.mColumns || newRows != mEmulator.mRows)) {
-            mTermSession.updateSize(newColumns, newRows, (int) mRenderer.getFontWidth(), mRenderer.getFontLineSpacing());
+            mTermSession.updateSize(newColumns, newRows, (int) mRenderer.getFontWidth(), mRenderer.getFontLineSpacing(), anchor);
             mEmulator = mTermSession.getEmulator();
             mClient.onEmulatorSet();
 
@@ -1021,11 +1047,12 @@ public final class TerminalView extends View {
                     topRow = cachedTopRow;
                 }
             }
-            setTopRow(topRow);
+            if (anchor == null) setTopRow(topRow);
 
             scrollTo(0, 0);
             invalidate();
         }
+        if (anchor != null) setTopRow(Math.max(-mEmulator.getScreen().getActiveTranscriptRows(), Math.min(0, anchor[1] - focusRow)));
     }
 
     @Override

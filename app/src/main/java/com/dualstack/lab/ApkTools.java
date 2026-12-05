@@ -28,12 +28,45 @@ import javax.security.auth.x500.X500Principal;
 
 final class ApkTools {
     // ARSCLib shares charset decoders globally; resource operations must serialize.
-    static synchronized String xmlText(File apk, String entry) throws IOException {
-        try (ApkModule module = ApkModule.loadApkFile(apk)) {
-            ResXmlDocument document = module.loadResXmlDocument(entry);
-            if (document == null) throw new IOException("不是 Android 二进制 XML");
-            return document.serializeToXml();
+    static String xmlText(File apk, String entry) throws IOException {
+        return new String(structuredBytes(apk, entry, "xml"), java.nio.charset.StandardCharsets.UTF_8);
+    }
+    static synchronized byte[] structuredBytes(File file, String entry, String mode) throws IOException {
+        int limit = EditorActivity.STRUCTURED_LIMIT;
+        boolean standalone = mode.equals("arsc-file");
+        long size = standalone ? file.length() : ArchiveOps.entrySize(file, entry);
+        if (size < 0 || size > limit) throw new IOException("结构化输入缺失或超过 32 MiB");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        OutputStream bounded = new OutputStream() {
+            public void write(int value) throws IOException {
+                if (bytes.size() >= limit) throw new IOException("结构化编辑内容超过 32 MiB");
+                bytes.write(value);
+            }
+            public void write(byte[] data, int start, int length) throws IOException {
+                if (length > limit - bytes.size()) throw new IOException("结构化编辑内容超过 32 MiB");
+                bytes.write(data, start, length);
+            }
+        };
+        try (Writer writer = new OutputStreamWriter(bounded, java.nio.charset.StandardCharsets.UTF_8);
+                ApkModule module = standalone ? null : ApkModule.loadApkFile(file)) {
+            if (mode.equals("xml")) {
+                ResXmlDocument document = module.loadResXmlDocument(entry);
+                if (document == null) throw new IOException("不是 Android 二进制 XML");
+                var serializer = com.reandroid.xml.XMLFactory.newSerializer(writer);
+                document.serialize(serializer);
+                serializer.flush();
+            } else {
+                TableBlock table = standalone ? TableBlock.load(file) : module.getTableBlock();
+                if (table == null) throw new IOException("APK 没有资源表");
+                table.toJson().write(writer, 2, 0);
+            }
+        } catch (com.reandroid.json.JSONException e) {
+            if (e.getCause() instanceof IOException io) throw io;
+            throw new IOException("无法生成资源表文本", e);
+        } catch (OutOfMemoryError exhausted) {
+            throw new IOException("当前内存不足以展开此结构化文件", exhausted);
         }
+        return bytes.toByteArray();
     }
     static synchronized void saveXml(File apk, String entry, String text) throws Exception {
         try (ApkModule module = ApkModule.loadApkFile(apk)) {
@@ -48,14 +81,12 @@ final class ApkTools {
             writeChanged(module, apk);
         }
     }
-    static synchronized String arscText(File apk, String entry) throws IOException {
-        try (ApkModule module = ApkModule.loadApkFile(apk)) {
-            TableBlock table = module.getTableBlock();
-            if (table == null) throw new IOException("APK 没有资源表");
-            return table.toJson().toString(2);
-        }
+    static String arscText(File apk, String entry) throws IOException {
+        return new String(structuredBytes(apk, entry, "arsc"), java.nio.charset.StandardCharsets.UTF_8);
     }
-    static synchronized String arscFileText(File file) throws IOException { return TableBlock.load(file).toJson().toString(2); }
+    static String arscFileText(File file) throws IOException {
+        return new String(structuredBytes(file, null, "arsc-file"), java.nio.charset.StandardCharsets.UTF_8);
+    }
     static synchronized void saveArscFile(File output, String json) throws IOException {
         TableBlock table = new TableBlock(); table.fromJson(new JSONObject(json)); table.refreshFull(); table.writeBytes(output);
     }

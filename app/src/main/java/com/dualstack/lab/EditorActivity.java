@@ -24,6 +24,7 @@ import java.nio.charset.*;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.concurrent.FutureTask;
 
 public class EditorActivity extends LabActivity {
     static final int LIMIT = 2 * 1024 * 1024, PAGE = 256 * 1024, STRUCTURED_LIMIT = 32 * 1024 * 1024;
@@ -42,13 +43,13 @@ public class EditorActivity extends LabActivity {
     private int lineAnchor = -1;
     private View keepButton;
     private TextView position, matchCount, regexToggle, caseToggle;
-    private LinearLayout searchBar, replaceRow, symbols;
+    private LinearLayout searchBar, replaceActions, symbols, editorFooter;
     private View undoButton, redoButton;
     private final List<View> bodyControls = new ArrayList<>();
     private EditText findInput, replaceInput;
     private boolean regexSearch, caseSensitive = true, imeVisible = android.os.Build.VERSION.SDK_INT < 30;
     private int pageSearchGeneration;
-    private boolean pageSearching;
+    private FutureTask<Void> pageSearch;
     private android.graphics.Typeface defaultTypeface;
     private volatile long savedSize = -1;
     private long offset, length;
@@ -100,7 +101,6 @@ public class EditorActivity extends LabActivity {
         top.addView(saveButton, lp(48, 52));
         top.addView(Ui.icon(this, R.drawable.ic_more, "编辑器菜单", Color.WHITE, this::menu), lp(48, 52));
         root.addView(top, lp(-1, 52));
-        root.addView(buildSearchBar());
         editor = new MultiCursorEditor(this); editor.setTabWidth(4);
         editor.subscribeEvent(io.github.rosemoe.sora.event.LongPressEvent.class, (event, unsubscribe) -> {
             if (!loaded || event.getMotionRegion() != io.github.rosemoe.sora.event.EditorMotionEvent.REGION_LINE_NUMBER) return;
@@ -119,20 +119,21 @@ public class EditorActivity extends LabActivity {
         onPaletteChanged();
         root.addView(editor, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(Ui.line(this));
-        LinearLayout bottom = Ui.row(this); ThemeMaterial.paint(bottom,ThemeMaterial.Surface.FOOTER);
+        editorFooter = Ui.row(this); ThemeMaterial.paint(editorFooter,ThemeMaterial.Surface.FOOTER);
         undoButton = Ui.icon(this, R.drawable.ic_back, "撤销 / 上一页", Ui.TEXT, () -> {
             if (paged) changePage(false); else undo();
-        }); bottom.addView(undoButton, lp(48, 48));
+        }); editorFooter.addView(undoButton, lp(48, 48));
         redoButton = Ui.icon(this, R.drawable.ic_back, "重做 / 下一页", Ui.TEXT, () -> {
             if (paged) changePage(true); else redo();
-        }); redoButton.setRotation(180); bottom.addView(redoButton, lp(48, 48));
+        }); redoButton.setRotation(180); editorFooter.addView(redoButton, lp(48, 48));
         info = Ui.single(this, "读取中…", 10, Ui.MUTED);
-        bottom.addView(info, new LinearLayout.LayoutParams(0, -1, 1));
+        editorFooter.addView(info, new LinearLayout.LayoutParams(0, -1, 1));
         position = Ui.single(this, "", 11, Ui.MUTED); position.setGravity(android.view.Gravity.CENTER);
         position.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 12), 0); position.setContentDescription("光标位置 · 跳转到行");
         position.setMinimumWidth(Ui.dp(this, 48)); position.setBackground(Ui.ripple(Color.TRANSPARENT)); position.setOnClickListener(v -> gotoLine());
-        bottom.addView(position, new LinearLayout.LayoutParams(-2, -1)); root.addView(bottom, lp(-1, 48));
+        editorFooter.addView(position, new LinearLayout.LayoutParams(-2, -1)); root.addView(editorFooter, lp(-1, 48));
         root.addView(buildSymbolBar(), lp(-1, 48));
+        root.addView(buildSearchBar(), lp(-1, -2));
         Ui.install(this, root);
         root.getViewTreeObserver().addOnGlobalLayoutListener(this::updateSymbolBar);
         updateEditingControls();
@@ -220,21 +221,26 @@ public class EditorActivity extends LabActivity {
             load(state.metadata().optBoolean("paged") ? state.metadata().optString("charset", "UTF-8") : null);
         } catch (IOException error) { Tasks.showError(this, error); }
     }
-    private <T> void runEditor(Tasks.Job<T> work, Tasks.Done<T> done, Tasks.Done<Exception> failed) {
+    private <T> FutureTask<Void> runEditor(Tasks.Job<T> work, Tasks.Done<T> done, Tasks.Done<Exception> failed) {
         session.begin();
-        Tasks.IO.execute(() -> {
+        FutureTask<Void> task = new FutureTask<>(() -> {
             try {
                 T result = work.run();
                 handler.post(() -> { if (!isFinishing() && !isDestroyed()) done.accept(result); });
             } catch (Exception error) {
                 handler.post(() -> { if (!isFinishing() && !isDestroyed()) failed.accept(error); });
-            } finally { session.end(); }
+            }
+            return null;
         });
+        Tasks.IO.execute(() -> {
+            try { task.run(); } finally { session.end(); }
+        });
+        return task;
     }
     private void own(File file) { session.own(file); }
     private String fingerprint() throws IOException { return store.fingerprint(source); }
     private void prepareArchive() throws IOException {
-        if (archive == null) return;
+        if (archive == null && entry == null) return;
         if (session.archive != null && session.archive.isFile()) { archive = session.archive; return; }
         File original = archive;
         File copy = File.createTempFile("editor-archive-", "-" + source.name.replaceAll("[^a-zA-Z0-9.]", "_"), getCacheDir());
@@ -242,12 +248,13 @@ public class EditorActivity extends LabActivity {
         try (InputStream input = store.read(source); OutputStream output = new FileOutputStream(copy)) { FileStore.pump(input, output); }
         if (source.file != null) ArchiveOps.copyPassword(source.file, copy);
         archive = copy; session.archive = copy;
-        if (getIntent().getBooleanExtra("ownedArchive", false)) { own(original); session.ownParent(original.getParentFile()); }
+        if (original != null && getIntent().getBooleanExtra("ownedArchive", false)) { own(original); session.ownParent(original.getParentFile()); }
     }
     private LinearLayout.LayoutParams lp(int w, int h) {
         return new LinearLayout.LayoutParams(w < 0 ? w : Ui.dp(this, w), h < 0 ? h : Ui.dp(this, h));
     }
     private void load(String encoding) {
+        cancelPageSearch();
         int token = ++loadGeneration;
         loaded = false; reading = true; updateEditingControls(); info.setText("读取中…");
         runEditor(() -> {
@@ -277,12 +284,13 @@ public class EditorActivity extends LabActivity {
                 }
             }
             transcodedPages = false;
-            byte[] bytes = readContent();
+            int fullLimit = pagingLimit();
+            byte[] bytes = readContent(fullLimit);
             if (!observed.equals(fingerprint())) throw new IOException("读取期间原文件已变化，请重新打开");
             boolean structured = mode != null && (mode.startsWith("arsc") || mode.equals("xml") || classEdit());
             if (structured && bytes.length > STRUCTURED_LIMIT) throw new IOException("结构化编辑内容超过 32 MiB");
-            boolean large = bytes.length > pagingLimit() && !structured;
-            TextCodec.Decoded decoded = TextCodec.decodeForEditor(large ? Arrays.copyOf(bytes, PAGE) : bytes, encoding, large);
+            boolean large = !structured && (length > fullLimit || needsPaging(bytes, fullLimit));
+            TextCodec.Decoded decoded = TextCodec.decodeForEditor(large && bytes.length > PAGE ? Arrays.copyOf(bytes, PAGE) : bytes, encoding, large);
             if (large && TextCodec.isStateful(decoded.charset())) {
                 File converted = File.createTempFile("stateful-editor-", ".txt", getCacheDir());
                 own(converted);
@@ -315,15 +323,37 @@ public class EditorActivity extends LabActivity {
             } else { info.setText("无法解码 · 可重新选择编码"); Tasks.showError(this, error); }
         });
     }
-    private byte[] readContent() throws Exception {
-            if ("xml".equals(mode)) return ApkTools.xmlText(archive, entry).getBytes(StandardCharsets.UTF_8);
-            if ("arsc".equals(mode)) return ApkTools.arscText(archive, entry).getBytes(StandardCharsets.UTF_8);
-            if ("arsc-file".equals(mode)) return ApkTools.arscFileText(store.materialize(source)).getBytes(StandardCharsets.UTF_8);
+    // The editor allocates a line object per line; millions of tiny lines can outweigh the text.
+    static boolean needsPaging(byte[] bytes, int fullLimit) {
+        if (bytes.length > fullLimit) return true;
+        long maxLines = Math.min(400000, Runtime.getRuntime().maxMemory() / 1536);
+        int lines = 0, run = 0;
+        for (byte b : bytes) {
+            if (b == 10 || b == 13) {
+                if (++lines > maxLines) return true;
+                run = 0;
+            } else if (++run > 4 * 1024 * 1024) return true;
+        }
+        return false;
+    }
+    private byte[] readContent(int fullLimit) throws Exception {
+            if ("xml".equals(mode) || "arsc".equals(mode)) return ApkTools.structuredBytes(archive, entry, mode);
+            if ("arsc-file".equals(mode)) {
+                File file = store.materialize(source);
+                try { return ApkTools.structuredBytes(file, null, mode); }
+                finally { store.release(source, file); }
+            }
             if (archive != null && entry != null) {
                 long size = ArchiveOps.entrySize(archive, entry);
                 if (size < 0) throw new IOException("归档条目不存在");
-                if (size <= pagingLimit()) return ArchiveOps.bytes(archive, entry, pagingLimit());
-                pageFile = File.createTempFile("large-entry-", ".txt", getCacheDir());
+                if (size <= fullLimit) {
+                    byte[] bytes = ArchiveOps.bytes(archive, entry, fullLimit);
+                    length = bytes.length;
+                    if (!needsPaging(bytes, fullLimit)) return bytes;
+                }
+                File directory = Files.createTempDirectory(getCacheDir().toPath(), "large-entry-").toFile();
+                session.ownParent(directory);
+                pageFile = new File(directory, "entry.txt");
                 own(pageFile);
                 ArchiveOps.extractOne(archive, entry, pageFile);
             } else {
@@ -332,24 +362,32 @@ public class EditorActivity extends LabActivity {
             }
             length = pageFile.length();
             try (InputStream in = new FileInputStream(pageFile)) {
-                return FileStore.readBytes(in, classEdit() ? STRUCTURED_LIMIT + 1 : pagingLimit() + 1);
+                return FileStore.readBytes(in, classEdit() ? STRUCTURED_LIMIT + 1 : length > fullLimit ? PAGE : fullLimit + 1);
             }
     }
     private void page(long position) {
         page(position, null);
     }
     private void page(long position, SearchJob.Match selection) {
+        page(position, selection, null);
+    }
+    private void page(long position, SearchJob.Match selection, Runnable commitNavigation) {
+        cancelPageSearch();
         if (position >= length && position != 0) {
             if (pendingDraft != null) { blockedSave = "原文件分段已变化，草稿已保留"; completeLoad(); }
             return;
         }
-        offset = position; loaded = false; reading = true; updateEditingControls();
+        boolean hadPage = loaded && currentPage != null;
+        loaded = false; reading = true; updateEditingControls();
         runEditor(() -> {
             PagedTextFile.Page result = PagedTextFile.read(pageFile, position,
                     transcodedPages ? StandardCharsets.UTF_8 : charset, transcodedPages ? new byte[0] : bom, PAGE);
             return new PageContent(result, new Content(result.text()));
         }, result -> {
             reading = false;
+            if (commitNavigation != null) commitNavigation.run();
+            if (dirty && commitNavigation != null) { handler.removeCallbacks(draftCheckpoint); session.discard(); }
+            offset = position;
             currentPage = result.page();
             classifyControls(currentPage.text());
             loading = true; editor.setText(result.content(), true, null); loading = false; loaded = true; dirty = false;
@@ -363,7 +401,12 @@ public class EditorActivity extends LabActivity {
             if (pendingDraft != null) {
                 blockedSave = "原文件分段已变化，草稿已保留；请核对后重新打开原文件";
                 loaded = true; completeLoad();
-            } else { info.setText("分段读取失败"); Tasks.showError(this, error); }
+            } else {
+                loaded = hadPage;
+                updateEditingControls();
+                if (hadPage) details(); else info.setText("分段读取失败");
+                Tasks.showError(this, error);
+            }
         });
     }
     private void completeLoad() {
@@ -499,13 +542,14 @@ public class EditorActivity extends LabActivity {
         if (blockedSave != null) { Tasks.toast(this, blockedSave); return; }
         Runnable navigate = () -> {
             if (next && currentPage.end() < length) {
-                previousPages.push(offset); page(currentPage.end());
-            } else if (!next && !previousPages.isEmpty()) page(previousPages.pop());
+                long origin = offset;
+                page(currentPage.end(), null, () -> previousPages.push(origin));
+            } else if (!next && !previousPages.isEmpty()) page(previousPages.peek(), null, previousPages::pop);
         };
         if (dirty) MaterialDialogs.builder(this).setTitle("当前分段尚未保存")
                 .setNegativeButton("继续编辑", null).setPositiveButton("放弃修改", (d, w) -> {
                     if (saving || session.saving) { afterSave = () -> changePage(next); return; }
-                    dirty = false; handler.removeCallbacks(draftCheckpoint); session.discard(); navigate.run();
+                    navigate.run();
                 })
                 .setNeutralButton("保存并翻页", (d, w) -> save(navigate, () -> changePage(next))).show();
         else navigate.run();
@@ -655,11 +699,12 @@ public class EditorActivity extends LabActivity {
         return revision;
     }
     private View buildSearchBar() {
-        searchBar = Ui.column(this); searchBar.setBackgroundColor(Ui.PANEL); searchBar.setVisibility(View.GONE);
+        searchBar = Ui.column(this); ThemeMaterial.paint(searchBar, ThemeMaterial.Surface.FOOTER); searchBar.setVisibility(View.GONE);
         searchBar.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
         LinearLayout findRow = Ui.row(this);
         findInput = searchInput("查找"); findInput.setContentDescription("查找内容");
-        findInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        findInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         findInput.setOnEditorActionListener((v, action, event) -> { jumpMatch(true); return true; });
         findRow.addView(findInput, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
         matchCount = Ui.single(this, "", 11, Ui.MUTED); matchCount.setGravity(android.view.Gravity.CENTER);
@@ -679,18 +724,21 @@ public class EditorActivity extends LabActivity {
         bodyControls.remove(pageActions.getChildAt(0));
         bodyControls.remove(pageActions.getChildAt(1));
         searchBar.addView(pageActions);
-        replaceRow = Ui.row(this);
+        LinearLayout optionsRow = Ui.row(this);
         replaceInput = searchInput("替换为"); replaceInput.setContentDescription("替换内容");
-        replaceRow.addView(replaceInput, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
+        replaceInput.setImeOptions(replaceInput.getImeOptions()
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        optionsRow.addView(replaceInput, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
         regexToggle = toggle(".*", "正则表达式", () -> regexSearch = !regexSearch);
         caseToggle = toggle("Aa", "区分大小写", () -> caseSensitive = !caseSensitive);
-        replaceRow.addView(regexToggle, lp(48, 48)); replaceRow.addView(caseToggle, lp(48, 48));
-        replaceRow.addView(searchAction("替换", this::replaceOne), lp(-2, 48));
-        replaceRow.addView(searchAction("全部替换", this::replaceAll), lp(-2, 48));
-        searchBar.addView(replaceRow);
+        optionsRow.addView(regexToggle, lp(48, 48));
+        optionsRow.addView(caseToggle, lp(48, 48));
+        replaceActions = Ui.row(this);
+        replaceActions.addView(searchAction("替换", this::replaceOne), lp(-2, 48));
+        replaceActions.addView(searchAction("全部替换", this::replaceAll), lp(-2, 48));
+        optionsRow.addView(replaceActions, lp(-2, 48));
+        searchBar.addView(optionsRow);
         MainActivity.watch(findInput, this::runSearch);
-        View.OnFocusChangeListener focus = (v, has) -> updateSymbolBar();
-        findInput.setOnFocusChangeListener(focus); replaceInput.setOnFocusChangeListener(focus);
         updateToggles();
         return searchBar;
     }
@@ -724,32 +772,42 @@ public class EditorActivity extends LabActivity {
     private void openSearch() {
         if (!loaded) return;
         if (searchBar.getVisibility() == View.VISIBLE) { closeSearch(); return; }
-        replaceRow.setVisibility(canReplace() ? View.VISIBLE : View.GONE);
+        int replacementVisibility = canReplace() ? View.VISIBLE : View.GONE;
+        replaceInput.setVisibility(replacementVisibility);
+        replaceActions.setVisibility(replacementVisibility);
         findInput.setHint(paged ? "查找（当前分段）" : "查找");
         searchBar.findViewWithTag("page-search-actions").setVisibility(paged ? View.VISIBLE : View.GONE);
         io.github.rosemoe.sora.text.Cursor cursor = editor.getCursor();
         if (cursor.isSelected() && cursor.getLeftLine() == cursor.getRightLine() && cursor.getRight() - cursor.getLeft() <= 100)
             findInput.setText(editor.getText().subSequence(cursor.getLeft(), cursor.getRight()));
         searchBar.setVisibility(View.VISIBLE);
-        searchBar.animate().cancel(); searchBar.setAlpha(.4f); searchBar.setTranslationY(-Ui.dp(this, 8));
-        searchBar.animate().alpha(1f).translationY(0).setDuration(Ui.motionEnabled() ? Ui.MOTION_SHORT : 0)
-                .setInterpolator(Ui.EASING).start();
+        editorFooter.setVisibility(View.GONE);
+        updateSymbolBar();
+        if (Ui.motionEnabled()) {
+            searchBar.setAlpha(.4f); searchBar.setTranslationY(Ui.dp(this, 8));
+            searchBar.animate().alpha(1f).translationY(0).setDuration(Ui.MOTION_SHORT)
+                    .setInterpolator(Ui.EASING).start();
+        }
         findInput.requestFocus(); findInput.selectAll();
-        ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                .showSoftInput(findInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
         runSearch();
     }
     private boolean closeSearch() {
         if (searchBar == null || searchBar.getVisibility() != View.VISIBLE) return false;
         searchBar.animate().cancel(); searchBar.setAlpha(1f); searchBar.setTranslationY(0);
         searchBar.setVisibility(View.GONE); editor.getSearcher().stopSearch(); findInput.setError(null);
-        pageSearchGeneration++; pageSearching = false;
+        editorFooter.setVisibility(View.VISIBLE);
+        cancelPageSearch();
         ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(findInput.getWindowToken(), 0);
         editor.requestFocus(); updateSymbolBar();
         return true;
     }
+    private void cancelPageSearch() {
+        pageSearchGeneration++;
+        if (pageSearch != null) { pageSearch.cancel(true); pageSearch = null; }
+    }
     private void runSearch() {
+        cancelPageSearch();
         if (searchBar == null || searchBar.getVisibility() != View.VISIBLE) return;
         String needle = findInput.getText().toString();
         findInput.setError(null);
@@ -782,7 +840,7 @@ public class EditorActivity extends LabActivity {
     }
     private record PageMatch(long offset, SearchJob.Match match) { }
     private void searchPages(boolean forward) {
-        if (!paged || !loaded || reading || saving || pageSearching) return;
+        if (!paged || !loaded || reading || saving || pageSearch != null) return;
         if (dirty) { Tasks.toast(this, "请先保存当前分段，再查找其他分段"); return; }
         String query = findInput.getText().toString();
         if (query.isEmpty()) { findInput.requestFocus(); return; }
@@ -793,9 +851,8 @@ public class EditorActivity extends LabActivity {
         Charset encoding = transcodedPages ? StandardCharsets.UTF_8 : charset;
         byte[] marker = transcodedPages ? new byte[0] : bom.clone();
         int request = ++pageSearchGeneration;
-        pageSearching = true;
         matchCount.setText("查找中");
-        runEditor(() -> {
+        pageSearch = runEditor(() -> {
             SearchJob.SearchPattern pattern = new SearchJob.SearchPattern(Pattern.compile(regex ? query : Pattern.quote(query), flags));
             long end = forward ? file.length() : origin;
             PageMatch found = null;
@@ -813,16 +870,16 @@ public class EditorActivity extends LabActivity {
             return found;
         }, found -> {
             if (request != pageSearchGeneration) return;
-            pageSearching = false;
+            pageSearch = null;
             updateMatchCount();
             if (dirty || !loaded || currentPage.start() != origin || !query.equals(findInput.getText().toString())) return;
             if (found == null) { Tasks.toast(this, "其他分段没有匹配"); return; }
-            if (!forward) previousPages.clear();
-            else previousPages.push(origin);
-            page(found.offset(), found.match());
+            page(found.offset(), found.match(), () -> {
+                if (forward) previousPages.push(origin); else previousPages.clear();
+            });
         }, error -> {
             if (request != pageSearchGeneration) return;
-            pageSearching = false; updateMatchCount(); Tasks.showError(this, error);
+            pageSearch = null; updateMatchCount(); Tasks.showError(this, error);
         });
     }
     private void selectOffsets(int start, int end) {
@@ -898,7 +955,7 @@ public class EditorActivity extends LabActivity {
             android.view.WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
             imeVisible = insets != null && insets.isVisible(android.view.WindowInsets.Type.ime());
         }
-        boolean searching = findInput.hasFocus() || replaceInput.hasFocus();
+        boolean searching = searchBar != null && searchBar.getVisibility() == View.VISIBLE;
         boolean show = canMutateBody() && imeVisible && !searching && display().getBoolean("symbol-bar", true);
         View bar = (View) symbols.getParent();
         int wanted = show ? View.VISIBLE : View.GONE;
@@ -927,14 +984,21 @@ public class EditorActivity extends LabActivity {
         dialog.show();
     }
     private android.content.SharedPreferences display() { return getSharedPreferences("editor-display", 0); }
-    private int pagingLimit() { return Math.max(1,Math.min(16,display().getInt("paging-mib",2)))*1024*1024; }
+    private int pagingLimit() {
+        int requested = Math.max(1, Math.min(32, display().getInt("paging-mib", 2)));
+        long affordable = Math.max(1, DecoderMemory.available() / (12 * DecoderMemory.MIB));
+        return (int) Math.min(requested, affordable) * 1024 * 1024;
+    }
     private boolean smoothMode() { return display().getBoolean("smooth",false) || editor.getText().length()>Math.max(10000,display().getInt("smooth-threshold",200000)); }
     private void applyDisplayPreferences() {
         if (defaultTypeface == null) defaultTypeface = editor.getTypefaceText();
-        float density = getResources().getDisplayMetrics().density;
-        editor.setScaleTextSizes(9 * density * getResources().getConfiguration().fontScale,
-                32 * density * getResources().getConfiguration().fontScale);
-        editor.setTextSize(Math.max(9f, Math.min(32f, display().getFloat("textSize", 13f))));
+        var metrics = getResources().getDisplayMetrics();
+        int unit = android.util.TypedValue.COMPLEX_UNIT_SP;
+        editor.setScaleTextSizes(android.util.TypedValue.applyDimension(unit, 9f, metrics),
+                android.util.TypedValue.applyDimension(unit, 32f, metrics));
+        float size = android.util.TypedValue.applyDimension(unit,
+                Math.max(9f, Math.min(32f, display().getFloat("textSize", 13f))), metrics);
+        if (Math.abs(size - editor.getTextSizePx()) >= .05f) editor.setTextSizePx(size);
         editor.setTabWidth(Math.max(2, Math.min(8, display().getInt("tabWidth", 4))));
         editor.setLineNumberEnabled(display().getBoolean("lineNumbers", true));
         editor.setPinLineNumber(display().getBoolean("pin-lines", true));
@@ -961,10 +1025,14 @@ public class EditorActivity extends LabActivity {
     /** Wrapping a dense binary page lays out every control byte; it stays off there whatever the preference. */
     private void applyWordwrap() {
         boolean wrap = display().getBoolean("wordwrap", false) && !denseControls;
+        editor.setPinchReflow(!denseControls, () -> display().edit().putBoolean("wordwrap", true).apply());
         editor.setWordwrap(wrap,display().getBoolean("word-boundaries",true));
     }
     private void saveTextSize() {
-        float sp = editor.getTextSizePx() / (getResources().getDisplayMetrics().density * getResources().getConfiguration().fontScale);
+        var metrics = getResources().getDisplayMetrics();
+        float sp = android.os.Build.VERSION.SDK_INT >= 34
+                ? android.util.TypedValue.deriveDimension(android.util.TypedValue.COMPLEX_UNIT_SP, editor.getTextSizePx(), metrics)
+                : editor.getTextSizePx() / metrics.scaledDensity;
         if (sp > 0) display().edit().putFloat("textSize", Math.max(9f, Math.min(32f, sp))).apply();
     }
     private void menu() {
@@ -975,7 +1043,9 @@ public class EditorActivity extends LabActivity {
         List<Integer> order=EditorPreferences.order(this);
         List<String> entries = new ArrayList<>(order.stream().map(i -> labels[i]).toList());
         entries.add(editor.hasCursors() ? "退出多光标（" + editor.cursorCount() + " 处）" : "多光标编辑");
+        if(source!=null&&mode==null&&entry==null)entries.add("以日志模式阅读已保存的文件");
         MaterialDialogs.builder(this).setItems(entries.toArray(String[]::new), (d, at) -> {
+            if(at>order.size()){startActivity(new Intent(this,LogReaderActivity.class).putExtra("node",source.key()));return;}
             if (at == order.size()) { if (editor.hasCursors()) editor.clearCursors(); else editOccurrences(); return; }
             int n=order.get(at);
             switch (n) {
@@ -1189,6 +1259,7 @@ public class EditorActivity extends LabActivity {
     }
     @Override protected void onStop() { checkpoint(true); super.onStop(); }
     @Override public void onDestroy() {
+        cancelPageSearch();
         handler.removeCallbacksAndMessages(null);
         if (editor != null) editor.release();
         super.onDestroy();

@@ -99,7 +99,7 @@ public final class HexSession extends ViewModel {
             long position = forward ? document.find(query, cursor + 1, document.size(), false, cancelled::get)
                     : document.find(query, 0, cursor + query.length - 1, true, cancelled::get);
             if (position < 0) position = forward ? document.find(query, 0, cursor + query.length, false, cancelled::get)
-                    : document.find(query, cursor + 1, document.size(), true, cancelled::get);
+                    : document.find(query, cursor, document.size(), true, cancelled::get);
             if (position < 0) message = "未找到匹配内容";
             else { cursor = position; anchor = position + query.length - 1; message = "匹配位置 0x" + Long.toHexString(position).toUpperCase(java.util.Locale.ROOT); }
         });

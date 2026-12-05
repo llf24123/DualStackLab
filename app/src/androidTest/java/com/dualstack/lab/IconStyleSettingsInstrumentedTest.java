@@ -36,21 +36,21 @@ public class IconStyleSettingsInstrumentedTest {
         for(ThemeMaterial m:ThemeMaterial.values())IconStyle.write(edit,m,IconStyle.FOLLOW);edit.commit();
         Intent intent=new Intent(ctx,SettingsActivity.class).putExtra("query","轮廓");
         try(ActivityScenario<SettingsActivity> scenario=ActivityScenario.launch(intent)){
-            final String row="文件图标样式，雾面玻璃 · 跟随主题";
+            final String row="文件图标样式，冰川雾镜 · 跟随主题";
             scenario.onActivity(a->{required(a.getWindow().getDecorView(),row).performClick();AlertDialog d=picker(a);
-                in(d,"图标样式：线框").performClick();in(d,"材质：暖纸").performClick();in(d,"图标样式：双色").performClick();
-                in(d,"材质：经典").performClick();assertNull(match(d.getWindow().getDecorView(),"图标样式：双色"));in(d,"经典 · 固定使用原版图标");
-                in(d,"材质：雾面玻璃").performClick();assertTrue(in(d,"图标样式：线框").isSelected());});
+                in(d,"图标样式：线框").performClick();in(d,"主题：宣纸墨韵，温润书卷").performClick();in(d,"图标样式：双色").performClick();
+                in(d,"主题：经典极简，纯粹双栏").performClick();assertNull(match(d.getWindow().getDecorView(),"图标样式：双色"));in(d,"经典极简 · 固定原版图标");
+                in(d,"主题：冰川雾镜，液态毛玻璃").performClick();assertTrue(in(d,"图标样式：线框").isSelected());});
             scenario.recreate();
-            scenario.onActivity(a->{AlertDialog d=picker(a);assertTrue(in(d,"图标样式：线框").isSelected());in(d,"材质：暖纸").performClick();
+            scenario.onActivity(a->{AlertDialog d=picker(a);assertTrue(in(d,"图标样式：线框").isSelected());in(d,"主题：宣纸墨韵，温润书卷").performClick();
                 assertTrue(in(d,"图标样式：双色").isSelected());d.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();});
             assertEquals(IconStyle.FOLLOW,IconStyle.forMaterial(ctx,ThemeMaterial.FROST));assertEquals(IconStyle.FOLLOW,IconStyle.forMaterial(ctx,ThemeMaterial.PAPER));
             scenario.onActivity(a->{required(a.getWindow().getDecorView(),row).performClick();AlertDialog d=picker(a);
-                in(d,"图标样式：色块").performClick();in(d,"材质：潮汐渐变").performClick();in(d,"图标样式：双色").performClick();
-                in(d,"材质：雾面玻璃").performClick();d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();});
+                in(d,"图标样式：色块").performClick();in(d,"主题：潮汐深海，青蓝流波").performClick();in(d,"图标样式：双色").performClick();
+                in(d,"主题：冰川雾镜，液态毛玻璃").performClick();d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();});
             scenario.onActivity(a->{assertEquals(IconStyle.TILE,IconStyle.forMaterial(ctx,ThemeMaterial.FROST));assertEquals(IconStyle.DUOTONE,IconStyle.forMaterial(ctx,ThemeMaterial.TIDE));
                 assertEquals(IconStyle.FOLLOW,IconStyle.forMaterial(ctx,ThemeMaterial.PAPER));assertEquals(IconStyle.TILE,Ui.fileIcons);
-                required(a.getWindow().getDecorView(),"文件图标样式，雾面玻璃 · 色块");});
+                required(a.getWindow().getDecorView(),"文件图标样式，冰川雾镜 · 色块");});
         }finally{var restore=prefs.edit().putString("material",material).putString("mode",mode);IconStyle.write(restore,ThemeMaterial.FROST,frost);
             IconStyle.write(restore,ThemeMaterial.TIDE,tide);IconStyle.write(restore,ThemeMaterial.PAPER,paper);restore.commit();}
     }

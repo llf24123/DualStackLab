@@ -1,7 +1,10 @@
 package com.dualstack.lab;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
@@ -12,6 +15,7 @@ import android.view.VelocityTracker;
 import android.view.ViewConfiguration;
 import android.widget.ImageView;
 import java.util.function.IntConsumer;
+import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 
 /** Image preview with pinch zoom (up to 8x of the fitted size), panning and double-tap toggle. */
@@ -25,6 +29,14 @@ final class ZoomImageView extends ImageView {
     private float fit = 1f;
     private IntConsumer pageChange;
     private IntPredicate canChangePage;
+    private IntFunction<Bitmap> adjacentPreview;
+    private final RectF previewBounds = new RectF();
+    private final Paint previewPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private float pageOffset;
+    private ValueAnimator pageMotion, zoomMotion;
+    private Bitmap sidePreview;
+    private int sideDirection;
+    private boolean waiting;
     private Runnable singleTap;
     private Runnable onZoom;
     private float downX, downY;
@@ -35,6 +47,8 @@ final class ZoomImageView extends ImageView {
     private VelocityTracker velocity;
     void setOnPageChangeListener(IntConsumer listener) { pageChange = listener; }
     void setCanChangePageListener(IntPredicate listener) { canChangePage = listener; }
+    void setAdjacentPreview(IntFunction<Bitmap> lookup) { adjacentPreview = lookup; }
+    float pageOffset() { return pageOffset; }
     void setOnSingleTapListener(Runnable listener) { singleTap = listener; }
     void setOnZoomListener(Runnable listener) { onZoom = listener; }
 
@@ -58,7 +72,7 @@ final class ZoomImageView extends ImageView {
             }
             @Override public boolean onDoubleTap(MotionEvent event) {
                 pageCandidate = false;
-                if (zoomFactor() > 1.05f) reset(); else zoom(2.5f, event.getX(), event.getY());
+                animateZoom(zoomFactor() > 1.05f ? 1f : 2.5f, event.getX(), event.getY());
                 return true;
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent event) {
@@ -70,9 +84,31 @@ final class ZoomImageView extends ImageView {
     /** Current scale relative to the fitted size; 1 means the whole image is visible. */
     float zoomFactor() { matrix.getValues(values); return values[Matrix.MSCALE_X] / fit; }
     void zoom(float factor, float x, float y) {
-        float now = zoomFactor(), target = Math.max(1f, Math.min(MAX_ZOOM, now * factor));
-        matrix.postScale(target / now, target / now, x, y); clamp();
-        if (target > 1.05f && onZoom != null) onZoom.run();
+        setZoom(Math.max(1f, Math.min(MAX_ZOOM, zoomFactor() * factor)), x, y);
+        if (zoomFactor() > 1.05f && onZoom != null) onZoom.run();
+    }
+
+    private void setZoom(float target, float x, float y) {
+        float step = target / zoomFactor();
+        matrix.postScale(step, step, x, y);
+        clamp();
+    }
+
+    private void animateZoom(float target, float x, float y) {
+        stopZoom();
+        if (getDrawable() == null || fit <= 0) return;
+        if (!Ui.motionEnabled()) { zoom(target / zoomFactor(), x, y); return; }
+        zoomMotion = ValueAnimator.ofFloat(zoomFactor(), target).setDuration(Ui.MOTION_SHORT);
+        zoomMotion.setInterpolator(Ui.EASING);
+        zoomMotion.addUpdateListener(animation -> {
+            setZoom((float) animation.getAnimatedValue(), x, y);
+            if (animation.getAnimatedFraction() == 1 && target > 1.05f && onZoom != null) onZoom.run();
+        });
+        zoomMotion.start();
+    }
+
+    private void stopZoom() {
+        if (zoomMotion != null) { zoomMotion.cancel(); zoomMotion = null; }
     }
     void replaceWithDetail(Bitmap bitmap) {
         Drawable old = getDrawable();
@@ -85,6 +121,7 @@ final class ZoomImageView extends ImageView {
         matrix.set(previous); fit = oldFit * oldWidth / current.getIntrinsicWidth(); clamp();
     }
     void reset() {
+        stopZoom();
         Drawable drawable = getDrawable();
         if (drawable == null || getWidth() == 0 || getHeight() == 0) return;
         float width = drawable.getIntrinsicWidth(), height = drawable.getIntrinsicHeight();
@@ -123,6 +160,7 @@ final class ZoomImageView extends ImageView {
         clamp();
     }
     @Override public void setImageDrawable(Drawable drawable) {
+        stopZoom();
         Drawable previous = getDrawable();
         if (previous instanceof android.graphics.drawable.Animatable animation)
             animation.stop();
@@ -130,26 +168,46 @@ final class ZoomImageView extends ImageView {
         if (drawable == null) { matrix.reset(); fit = 1f; setImageMatrix(matrix); }
         else reset();
     }
-    @android.annotation.SuppressLint("ClickableViewAccessibility") // handleTouch calls performClick for taps.
-    @Override public boolean onTouchEvent(MotionEvent event) {
-        // Android delivers coordinates relative to this view's CURRENT translation. Use the
-        // untranslated position for the entire gesture so following the finger cannot erase distance.
-        if (getTranslationX() == 0f && getTranslationY() == 0f) return handleTouch(event);
-        MotionEvent stable = MotionEvent.obtain(event);
-        stable.offsetLocation(getTranslationX(), getTranslationY());
-        try { return handleTouch(stable); }
-        finally { stable.recycle(); }
+    @Override protected void onDraw(Canvas canvas) {
+        float offset = pageOffset;
+        if (offset != 0f) {
+            Bitmap preview = sidePreview;
+            int direction = sideDirection;
+            if (direction == 0 && horizontalDrag && adjacentPreview != null) {
+                direction = offset < 0 ? 1 : -1;
+                preview = adjacentPreview.apply(direction);
+            }
+            if (preview != null && !preview.isRecycled()) {
+                float ratio = Math.min((float) getWidth() / preview.getWidth(), (float) getHeight() / preview.getHeight());
+                float width = preview.getWidth() * ratio, height = preview.getHeight() * ratio;
+                float left = offset + direction * getWidth() + (getWidth() - width) / 2f;
+                float top = (getHeight() - height) / 2f;
+                previewBounds.set(left, top, left + width, top + height);
+                canvas.drawBitmap(preview, null, previewBounds, previewPaint);
+            }
+        }
+        int save = canvas.save();
+        canvas.translate(offset, 0f);
+        super.onDraw(canvas);
+        canvas.restoreToCount(save);
     }
-    private boolean handleTouch(MotionEvent event) {
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility") // Taps call performClick.
+    @Override public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            animate().cancel();
             touching = true;
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             downX = event.getX(); downY = event.getY();
             releaseVelocity(); velocity = VelocityTracker.obtain();
             pageCandidate = pageChange != null && zoomFactor() <= 1.05f;
-            horizontalDrag = false; animate().cancel();
-            setTranslationX(0f); setAlpha(1f);
+            stopZoom();
+            if (waiting && sidePreview != null && Math.abs(pageOffset) > getWidth() * .45f)
+                setImageBitmap(sidePreview);
+            clearPageMotion();
+            horizontalDrag = false;
+            setPageOffset(0f); setAlpha(1f);
         }
         if (velocity != null) velocity.addMovement(event);
         if (event.getPointerCount() > 1 || action == MotionEvent.ACTION_CANCEL) pageCandidate = false;
@@ -160,9 +218,9 @@ final class ZoomImageView extends ImageView {
                 horizontalDrag = true;
             if (horizontalDrag) {
                 if (canChangePage != null && !canChangePage.test(dx < 0 ? 1 : -1)) dx *= .22f;
-                setTranslationX(dx);
+                setPageOffset(Math.max(-getWidth(), Math.min(getWidth(), dx)));
             }
-        } else if (action != MotionEvent.ACTION_CANCEL && !pageCandidate && getTranslationX() != 0) setTranslationX(0);
+        } else if (action != MotionEvent.ACTION_CANCEL && !pageCandidate && pageOffset != 0f) setPageOffset(0f);
         if (action == MotionEvent.ACTION_UP) {
             touching = false;
             float dx = event.getX() - downX, dy = event.getY() - downY;
@@ -193,27 +251,89 @@ final class ZoomImageView extends ImageView {
         if (velocity != null) { velocity.recycle(); velocity = null; }
     }
     @Override protected void onDetachedFromWindow() {
-        animate().cancel();
+        stopZoom();
+        clearPageMotion(); setPageOffset(0f);
+        animate().cancel(); setAlpha(1f);
         releaseVelocity(); pageCandidate = false; touching = false;
         super.onDetachedFromWindow();
     }
     @Override public boolean performClick() { return super.performClick(); }
+    private void setPageOffset(float offset) {
+        pageOffset = offset;
+        invalidate();
+    }
+
+    private void stopPaging() {
+        if (pageMotion != null) { pageMotion.cancel(); pageMotion = null; }
+    }
+
+    private void clearPageMotion() {
+        stopPaging();
+        waiting = false;
+        sidePreview = null;
+        sideDirection = 0;
+    }
+
+    private void movePage(float target, boolean clearAtEnd) {
+        stopPaging();
+        if (!Ui.motionEnabled() || Math.abs(pageOffset - target) < 1f) {
+            setPageOffset(target);
+            if (clearAtEnd) clearPageMotion();
+            return;
+        }
+        pageMotion = ValueAnimator.ofFloat(pageOffset, target).setDuration(Ui.MOTION_SHORT);
+        pageMotion.setInterpolator(Ui.EASING);
+        pageMotion.addUpdateListener(animation -> {
+            setPageOffset((float) animation.getAnimatedValue());
+            if (clearAtEnd && animation.getAnimatedFraction() == 1f) {
+                waiting = false;
+                sidePreview = null;
+                sideDirection = 0;
+            }
+        });
+        pageMotion.start();
+    }
+
     private void settle() {
-        animate().translationX(0).alpha(1f).setDuration(Ui.motionEnabled() ? Ui.MOTION_SHORT : 0).setInterpolator(Ui.EASING).start();
+        if (sideDirection == 0 && adjacentPreview != null && pageOffset != 0f) {
+            sideDirection = pageOffset < 0f ? 1 : -1;
+            sidePreview = adjacentPreview.apply(sideDirection);
+        }
+        movePage(0f, true);
     }
-    void waitForPage(int direction) {
-        animate().cancel();
-        if (direction == 0 || getDrawable() == null || !Ui.motionEnabled()) { settle(); return; }
-        float distance = Math.max(Math.abs(getTranslationX()), Ui.dp(getContext(), 16));
-        animate().translationX(-direction * distance).alpha(.92f).setDuration(Ui.MOTION_SHORT).setInterpolator(Ui.EASING).start();
+
+    void waitForPage(int direction) { waitForPage(direction, null); }
+
+    void waitForPage(int direction, Bitmap preview) {
+        if (waiting && sidePreview != null && Math.abs(pageOffset) > getWidth() * .45f) {
+            setImageBitmap(sidePreview);
+            setPageOffset(0);
+        }
+        clearPageMotion();
+        animate().cancel(); setAlpha(1f);
+        if (!Ui.motionEnabled() || direction == 0 || getDrawable() == null || preview == null || zoomFactor() > 1.05f) {
+            movePage(0f, true);
+            return;
+        }
+        waiting = true;
+        sidePreview = preview;
+        sideDirection = direction;
+        movePage(-direction * getWidth(), false);
     }
-    void presentPage(int direction, boolean first) {
-        animate().cancel();
-        if (touching) { setAlpha(1f); return; }
-        if (Ui.motionEnabled()) {
-            setTranslationX(direction * Ui.dp(getContext(), 28));
-            setAlpha(first ? .82f : .94f);
-            settle();
-        } else { setTranslationX(0f); setAlpha(1f); }
+
+    void presentPage(int direction, boolean first, Bitmap outgoing) {
+        boolean continued = waiting && sideDirection == direction;
+        float offset = continued ? pageOffset + direction * getWidth() : direction * Ui.dp(getContext(), 22);
+        clearPageMotion();
+        if (touching || !Ui.motionEnabled()) { setPageOffset(0f); setAlpha(1f); return; }
+        if (continued) {
+            sidePreview = outgoing;
+            sideDirection = -direction;
+        } else if (first || direction != 0) {
+            animate().cancel(); setAlpha(first ? .82f : .95f);
+            animate().alpha(1f).setDuration(Ui.MOTION_SHORT).setInterpolator(Ui.EASING).start();
+        }
+        setPageOffset(offset);
+        movePage(0f, true);
     }
 }

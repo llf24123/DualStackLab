@@ -2,11 +2,16 @@ package com.dualstack.lab;
 
 import android.content.Context;
 import android.content.Intent;
+import android.app.AlertDialog;
 import android.graphics.Bitmap;
+import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.PixelCopy;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowInsets;
 import android.widget.VideoView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -21,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
@@ -45,7 +51,189 @@ public class MediaPlaybackInstrumentedTest {
         try { assertPlayback(FileStore.archiveNode(FileStore.local(archive), "nested/video.mp4", false, 0, 0)); }
         finally { archive.delete(); }
     }
-    private static void assertPlayback(FileStore.Node source) throws Exception {
+
+    @Test public void fullscreenDoesNotRecreatePlayerAndRestoresPausedSpeedSelection() throws Exception {
+        File video = motionVideo();
+        try (var screen = ActivityScenario.<PreviewActivity>launch(videoIntent(video))) {
+            await(screen, activity -> player(activity) != null && player(activity).isPlaying(), "Video never started");
+            clickControl(screen, "play");
+            await(screen, activity -> !player(activity).isPlaying(), "Pause did not take effect");
+            screen.onActivity(activity -> {
+                assertEquals(View.GONE, value(activity, "status", View.class).getVisibility());
+                assertEquals(View.VISIBLE, value(activity, "toolbar", View.class).getVisibility());
+            });
+            chooseRate(screen, "3×", 8);
+            VideoView[] original = new VideoView[1];
+            MediaPlayer[] originalEngine = new MediaPlayer[1];
+            int position = position(screen);
+            screen.onActivity(activity -> {
+                original[0] = player(activity);
+                originalEngine[0] = value(controls(activity), "engine", MediaPlayer.class);
+                assertFalse("Changing speed started a paused video", original[0].isPlaying());
+            });
+            clickControl(screen, "fullscreen");
+            if (android.os.Build.VERSION.SDK_INT >= 30) await(screen, activity -> {
+                var insets = player(activity).getRootWindowInsets();
+                return insets != null && !insets.isVisible(WindowInsets.Type.statusBars())
+                        && !insets.isVisible(WindowInsets.Type.navigationBars());
+            }, "Fullscreen system bars stayed visible");
+            screen.onActivity(activity -> {
+                assertSame(original[0], player(activity));
+                assertSame(originalEngine[0], value(controls(activity), "engine", MediaPlayer.class));
+                assertEquals(position, original[0].getCurrentPosition(), 250);
+                assertEquals(View.GONE, value(activity, "toolbar", View.class).getVisibility());
+            });
+            screen.recreate();
+            assertPreparedAndPaused(screen);
+            screen.onActivity(activity -> {
+                assertEquals(View.GONE, value(activity, "toolbar", View.class).getVisibility());
+                assertEquals(3f, controls(activity).selectedSpeed(), .01f);
+                activity.getOnBackPressedDispatcher().onBackPressed();
+                assertFalse(player(activity).isPlaying());
+                assertEquals(View.VISIBLE, value(activity, "toolbar", View.class).getVisibility());
+                assertEquals(View.GONE, value(activity, "status", View.class).getVisibility());
+            });
+            clickControl(screen, "play");
+            await(screen, activity -> playbackSpeed(activity) == 3f, "Selected rate was not applied after starting");
+        } finally { video.delete(); }
+    }
+
+    @Test public void seekableDocumentPlaysWithoutStagingAndResumesAtSavedSpeed() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context app = instrumentation.getTargetContext();
+        var root = android.net.Uri.parse(BatchCopyInstrumentedTest.grantFixture(app).getString("uri"));
+        var seed = new android.os.Bundle();
+        seed.putString("name", "resume-preview.mp4");
+        try (var input = instrumentation.getContext().getAssets().open("video-rate-audio.mp4")) {
+            seed.putByteArray("bytes", input.readAllBytes());
+        }
+        var resolver = app.getContentResolver();
+        var provider = android.net.Uri.parse("content://" + CountingDocumentsProvider.AUTHORITY);
+        var uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(root,
+                resolver.call(provider, "seed", null, seed).getString("id"));
+        var intent = new Intent(app, PreviewActivity.class).putExtra("kind", "video");
+        new FileStore(app).document(uri).put(intent);
+        var device = androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+        try (var screen = ActivityScenario.<PreviewActivity>launch(intent)) {
+            await(screen, activity -> player(activity) != null && player(activity).isPlaying(), "Document did not play");
+            screen.onActivity(activity -> assertNull(value(activity, "file", File.class)));
+            chooseRate(screen, "1.5×", 4);
+            screen.onActivity(activity -> player(activity).seekTo(6800));
+            await(screen, activity -> player(activity).getCurrentPosition() >= 6700, "Seek did not complete");
+        }
+        try (var screen = ActivityScenario.<PreviewActivity>launch(intent)) {
+            var resume = androidx.test.uiautomator.By.text("继续播放");
+            assertTrue(device.wait(androidx.test.uiautomator.Until.hasObject(resume), 5000));
+            screen.onActivity(activity -> assertFalse(player(activity).isPlaying()));
+            screen.recreate();
+            var action = device.wait(androidx.test.uiautomator.Until.findObject(resume), 5000);
+            assertNotNull(action);
+            action.click();
+            await(screen, activity -> player(activity).isPlaying() && playbackSpeed(activity) == 1.5f
+                    && player(activity).getCurrentPosition() >= 6700, "Saved position and rate were not restored");
+        }
+        try (var screen = ActivityScenario.<PreviewActivity>launch(intent)) {
+            var restart = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("从头播放")), 5000);
+            assertNotNull(restart);
+            restart.click();
+            await(screen, activity -> player(activity).isPlaying() && playbackSpeed(activity) == 1f
+                    && player(activity).getCurrentPosition() < 3000, "Restart did not clear the saved position and rate");
+        }
+    }
+
+    @Test public void longPressBoostEndsOnReleaseAndCancellation() throws Exception {
+        File video = motionVideo();
+        try (var screen = ActivityScenario.<PreviewActivity>launch(videoIntent(video))) {
+            await(screen, activity -> player(activity) != null && player(activity).isPlaying(), "Video never started");
+            chooseRate(screen, "0.75×", 1);
+            await(screen, activity -> playbackSpeed(activity) == .75f, "Selected slow rate was not applied");
+            for (int end : new int[]{MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL}) {
+                if (end == MotionEvent.ACTION_CANCEL) clickControl(screen, "fullscreen");
+                long start = SystemClock.uptimeMillis();
+                dispatchVideoTouch(screen, start, MotionEvent.ACTION_DOWN);
+                await(screen, activity -> playbackSpeed(activity) == 3f, "Holding the video did not boost speed");
+                screen.onActivity(activity -> {
+                    var badge = value(controls(activity), "boost", android.widget.TextView.class);
+                    assertEquals(View.VISIBLE, badge.getVisibility());
+                    assertEquals("3× 倍速播放", badge.getText().toString());
+                });
+                dispatchVideoTouch(screen, start, end);
+                await(screen, activity -> playbackSpeed(activity) == .75f, "Ending the gesture did not restore the selected rate");
+                screen.onActivity(activity -> {
+                    assertTrue(player(activity).isPlaying());
+                    assertEquals(View.GONE, value(controls(activity), "boost", View.class).getVisibility());
+                });
+            }
+            screen.onActivity(activity -> {
+                assertEquals(View.GONE, controls(activity).getVisibility());
+                player(activity).performClick();
+                assertEquals(View.VISIBLE, controls(activity).getVisibility());
+            });
+        } finally { video.delete(); }
+    }
+
+    private static void dispatchVideoTouch(ActivityScenario<PreviewActivity> screen, long start, int action) {
+        screen.onActivity(activity -> {
+            VideoView video = player(activity);
+            MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                    video.getWidth() / 2f, video.getHeight() / 2f, 0);
+            try { assertTrue(video.dispatchTouchEvent(event)); } finally { event.recycle(); }
+        });
+    }
+
+    private static File motionVideo() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File video = File.createTempFile("video-controls-", ".mp4", app.getCacheDir());
+        try (var in = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("video-rate-audio.mp4");
+             var out = new FileOutputStream(video)) { FileStore.pump(in, out); }
+        return video;
+    }
+
+    private static Intent videoIntent(File video) {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Intent intent = new Intent(app, PreviewActivity.class).putExtra("kind", "video");
+        FileStore.local(video).put(intent);
+        return intent;
+    }
+
+    private static void clickControl(ActivityScenario<PreviewActivity> screen, String name) {
+        screen.onActivity(activity -> assertTrue(value(controls(activity), name, View.class).performClick()));
+    }
+
+    private static void chooseRate(ActivityScenario<PreviewActivity> screen, String label, int option) {
+        clickControl(screen, "speed");
+        screen.onActivity(activity -> {
+            var items = value(controls(activity), "speedMenu", AlertDialog.class).getListView();
+            assertEquals(label, items.getItemAtPosition(option));
+            assertTrue(items.performItemClick(null, option, items.getItemIdAtPosition(option)));
+        });
+    }
+
+    private static void await(ActivityScenario<PreviewActivity> screen, Predicate<PreviewActivity> condition, String message) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        AtomicBoolean result = new AtomicBoolean();
+        do {
+            screen.onActivity(activity -> result.set(condition.test(activity)));
+            if (result.get()) return;
+            Thread.sleep(30);
+        } while (SystemClock.uptimeMillis() < deadline);
+        fail(message);
+    }
+
+    private static float playbackSpeed(PreviewActivity activity) {
+        return value(controls(activity), "engine", MediaPlayer.class).getPlaybackParams().getSpeed();
+    }
+
+    private static VideoControls controls(PreviewActivity activity) { return value(activity, "videoControls", VideoControls.class); }
+
+    private static <T> T value(Object target, String name, Class<T> type) {
+        try {
+            var field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return type.cast(field.get(target));
+        } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+    }
+    static void assertPlayback(FileStore.Node source) throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         Intent intent = new Intent(app, PreviewActivity.class).putExtra("kind", "video");

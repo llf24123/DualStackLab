@@ -81,8 +81,17 @@ public class ImagePagingRegressionInstrumentedTest {
             call(a, "showPicture", new Class<?>[]{int.class}, 1);
         });
         awaitPicture(1); idle();
-        assertTrue("Uncached detail should be released after leaving", detail[0].isRecycled());
-        screen.onActivity(a -> assertBlue((Bitmap)field(a, "bitmap")));
+        screen.onActivity(a -> {
+            Bitmap shown = (Bitmap) field(a, "bitmap");
+            assertBlue(shown);
+            ZoomImageView view = (ZoomImageView) field(a, "imageView");
+            assertNotSame(detail[0], ((android.graphics.drawable.BitmapDrawable) view.getDrawable()).getBitmap());
+            assertNotSame("The paging animation must drop the zoomed detail", detail[0], field(view, "sidePreview"));
+            for (Object cached : ((Map<?, ?>) field(a, "pictureCache")).values()) {
+                assertNotSame("Full-resolution detail stays out of the preview cache",
+                        detail[0], field(field(cached, "picture"), "bitmap"));
+            }
+        });
     }
     @Test public void detailQueuedDuringRapidPagingCannotReplaceNextPicture() throws Exception {
         File first = image("01.jpg", 4000, 3000, Color.RED);

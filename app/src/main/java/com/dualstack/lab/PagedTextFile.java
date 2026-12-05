@@ -11,8 +11,10 @@ final class PagedTextFile {
     static Page read(File file, long start, Charset charset, byte[] bom, int pageSize) throws IOException {
         if (TextCodec.isStateful(charset)) throw new IOException("有状态编码须先连续转换为 UTF-8 分页副本");
         try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            long length = input.length();
+            if (start > 0 && start >= length) throw new EOFException("该分段已不存在，请核对原文件");
             input.seek(start);
-            byte[] data = new byte[(int) Math.min(pageSize, input.length() - start)];
+            byte[] data = new byte[(int) Math.min(pageSize, length - start)];
             input.readFully(data);
             int skip = start == 0 && data.length >= bom.length
                     && Arrays.equals(Arrays.copyOf(data, bom.length), bom) ? bom.length : 0;

@@ -26,9 +26,10 @@ final class DirectorySheet {
     private boolean showingBookmarks;
     /** TRUE while sliding open, FALSE while sliding closed, null when settled or following a finger. */
     private Boolean settling;
+    private float closeDragStart;
 
     DirectorySheet(Activity activity, DirectoryPlaces places, FileStore.Node current,
-                   Consumer<DirectoryPlaces.Entry> navigate) {
+                   Consumer<DirectoryPlaces.Entry> navigate, Runnable openPairs) {
         this.activity = activity; this.places = places; this.current = current; this.navigate = navigate;
         overlay = new FrameLayout(activity) {
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -45,8 +46,12 @@ final class DirectorySheet {
         overlay.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
         showingBookmarks = true;
         body = new SwipeLayout(activity, false, this::close);
-        body.setDragCallbacks(() -> { settling = null; body.animate().cancel(); scrim.animate().cancel(); },
-                this::position, commit -> settle(!commit));
+        body.setDragCallbacks(() -> {
+            settling = null;
+            body.animate().cancel();
+            scrim.animate().cancel();
+            closeDragStart = body.getTranslationY();
+        }, distance -> position(closeDragStart + distance), (commit, speed) -> settle(!commit, speed));
         body.setOrientation(LinearLayout.VERTICAL);
         if(styled){
             int corner=Ui.dp(activity,SettingsDesign.radius(22));
@@ -56,13 +61,19 @@ final class DirectorySheet {
             line.setBackground(Ui.background(Ui.blend(SettingsDesign.card(),Ui.MUTED,.45f),Ui.dp(activity,2)));
             grip.addView(line,new FrameLayout.LayoutParams(Ui.dp(activity,34),Ui.dp(activity,3),Gravity.CENTER));body.addView(grip,lp(-1,14));
         }else body.setBackgroundColor(Ui.SURFACE);
+        if(Ui.wallpaper())body.setBackground(PersonalWallpaper.wrap(activity,body.getBackground()));
         LinearLayout tabs = Ui.row(activity);
-        recent = Ui.text(activity, "最近", 17, Ui.MUTED); bookmarks = Ui.text(activity, "书签", 17, Ui.MUTED);
+        recent = Ui.chromeLabel(activity, "最近", 17, Ui.MUTED); bookmarks = Ui.chromeLabel(activity, "书签", 17, Ui.MUTED);
         recentLine = new View(activity); bookmarkLine = new View(activity);
         if(styled)tabs.setPadding(Ui.dp(activity,14),0,Ui.dp(activity,8),Ui.dp(activity,5));
         tabs.addView(tab(recent, recentLine, false), lp(88, styled?48:52));
         tabs.addView(tab(bookmarks, bookmarkLine, true), lp(88, styled?48:52));
         tabs.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1));
+        TextView pairs = Ui.chromeSingle(activity, "双窗组", 14, Ui.ACCENT);
+        pairs.setGravity(Gravity.CENTER); pairs.setContentDescription("双窗书签组"); pairs.setFocusable(true);
+        pairs.setBackground(SettingsDesign.ripple(activity, Color.TRANSPARENT, SettingsDesign.radius(16)));
+        pairs.setOnClickListener(v -> { close(); openPairs.run(); });
+        tabs.addView(pairs, lp(64, 52));
         tabs.addView(Ui.icon(activity, R.drawable.ic_more, "最近与书签菜单", Ui.MUTED, this::menu), lp(48, 52));
         body.addView(tabs, lp(-1, styled?56:52));
         FrameLayout frame = new FrameLayout(activity);
@@ -76,7 +87,7 @@ final class DirectorySheet {
             public View getView(int i, View convert, ViewGroup parent) {
                 Row row = convert == null ? new Row() : (Row) convert.getTag();
                 DirectoryPlaces.Entry entry = visible.get(i);
-                row.iconBinding.bind(FileIconTheme.kind(entry.path(),entry.directory(),FileIconTheme.EntryPoint.PLACES),false);
+                row.iconBinding.bind(FileIconTheme.kind(entry.path(),entry.directory()),false);
                 FileIconTheme.nameWeight(row.title,entry.directory());
                 row.title.setText(entry.label()); row.path.setText((SettingsBackup.needsGrant(activity, entry) ? "需重新授权 · " : "")
                         + (entry.directory() ? "" : "文件 · ") + entry.displayPath());
@@ -85,12 +96,14 @@ final class DirectorySheet {
             }
         };
         list.setAdapter(adapter); frame.addView(list, new FrameLayout.LayoutParams(-1, -1));
-        empty = Ui.text(activity, "", 14, Ui.MUTED); empty.setGravity(Gravity.CENTER);
+        empty = Ui.chromeLabel(activity, "", 14, Ui.MUTED); empty.setGravity(Gravity.CENTER);
         frame.addView(empty, new FrameLayout.LayoutParams(-1, -1)); list.setEmptyView(empty);
         body.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
         body.addView(Ui.line(activity));
         LinearLayout footer = Ui.row(activity); footer.setGravity(Gravity.CENTER);
-        if(styled)ThemeMaterial.paint(footer,ThemeMaterial.Surface.FOOTER);
+        if(Ui.personal.bookmark()) footer.setBackgroundColor(Color.TRANSPARENT);
+        else if(styled)ThemeMaterial.paint(footer,ThemeMaterial.Surface.FOOTER);
+        else footer.setBackgroundColor(Ui.SURFACE);
         footer.addView(Ui.icon(activity, R.drawable.ic_chevron_down, "收起最近与书签", styled?Ui.ACCENT:Ui.MUTED, this::close), lp(64, 52));
         body.addView(footer, lp(-1, 52));
         body.setClipToPadding(false); body.setClipChildren(false);
@@ -180,16 +193,36 @@ final class DirectorySheet {
         scrim.setAlpha(1f - body.getTranslationY() / Math.max(1, dialogHeight));
     }
     void drag(float distance) { position(dialogHeight - distance); }
-    void finishDrag(boolean commit) { settle(commit); }
+    void finishDrag(boolean commit, float speed) { settle(commit, speed); }
     /** Every close path slides the panel out first; dismiss() stays immediate for teardown. */
     void close() { if (isShowing() && !Boolean.FALSE.equals(settling)) settle(false); }
-    private void settle(boolean open) {
+    private void settle(boolean open) { settle(open, 0f); }
+
+    private void settle(boolean open, float speed) {
         body.animate().cancel(); scrim.animate().cancel();
+        if(!Ui.motionEnabled()){
+            settling=null;
+            position(open?0:dialogHeight);
+            if(!open)dismiss();
+            return;
+        }
         settling = open;
-        body.animate().translationY(open ? 0 : dialogHeight).setDuration(Ui.motionEnabled() ? Ui.MOTION_PANEL : 0)
+        float end = open ? 0 : dialogHeight;
+        float distance = Math.abs(end - body.getTranslationY());
+        if (distance < 1f) {
+            position(end);
+            settling = null;
+            if (!open) dismiss();
+            return;
+        }
+        float fraction = distance / Math.max(1, dialogHeight);
+        long duration = Math.round(Ui.MOTION_PANEL * Math.sqrt(fraction));
+        if (speed > 0f) duration = Math.min(duration, Math.round(1600f * distance / speed));
+        duration = Math.max(75, Math.min(Ui.MOTION_PANEL, duration));
+        body.animate().translationY(end).setDuration(duration)
                 .setInterpolator(Ui.EASING)
                 .withEndAction(() -> { settling = null; if (!open) dismiss(); }).start();
-        scrim.animate().alpha(open ? 1 : 0).setDuration(Ui.motionEnabled() ? Ui.MOTION_PANEL : 0).setInterpolator(Ui.EASING).start();
+        scrim.animate().alpha(open ? 1 : 0).setDuration(duration).setInterpolator(Ui.EASING).start();
     }
     void dismiss() {
         settling = null;
@@ -209,15 +242,15 @@ final class DirectorySheet {
         View tab=(View)label.getParent();tab.setSelected(checked);
         if(android.os.Build.VERSION.SDK_INT>=30)tab.setStateDescription(checked?"已选中":"未选中");
         if(Ui.material==ThemeMaterial.CLASSIC){line.setBackgroundColor(checked?0xff4b9ece:Color.TRANSPARENT);return;}
-        line.setVisibility(View.GONE);label.setTextColor(checked?Ui.ACCENT:Ui.MUTED);
+        line.setVisibility(View.GONE);Ui.chromeText(label,checked?Ui.ACCENT:Ui.MUTED);
         android.graphics.drawable.GradientDrawable fill=checked?Ui.material.card(activity,Ui.TINT,SettingsDesign.radius(18)):Ui.background(Color.TRANSPARENT,0);
         tab.setBackground(fill);tab.setForeground(SettingsDesign.ripple(activity,Color.TRANSPARENT,SettingsDesign.radius(18)));
     }
     private void update() {
         visible.clear(); visible.addAll(places.entries(showingBookmarks)); adapter.notifyDataSetChanged();
         empty.setText(showingBookmarks ? "暂无书签" : "暂无最近目录");
-        recent.setTextColor(showingBookmarks ? Ui.MUTED : Ui.TEXT);
-        bookmarks.setTextColor(showingBookmarks ? Ui.TEXT : Ui.MUTED);
+        Ui.chromeText(recent,showingBookmarks ? Ui.MUTED : Ui.TEXT);
+        Ui.chromeText(bookmarks,showingBookmarks ? Ui.TEXT : Ui.MUTED);
         recent.setTypeface(null, showingBookmarks ? android.graphics.Typeface.NORMAL : android.graphics.Typeface.BOLD);
         bookmarks.setTypeface(null, showingBookmarks ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
         markTab(recent,recentLine,!showingBookmarks);markTab(bookmarks,bookmarkLine,showingBookmarks);
@@ -225,7 +258,10 @@ final class DirectorySheet {
     private void menu() {
         MaterialDialogs.builder(activity).setItems(new String[]{"添加当前目录到书签", "清空最近目录", "清空书签"},
                 (d, which) -> {
-                    if (which == 0) { places.bookmark(DirectoryPlaces.Entry.from(current)); showingBookmarks = true; update(); }
+                    if (which == 0) {
+                        if(RemoteMount.isRemote(current)){Tasks.toast(activity,"请在网络存储中保存服务器");return;}
+                        places.bookmark(DirectoryPlaces.Entry.from(current)); showingBookmarks = true; update();
+                    }
                     else MaterialDialogs.builder(activity).setTitle(which == 1 ? "清空最近目录？" : "清空全部书签？")
                             .setNegativeButton("取消", null).setPositiveButton("清空", (a, b) -> {
                                 places.clear(which == 2); update();
@@ -260,7 +296,7 @@ final class DirectorySheet {
     }
     private final class Row {
         final LinearLayout row = Ui.row(activity);
-        final TextView title = Ui.single(activity, "", 16, Ui.TEXT), path = Ui.single(activity, "", 11, Ui.MUTED);
+        final TextView title = Ui.chromeSingle(activity, "", 16, Ui.TEXT), path = Ui.chromeSingle(activity, "", 11, Ui.MUTED);
         final ImageView icon = Ui.image(activity, R.drawable.ic_folder, Color.WHITE);
         final FileIconTheme.Binding iconBinding = new FileIconTheme.Binding(icon,new android.graphics.drawable.GradientDrawable(),7,4);
         Row() {
@@ -283,7 +319,8 @@ final class DirectorySheet {
         boolean persistentInsets;
         private Runnable dragStart;
         private Consumer<Float> dragProgress;
-        private Consumer<Boolean> dragEnd;
+        private java.util.function.BiConsumer<Boolean, Float> dragEnd;
+        private VelocityTracker velocity;
         java.util.function.BooleanSupplier canSwipe = () -> true;
         SwipeLayout(android.content.Context context, boolean upward, Runnable action) {
             super(context); this.upward = upward; this.action = action;
@@ -291,12 +328,37 @@ final class DirectorySheet {
             setFocusable(true); setOnClickListener(v -> action.run());
             slop = ViewConfiguration.get(context).getScaledTouchSlop();
         }
-        void setDragCallbacks(Runnable start, Consumer<Float> progress, Consumer<Boolean> end) {
+        void setDragCallbacks(Runnable start, Consumer<Float> progress, java.util.function.BiConsumer<Boolean, Float> end) {
             dragStart = start; dragProgress = progress; dragEnd = end;
         }
         float startFraction() { int[] location = new int[2]; getLocationOnScreen(location); return getWidth() == 0 ? 0 : (x - location[0]) / getWidth(); }
         @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
             return persistentInsets ? insets : super.onApplyWindowInsets(insets);
+        }
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                clearVelocity();
+                velocity = VelocityTracker.obtain();
+            }
+            if (velocity != null) {
+                MotionEvent absolute = MotionEvent.obtain(event);
+                absolute.offsetLocation(event.getRawX() - event.getX(), event.getRawY() - event.getY());
+                velocity.addMovement(absolute);
+                absolute.recycle();
+            }
+            try { return super.dispatchTouchEvent(event); }
+            finally {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                        || action == MotionEvent.ACTION_POINTER_DOWN) clearVelocity();
+            }
+        }
+        private void clearVelocity() {
+            if (velocity != null) { velocity.recycle(); velocity = null; }
+        }
+        @Override protected void onDetachedFromWindow() {
+            clearVelocity();
+            super.onDetachedFromWindow();
         }
         private void begin(MotionEvent event) {
             // A tap must not freeze an opening animation; a real drag cancels it through dragStart.
@@ -335,10 +397,20 @@ final class DirectorySheet {
             }
             if (type == MotionEvent.ACTION_UP || type == MotionEvent.ACTION_CANCEL || type == MotionEvent.ACTION_POINTER_DOWN) {
                 float distance = Math.max(0, upward ? y - event.getRawY() : event.getRawY() - y);
-                boolean commit = type == MotionEvent.ACTION_UP && distance >= Ui.dp(getContext(), 48);
+                float speed = 0f;
+                if (type == MotionEvent.ACTION_UP && velocity != null) {
+                    velocity.computeCurrentVelocity(1000);
+                    float vertical = velocity.getYVelocity();
+                    if (Math.abs(vertical) > Math.abs(velocity.getXVelocity()) * 1.5f)
+                        speed = upward ? -vertical : vertical;
+                }
+                int flick = Ui.dp(getContext(), 780);
+                boolean commit = type == MotionEvent.ACTION_UP && speed > -flick
+                        && (distance >= Ui.dp(getContext(), 48)
+                            || distance >= Math.max(slop, Ui.dp(getContext(), 18)) && speed >= flick);
                 swiping = false;
                 getParent().requestDisallowInterceptTouchEvent(false);
-                if (dragEnd != null) dragEnd.accept(commit);
+                if (dragEnd != null) dragEnd.accept(commit, commit ? Math.max(0f, speed) : Math.max(0f, -speed));
                 else if (commit) action.run();
                 else animate().translationY(0).setDuration(Ui.motionEnabled() ? Ui.MOTION_PANEL : 0).setInterpolator(Ui.EASING).start();
             }

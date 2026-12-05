@@ -179,12 +179,17 @@ final class SafRecovery {
         write(context, node, content, null);
     }
     static synchronized void write(Context context, FileStore.Node node, File content, String expectedFingerprint) throws IOException {
+        write(context, node, content, expectedFingerprint, null);
+    }
+    static synchronized void write(Context context, FileStore.Node node, File content, String expectedFingerprint,
+                                   ArchiveOps.ArchiveGuard destination) throws IOException {
         if (node.uri == null || node.directory || node.container != null)
             throw new IOException("SAF 恢复写入只接受普通文档");
         Digest payload = digestFile(content);
         if (!enabled(context)) {
             try {
                 checkRevision(context, node, expectedFingerprint);
+                if (destination != null) destination.verify();
                 writeAndVerify(context, node.uri, content, payload);
             } catch (RuntimeException error) { throw new IOException("SAF 保存失败：" + error.getMessage(), error); }
             return;
@@ -206,6 +211,13 @@ final class SafRecovery {
         }
         catch (IOException | RuntimeException error) {
             throw new IOException("写入前恢复元数据持久化失败，未打开来源写入。\n备份保留：" + record.backup, error);
+        }
+        if (destination != null) {
+            try { destination.verify(); }
+            catch (IOException | RuntimeException error) {
+                cleanupVerified(record);
+                throw error;
+            }
         }
         try {
             writeAndVerify(context, record.uri, content, payload);

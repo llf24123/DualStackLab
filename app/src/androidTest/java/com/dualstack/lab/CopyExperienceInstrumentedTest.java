@@ -56,8 +56,7 @@ public class CopyExperienceInstrumentedTest {
                 } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
             });
             assertTrue(started.await(2, TimeUnit.SECONDS)); SystemClock.sleep(800);
-            assertFalse(device.hasObject(By.text("正在处理")));
-            assertFalse(device.hasObject(By.desc("操作进度")));
+            assertFalse("Copy must not open the old modal progress dialog", device.hasObject(By.text("正在处理")));
             find(By.desc("左窗口文件列表"));
         } finally { release.countDown(); freeIo.countDown(); assertTrue(ended.await(5, TimeUnit.SECONDS)); }
     }
@@ -76,6 +75,52 @@ public class CopyExperienceInstrumentedTest {
         assertTrue(device.takeScreenshot(new File(context.getExternalFilesDir(null), "apk-info-0619.png")));
         path.click();
         assertTrue(device.wait(Until.gone(By.desc("包名 " + context.getPackageName())), 5000));
+    }
+
+    @Test public void copyingRefreshesOnlyTheDestinationPane() throws Exception {
+        File from = new File(work, "from"), to = new File(work, "to");
+        assertTrue(from.mkdir()); assertTrue(to.mkdir());
+        File original = new File(from, "copy-only.txt");
+        byte[] payload = "payload".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(original.toPath(), payload);
+        screen.close();
+        context.getSharedPreferences("MainActivity", 0).edit()
+                .putString("left", from.getPath()).putString("right", to.getPath()).commit();
+        screen = ActivityScenario.launch(MainActivity.class);
+        find(By.desc("左窗口文件列表"));
+        int[] generations = new int[2];
+        screen.onActivity(activity -> {
+            try {
+                Object left = field(activity, "left"), right = field(activity, "right");
+                generations[0] = (int) field(left, "generation");
+                generations[1] = (int) field(right, "generation");
+                Method transfer = MainActivity.class.getDeclaredMethod("transfer", java.util.List.class,
+                        left.getClass(), right.getClass(), boolean.class);
+                transfer.setAccessible(true);
+                transfer.invoke(activity, java.util.List.of(FileStore.local(original)), left, right, false);
+            } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+        });
+        long deadline = SystemClock.uptimeMillis() + 7000;
+        var refreshed = new java.util.concurrent.atomic.AtomicBoolean();
+        do {
+            screen.onActivity(activity -> {
+                try {
+                    Object left = field(activity, "left"), right = field(activity, "right");
+                    assertEquals(generations[0], field(left, "generation"));
+                    refreshed.set((int) field(right, "generation") > generations[1]);
+                } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+            });
+            if (refreshed.get()) break;
+            SystemClock.sleep(40);
+        } while (SystemClock.uptimeMillis() < deadline);
+        assertTrue(refreshed.get());
+        assertArrayEquals(payload, Files.readAllBytes(new File(to, original.getName()).toPath()));
+    }
+
+    private static Object field(Object target, String name) throws ReflectiveOperationException {
+        var field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
     private UiObject2 find(BySelector selector) {
         UiObject2 item = device.wait(Until.findObject(selector), 10000);

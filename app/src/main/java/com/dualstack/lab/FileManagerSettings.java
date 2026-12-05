@@ -8,8 +8,20 @@ import android.widget.*;
 import java.io.*;
 
 final class FileManagerSettings {
+    static final String WORKSPACE_ENABLED = "workspace-enabled";
     static android.content.SharedPreferences prefs(Context context) { return context.getSharedPreferences("file-manager",0); }
     static File workspace(Context context) { return new File(prefs(context).getString("workspace",new File(Environment.getExternalStorageDirectory(),"DualStackLab").getPath())); }
+    static boolean workspaceEnabled(Context context) { return prefs(context).getBoolean(WORKSPACE_ENABLED, true); }
+    static File openWorkspace(Context context, String subdirectory) throws IOException {
+        File directory = workspace(context);
+        return ensureWorkspaceDirectory(context, subdirectory == null ? directory : new File(directory, subdirectory));
+    }
+    private static File ensureWorkspaceDirectory(Context context, File directory) throws IOException {
+        if (!workspaceEnabled(context)) throw new IOException("公共数据目录已关闭");
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
+            throw new IOException("无法创建公共数据目录，请在设置中选择可写目录");
+        return directory;
+    }
     static void root(Activity activity) {
         root(activity, false);
     }
@@ -27,14 +39,21 @@ final class FileManagerSettings {
             prefs(activity).edit().putBoolean("root",enabled.isChecked()).putString("su",value).apply();RootShell.configure(value);RootAccess.setAutomatic(enabled.isChecked());dialog.dismiss();Tasks.toast(activity,"ROOT 设置已生效");
         }));dialog.show();
     }
-    static void chooseWorkspace(Activity activity) {
+    static void chooseWorkspace(Activity activity, Runnable changed) {
         EditText path=Ui.input(activity,"公共数据目录");path.setText(workspace(activity).getPath());
-        AlertDialog dialog=MaterialDialogs.builder(activity).setTitle("公共数据目录").setMessage("导出的配置、语法文件、安装包可放在这里，卸载后仍保留。更改路径不会移动已有文件。")
+        AlertDialog dialog=MaterialDialogs.builder(activity).setTitle("公共数据目录").setMessage("可存放导出与备份文件。关闭期间只保存路径。已有文件会保留在原处。")
                 .setView(path).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{File file=new File(path.getText().toString().trim());if(!file.isAbsolute()){path.setError("请输入绝对路径");return;}
-            dialog.getButton(-1).setEnabled(false);Tasks.run(activity,()->{File target=file.getCanonicalFile();if(!target.isDirectory()&&!target.mkdirs())throw new IOException("无法创建目录");
-                File probe=File.createTempFile(".dualstack-check-",".tmp",target);java.nio.file.Files.delete(probe.toPath());return target;
-            },target->{prefs(activity).edit().putString("workspace",target.getPath()).apply();dialog.dismiss();Tasks.toast(activity,"公共数据目录已更新");},error->{dialog.getButton(-1).setEnabled(true);path.setError(error.getMessage());});
+            dialog.getButton(-1).setEnabled(false);Tasks.run(activity,()->{
+                File target=file.getCanonicalFile();
+                if(target.exists()&&!target.isDirectory())throw new IOException("所选路径是文件，请填写目录路径");
+                if(workspaceEnabled(activity)) {
+                    ensureWorkspaceDirectory(activity,target);
+                    File probe=File.createTempFile(".dualstack-check-",".tmp",target);
+                    java.nio.file.Files.delete(probe.toPath());
+                }
+                return target;
+            },target->{prefs(activity).edit().putString("workspace",target.getPath()).apply();dialog.dismiss();changed.run();Tasks.toast(activity,"公共数据目录已更新");},error->{dialog.getButton(-1).setEnabled(true);path.setError(error.getMessage());});
         }));dialog.show();
     }
     static void gesture(Activity activity,Runnable changed) {

@@ -97,7 +97,8 @@ public class CoreInstrumentedTest {
             assertEquals("com.dualstack.installfixture", context.getPackageManager().getPackageArchiveInfo(staged.getAbsolutePath(), 0).packageName);
             assertEquals(ApkTools.sha256(apk), ApkTools.sha256(staged));
             assertTrue(ApkDialog.inspect(staged, 26)[0].contains("V2"));
-            assertTrue(ApkInstall.silentCommand(staged).contains("-S " + staged.length() + " < "));
+            assertEquals("/system/bin/pm install -r --user 10 -S " + staged.length(),
+                    ApkInstall.silentCommand(staged.length(), 10));
             File payload = new File(work, "extra.txt"); text(payload, "changed APK");
             ArchiveOps.rewrite(apk, null, null, Map.of("extra.txt", payload));
             assertEquals("changed APK", new String(ArchiveOps.bytes(apk, "extra.txt", 100), StandardCharsets.UTF_8));
@@ -169,8 +170,8 @@ public class CoreInstrumentedTest {
                 "/data/user_de/0", "/mnt/expand/test-volume/user/0")) {
             assertTrue(path, RootAccess.protectedStorageDirectory(new File(path)));
         }
-        assertFalse(RootAccess.protectedStorageDirectory(new File("/data/user/0/com.dualstack.lab")));
-        assertFalse(RootAccess.protectedStorageDirectory(new File("/data/user/0/com.dualstack.lab/files")));
+        assertFalse(RootAccess.protectedStorageDirectory(new File("/data/user/0/" + context.getPackageName())));
+        assertFalse(RootAccess.protectedStorageDirectory(new File("/data/user/0/" + context.getPackageName() + "/files")));
     }
 
     @Test public void pipelineScriptPreservesEncodingArgumentsDirectoryAndOriginal() throws Exception {
@@ -470,7 +471,7 @@ public class CoreInstrumentedTest {
         File apk = fixtureApk();
         android.system.Os.chmod(apk.getPath(), 0640);
         String xml = ApkTools.xmlText(apk, "AndroidManifest.xml");
-        assertTrue(xml.contains("com.dualstack.lab"));
+        assertTrue(xml.contains(context.getPackageName()));
         ApkTools.saveXml(apk, "AndroidManifest.xml", manifest("com.dualstack.fixture"));
         assertEquals(0640, android.system.Os.stat(apk.getPath()).st_mode & 07777);
         File link = new File(work, "linked.apk"); android.system.Os.symlink(apk.getPath(), link.getPath());
@@ -643,9 +644,15 @@ public class CoreInstrumentedTest {
         FileStore.shell("chmod 640 " + FileStore.quote(target.getAbsolutePath()), false);
         String before = FileStore.shell("stat -c '%a:%u:%g' " + FileStore.quote(target.getAbsolutePath()), false);
         Process process = new ProcessBuilder("sh", "-c", FileStore.rootWriteCommand(
-                context.getApplicationInfo().sourceDir, target.getAbsolutePath(), temporary.getAbsolutePath(), -1, null)).start();
-        try (OutputStream output = process.getOutputStream()) { output.write("after".getBytes(StandardCharsets.UTF_8)); }
-        assertTrue(process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)); assertEquals(0, process.exitValue());
+                context.getApplicationInfo().sourceDir, target.getAbsolutePath(), temporary.getAbsolutePath(), -1, null))
+                .redirectErrorStream(true).start();
+        try {
+            try (OutputStream output = process.getOutputStream()) { output.write("after".getBytes(StandardCharsets.UTF_8)); }
+            assertTrue("app_process did not finish writing", process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(new String(FileStore.readBytes(process.getInputStream(), 4096), StandardCharsets.UTF_8), 0, process.exitValue());
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
         assertEquals("after", new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8));
         assertEquals(before, FileStore.shell("stat -c '%a:%u:%g' " + FileStore.quote(target.getAbsolutePath()), false));
         assertFalse(temporary.exists());

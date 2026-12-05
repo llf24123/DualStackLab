@@ -111,11 +111,16 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Inform the attached pty of the new size and reflow or initialize the emulator. */
     public void updateSize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
+        updateSize(columns, rows, cellWidthPixels, cellHeightPixels, null);
+    }
+
+    /** When supplied, anchor carries an old column and row and receives the reflowed row. */
+    public void updateSize(int columns, int rows, int cellWidthPixels, int cellHeightPixels, int[] anchor) {
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
             JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels);
-            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
+            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels, anchor);
         }
     }
 

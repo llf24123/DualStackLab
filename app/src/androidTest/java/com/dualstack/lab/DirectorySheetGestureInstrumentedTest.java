@@ -36,6 +36,23 @@ public class DirectorySheetGestureInstrumentedTest {
         context.getSharedPreferences("MainActivity", 0).edit().clear().commit();
     }
 
+    @Test public void disabledMotionClosesOverlayAndRestoresPhotoInSameFrame() throws Exception {
+        var prefs=FileManagerSettings.prefs(context);
+        boolean previous=prefs.getBoolean("animations",true);
+        prefs.edit().putBoolean("animations",false).commit();
+        try(var scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(activity->{
+                assertFalse(Ui.motionEnabled());
+                var sheet=new DirectorySheet(activity,new DirectoryPlaces(activity),FileStore.local(work),entry->{},()->{});
+                sheet.show();
+                var overlay=find(activity.getWindow().getDecorView(),"最近与书签面板");
+                assertNotNull(overlay);assertEquals(0f,panelBody(overlay).getTranslationY(),0f);
+                sheet.close();assertFalse(sheet.isShowing());
+                var photo=new ZoomImageView(activity);photo.setAlpha(.8f);
+                photo.waitForPage(0);assertEquals(0f,photo.pageOffset(),0f);assertEquals(1f,photo.getAlpha(),0f);
+            });
+        }finally{prefs.edit().putBoolean("animations",previous).commit();Ui.configure(context);}
+    }
     @Test public void panelFollowsFingerBeforeReleaseAndSnapsOnRelease() throws Exception {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
@@ -86,6 +103,28 @@ public class DirectorySheetGestureInstrumentedTest {
             SystemClock.sleep(350);
             scenario.onActivity(activity -> assertNull("Short drag must not leave a panel",
                     find(activity.getWindow().getDecorView(), "最近与书签面板")));
+        }
+    }
+
+    @Test public void quickShortFlickOpensPanel() {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+            assertNotNull(device.wait(Until.findObject(By.desc("底部操作栏")), 10000));
+            scenario.onActivity(activity -> {
+                View bar = find(activity.getWindow().getDecorView(), "底部操作栏");
+                int x = bar.getWidth() / 2, y = bar.getHeight() / 2;
+                long down = SystemClock.uptimeMillis();
+                for (int step = 0; step <= 4; step++) {
+                    int action = step == 0 ? MotionEvent.ACTION_DOWN
+                            : step == 4 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+                    MotionEvent event = MotionEvent.obtain(down, down + step * 8, action,
+                            x, y - Ui.dp(activity, step * 8), 0);
+                    try { bar.dispatchTouchEvent(event); } finally { event.recycle(); }
+                }
+            });
+            assertNotNull(device.wait(Until.findObject(By.desc("最近与书签面板")), 5000));
+            SystemClock.sleep(260);
+            scenario.onActivity(a -> assertEquals(0f, panelBody(find(a.getWindow().getDecorView(), "最近与书签面板")).getTranslationY(), .1f));
         }
     }
 

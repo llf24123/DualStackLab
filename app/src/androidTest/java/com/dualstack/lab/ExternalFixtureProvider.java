@@ -32,7 +32,12 @@ public class ExternalFixtureProvider extends ContentProvider {
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] arguments, String order) {
         MatrixCursor cursor = new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-        cursor.addRow(new Object[]{"/image".equals(uri.getPath()) ? "provider.png" : "provider.zip", null});
+        String name = switch (uri.getPath()) {
+            case "/image" -> "provider.png";
+            case "/qualified" -> "文档/公开版.zip";
+            default -> "provider.zip";
+        };
+        cursor.addRow(new Object[]{name, null});
         return cursor;
     }
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {

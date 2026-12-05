@@ -136,6 +136,11 @@ public class TerminalPrivilegeInstrumentedTest {
         } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
 
+    private static File activityLog(TerminalActivity activity) {
+        TerminalOutput log = (TerminalOutput) field(activity, "outputLog");
+        return log == null ? null : log.file();
+    }
+
     private record State(boolean root, boolean preparing, boolean pipe, ExecutableFile.Prepared prepared,
                          TerminalSession session, File pidFile, File outputLog, String text) {}
 
@@ -145,7 +150,7 @@ public class TerminalPrivilegeInstrumentedTest {
             result[0] = new State((Boolean) field(activity, "useRoot"), (Boolean) field(activity, "preparing"),
                     (Boolean) field(activity, "pipe"), (ExecutableFile.Prepared) field(activity, "prepared"),
                     (TerminalSession) field(activity, "session"), (File) field(activity, "pidFile"),
-                    (File) field(activity, "outputLog"), activity.terminalText());
+                    activityLog(activity), activity.terminalText());
         });
         State state = result[0];
         if (state.prepared != null) stagedDirectories.add(state.prepared.file().getParentFile());
@@ -317,6 +322,13 @@ public class TerminalPrivilegeInstrumentedTest {
         readMode();
         assertProbeUid(android.os.Process.myUid());
         finishInput();
+        File transcript = state().outputLog;
+        String[] id = {null};
+        scenario.onActivity(activity -> id[0] = (String) field(activity, "sessionId"));
+        closeTerminal();
+        assertTrue(transcript.isFile());
+        TerminalSessions.forgetFinished(id[0]);
+        await("Clearing the finished session must delete its transcript", () -> !transcript.exists());
         assertArrayEquals(original, Files.readAllBytes(source.toPath()));
     }
 

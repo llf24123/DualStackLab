@@ -16,6 +16,9 @@ public class FileCompareActivity extends LabActivity {
     static void choose(Activity activity, FileStore.Node left, FileStore.Node right) {
         if (left.directory && right.directory) { activity.startActivity(new Intent(activity, DirectoryCompareActivity.class).putExtra("left",left.key()).putExtra("right",right.key())); return; }
         List<String> labels=new ArrayList<>(List.of("文本对比")), modes=new ArrayList<>(List.of("text"));
+        if (PreviewActivity.isImageName(left.name) && PreviewActivity.isImageName(right.name)) {
+            activity.startActivity(new Intent(activity, ImageCompareActivity.class).putExtra("left",left.key()).putExtra("right",right.key())); return;
+        }
         String a=left.name.toLowerCase(Locale.ROOT),b=right.name.toLowerCase(Locale.ROOT);
         if(a.matches(".*\\.(apk|zip|jar|apks)")&&b.matches(".*\\.(apk|zip|jar|apks)")){labels.add("APK / ZIP 对比");modes.add("zip");}
         if(a.matches(".*\\.(apk|dex)")&&b.matches(".*\\.(apk|dex)")){labels.add("DEX 对比");modes.add("dex");}
@@ -100,7 +103,7 @@ public class FileCompareActivity extends LabActivity {
     }
     private void openDetail(FileComparison.Difference item){
         detailSwapped=false;
-        run(()->{leftText=comparison.content(item.left());rightText=comparison.content(item.right());rows=TextDiff.compare(leftText,rightText,spaces,caseInsensitive,cancelled::get);detailName=item.name();},()->{names.setText(detailName);show();});
+        run(()->{leftText=comparison.content(item.left(),0);rightText=comparison.content(item.right(),1);rows=TextDiff.compare(leftText,rightText,spaces,caseInsensitive,cancelled::get);detailName=item.name();},()->{names.setText(detailName);show();});
     }
     private void difference(boolean forward){
         if(busy||leftText==null||visible.isEmpty())return;int at=list.getFirstVisiblePosition(),step=forward?1:-1;
@@ -154,6 +157,10 @@ public class FileCompareActivity extends LabActivity {
         if(comparison==null)return;
         List<String> options=new ArrayList<>();List<Runnable> actions=new ArrayList<>();
         options.add("重新对比");actions.add(this::load);
+        if ("zip".equals(mode) && comparison.differences.stream().anyMatch(d->d.right()!=null)) {
+            options.add("提取右侧变更为 ZIP"); actions.add(()->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"变更文件.zip"),24));
+        }
         options.add("导出差异");actions.add(()->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"DualStackLab-diff.txt"),20));
         if(leftText!=null){
             options.add(spaces?"保留空白差异":"忽略空白差异");actions.add(()->{spaces=!spaces;recompare();});
@@ -177,6 +184,14 @@ public class FileCompareActivity extends LabActivity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(request==21){load();return;}
+        if(request==24 && result==RESULT_OK && data!=null && data.getData()!=null) {
+            run("正在导出变更文件…",()->{
+                if(comparison==null || comparison.zipSources.size()!=2) throw new IOException("请在对比完成后重新导出");
+                try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){
+                    if(out==null)throw new IOException("无法写入变更包");comparison.exportChanged(out);
+                }
+            },()->status.setText("已导出右侧变更文件"));return;
+        }
         if (request == 22 && result == RESULT_OK && data != null && data.getData() != null) {
             prepareThreeWay(data.getData());
             return;

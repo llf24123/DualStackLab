@@ -20,6 +20,8 @@ public interface TerminalViewClient {
      * Callback function on scale events according to {@link ScaleGestureDetector#getScaleFactor()}.
      */
     float onScale(float scale);
+    default float onScale(float scale, float focusX, float focusY) { return onScale(scale); }
+    default void onScaleEnd() {}
 
 
 

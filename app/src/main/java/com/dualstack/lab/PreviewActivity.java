@@ -10,7 +10,9 @@ import android.graphics.drawable.Drawable;
 import androidx.exifinterface.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.WebView;
@@ -24,8 +26,19 @@ public class PreviewActivity extends LabActivity {
     private FileStore.Node source;
     private File file;
     private VideoView player;
+    private MediaController audioControls;
+    private FrameLayout videoStage;
+    private VideoControls videoControls;
+    private boolean videoFullscreen;
+    private float videoSpeed = 1f;
     private boolean activityResumed, mediaPrepared, resumeVideoOnResume = true;
     private int mediaPosition;
+    private PlaybackHistory playbackHistory;
+    private String historyKey;
+    private boolean resumeChoicePending;
+    private android.app.AlertDialog mediaResumeDialog;
+    private Tasks.Progress mediaLoading;
+    private android.os.CancellationSignal mediaSignal;
     private WebView web;
     private TextView status;
     private LinearLayout body;
@@ -58,12 +71,11 @@ public class PreviewActivity extends LabActivity {
     private final Map<String, Thumbnail> thumbnailCache = new HashMap<>();
     private static final class Thumbnail {
         final ImageView view;
-        Bitmap bitmap; // Owned and released only on the UI thread.
+        Bitmap bitmap; // Updated only on the UI thread.
         volatile String version;
         Thumbnail(ImageView view) { this.view = view; }
         void release() {
             version = null; view.setImageDrawable(null);
-            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
             bitmap = null;
         }
     }
@@ -79,6 +91,9 @@ public class PreviewActivity extends LabActivity {
         if (saved != null) {
             mediaPosition = saved.getInt("mediaPosition", 0);
             resumeVideoOnResume = saved.getBoolean("mediaPlaying", true);
+            videoFullscreen = saved.getBoolean("videoFullscreen");
+            videoSpeed = saved.getFloat("videoSpeed", 1f);
+            resumeChoicePending = saved.getBoolean("resumeChoicePending");
         }
         body = Ui.column(this);
         toolbar = Ui.toolbar(this, getIntent().getStringExtra("name") == null ? "预览" : getIntent().getStringExtra("name"), this::finish);
@@ -87,6 +102,7 @@ public class PreviewActivity extends LabActivity {
         body.addView(status); Ui.install(this, body);
         String kind = getIntent().getStringExtra("kind");
         if ("image".equals(kind)) { images(saved); return; }
+        if (!"html".equals(kind) && !"svg".equals(kind)) { loadMedia("audio".equals(kind), saved == null); return; }
         Tasks.run(this, () -> {
             FileStore.Node node = store.fromIntent(getIntent());
             File content = store.materialize(node);
@@ -97,11 +113,121 @@ public class PreviewActivity extends LabActivity {
             return new Source(node, content);
         }, result -> {
             if (result == null) return;
-            if ("html".equals(kind) || "svg".equals(kind)) document(kind);
-            else media("audio".equals(kind));
+            document(kind);
         }, error -> status.setText("无法预览：" + error.getMessage()));
     }
     private record Source(FileStore.Node node, File file) {}
+    private record MediaSource(Uri uri, String historyKey) {}
+
+    private void loadMedia(boolean audio, boolean firstOpen) {
+        if (audio) resumeChoicePending = false;
+        Tasks.Progress progress = new Tasks.Progress();
+        var signal = new android.os.CancellationSignal();
+        mediaLoading = progress;
+        mediaSignal = signal;
+        var meter = new OperationProgressView(this);
+        body.addView(meter);
+        meter.bind(progress, this::stopMediaLoading);
+        if (!audio) playbackHistory = new PlaybackHistory(this);
+        Tasks.run(this, () -> progress.run(() -> {
+            FileStore.Node node = store.fromIntent(getIntent());
+            Tasks.Progress.check();
+            String key = audio ? null : mediaHistoryKey(node);
+            Tasks.Progress.budget("复制媒体预览", node.size > 0 ? node.size : -1);
+            Tasks.Progress.step(node.name);
+            File staged = null;
+            Uri uri;
+            if (node.container == null && node.uri != null && !RemoteMount.owns(node.uri)) {
+                try (var descriptor = getContentResolver().openAssetFileDescriptor(node.uri, "r", signal)) {
+                    if (descriptor == null) throw new IOException("无法打开媒体");
+                    Tasks.Progress.check();
+                    if (seekable(descriptor.getFileDescriptor())) uri = node.uri;
+                    else {
+                        try (InputStream input = descriptor.createInputStream();
+                             var abort = FileStore.abortRead(input)) {
+                            staged = stageMedia(input);
+                        }
+                        uri = Uri.fromFile(staged);
+                    }
+                } catch (IOException | RuntimeException error) {
+                    if (staged != null) release(node, staged);
+                    throw error;
+                }
+            } else {
+                staged = store.materializePreview(node, signal);
+                uri = Uri.fromFile(staged);
+            }
+            synchronized (this) {
+                if (destroyed || progress.cancelled.get()) {
+                    if (staged != null) release(node, staged);
+                    throw new Tasks.CancelledException();
+                }
+                source = node;
+                file = staged;
+            }
+            return new MediaSource(uri, key);
+        }), result -> {
+            meter.clear();
+            body.removeView(meter);
+            mediaLoading = null;
+            mediaSignal = null;
+            historyKey = result.historyKey;
+            if (!audio && firstOpen) resumeChoicePending = playbackHistory.get(historyKey) != null;
+            media(audio, result.uri);
+        }, error -> {
+            meter.clear();
+            body.removeView(meter);
+            mediaLoading = null;
+            mediaSignal = null;
+            status.setText(progress.cancelled.get() ? "已停止读取媒体" : "无法预览：" + error.getMessage());
+        });
+    }
+
+    private String mediaHistoryKey(FileStore.Node node) {
+        FileStore.Node outer = node;
+        while (outer.container != null) outer = outer.container;
+        if (outer.uri != null)
+            return outer.modified <= 0 ? null : PlaybackHistory.key(node, outer.size + ":" + outer.modified);
+        try {
+            if (outer.file != null && outer.file.canRead()) {
+                var stat = android.system.Os.stat(outer.path());
+                String version = FileStore.statIdentity(stat);
+                if (android.os.Build.VERSION.SDK_INT >= 27)
+                    version += ":" + stat.st_mtim.tv_nsec + ":" + stat.st_ctime + ":" + stat.st_ctim.tv_nsec;
+                return PlaybackHistory.key(node, version);
+            }
+            return PlaybackHistory.key(node, store.identity(outer));
+        } catch (IOException | android.system.ErrnoException | RuntimeException unavailable) { return null; }
+    }
+
+    private static boolean seekable(FileDescriptor descriptor) {
+        try {
+            android.system.Os.lseek(descriptor, 0, android.system.OsConstants.SEEK_CUR);
+            return true;
+        } catch (android.system.ErrnoException error) { return false; }
+    }
+
+    private File stageMedia(InputStream input) throws IOException {
+        File staged = File.createTempFile("media-preview-", ".tmp", getCacheDir());
+        try {
+            try (OutputStream output = new FileOutputStream(staged)) { FileStore.pump(input, output); }
+            return staged;
+        } catch (IOException | RuntimeException error) {
+            if (!staged.delete()) android.util.Log.w("PreviewActivity", "媒体预览缓存清理失败");
+            throw error;
+        }
+    }
+
+    private void stopMediaLoading() {
+        Tasks.Progress progress = mediaLoading;
+        if (progress == null || progress.finished) return;
+        progress.cancelled.set(true);
+        var signal = mediaSignal;
+        Tasks.CONTROL.execute(() -> {
+            progress.abortActive();
+            signal.cancel();
+        });
+    }
     static boolean isImageName(String name) { return MediaKind.of(name) == MediaKind.IMAGE; }
     private void images(Bundle saved) {
         pictureWorker = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
@@ -109,6 +235,7 @@ public class PreviewActivity extends LabActivity {
         imageView.setOnPageChangeListener(this::changePicture);
         imageView.setOnZoomListener(this::loadPictureDetail);
         imageView.setCanChangePageListener(this::canChangePicture);
+        imageView.setAdjacentPreview(delta -> canChangePicture(delta) ? pagePreview(pictures.get(pictureIndex + delta)) : null);
         imageView.setOnSingleTapListener(() -> {
             setPictureFullscreen(!immersive);
         });
@@ -158,8 +285,10 @@ public class PreviewActivity extends LabActivity {
             try {
                 String parentKey = getIntent().getStringExtra("imageParentKey");
                 FileStore.Node parent = parentKey == null ? store.parent(selected) : store.fromKey(parentKey);
+                String filter = getIntent().getStringExtra("imageFilter");
+                FileNameFilter match = FileNameFilter.compile(filter == null ? "" : filter, getIntent().getBooleanExtra("imageRegex", false));
                 if (parent != null) for (FileStore.Node child : store.list(parent)) {
-                    if (!child.directory && isImageName(child.name)
+                    if (!child.directory && isImageName(child.name) && match.matches(child.name)
                             && (getIntent().getBooleanExtra("imageShowHidden", true) || !child.name.startsWith(".") || child.key().equals(selected.key())))
                         siblings.add(child);
                 }
@@ -190,17 +319,29 @@ public class PreviewActivity extends LabActivity {
         status.setVisibility(value ? View.GONE : View.VISIBLE);
         imageControls.setVisibility(value ? View.GONE : View.VISIBLE);
         thumbnailStrip.setVisibility(!value && thumbnails ? View.VISIBLE : View.GONE);
+        setPreviewSystemBars(value);
+    }
+    private void setPreviewSystemBars(boolean fullscreen) {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
                 controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                if (value) controller.hide(WindowInsets.Type.systemBars()); else controller.show(WindowInsets.Type.systemBars());
+                if (fullscreen) controller.hide(WindowInsets.Type.systemBars()); else controller.show(WindowInsets.Type.systemBars());
             }
-        } else getWindow().getDecorView().setSystemUiVisibility(value
+        } else getWindow().getDecorView().setSystemUiVisibility(fullscreen
                 ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 : Ui.dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
-    @Override protected void handleBack() { if (imageView != null && immersive) setPictureFullscreen(false); else super.handleBack(); }
+    @Override protected void handleBack() {
+        if (videoControls != null && videoFullscreen) setVideoFullscreen(false);
+        else if (imageView != null && immersive) setPictureFullscreen(false);
+        else super.handleBack();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && videoControls != null && videoFullscreen) setPreviewSystemBars(true);
+    }
     private boolean canChangePicture(int delta) {
         int index = pictureIndex + delta;
         return pictureIndex >= 0 && index >= 0 && index < pictures.size();
@@ -215,6 +356,17 @@ public class PreviewActivity extends LabActivity {
     }
     private String position() { return (pictureIndex + 1) + " / " + (galleryLoading ? "…" : pictures.size()); }
     private boolean currentPicture(int token) { return !destroyed && !isFinishing() && token == pictureGeneration; }
+    private Bitmap pagePreview(FileStore.Node node) {
+        String notification = ":notification:" + pictureSourceChanges.get();
+        synchronized (pictureCacheLock) {
+            CachedPicture cached = pictureCache.get(node.key());
+            if (cached != null && cached.version.endsWith(notification)) return cached.picture.bitmap;
+        }
+        Thumbnail thumbnail = thumbnailCache.get(node.key());
+        return thumbnail != null && thumbnail.version != null && thumbnail.version.endsWith(notification)
+                ? thumbnail.bitmap : null;
+    }
+
     private void showPicture(int index) {
         int direction = pictureIndex < 0 ? 0 : Integer.compare(index, pictureIndex);
         if (direction != 0) pagingDirection = direction;
@@ -231,7 +383,7 @@ public class PreviewActivity extends LabActivity {
         backgroundPictures.clear();
         if (pictureWorker instanceof ThreadPoolExecutor pool) pool.purge();
         title.setText(source.name); status.setText(position() + " · 读取中…"); updateNavigation();
-        imageView.waitForPage(direction);
+        imageView.waitForPage(direction, direction == 0 ? null : pagePreview(source));
         FileStore.Node selected = source;
         pictureJob = pictureWorker.submit(() -> {
             File content = null;
@@ -253,27 +405,26 @@ public class PreviewActivity extends LabActivity {
                     if (loaded.bitmap != null && loaded.bitmap != cached && !loaded.bitmap.isRecycled()) loaded.bitmap.recycle();
                     return;
                 }
-                List<Bitmap> evicted = new ArrayList<>();
                 synchronized (pictureCacheLock) {
                     if (destroyed) {
                         if (loaded.bitmap != null && loaded.bitmap != cached && !loaded.bitmap.isRecycled()) loaded.bitmap.recycle();
                         return;
                     }
-                    if (loaded.bitmap != null) cachePictureLocked(selected.key(), new CachedPicture(version, loaded), evicted, false);
+                    if (loaded.bitmap != null) cachePictureLocked(selected.key(), new CachedPicture(version, loaded), false);
                 }
-                for (Bitmap old : evicted) if (!old.isRecycled()) old.recycle();
                 Picture result = loaded;
                 File animationContent = result.animated == null ? null : content;
                 if (animationContent != null) content = null;
                 runOnUiThread(() -> {
                     if (!currentPicture(token)) {
-                        recycleIfUnused(result.bitmap);
                         if (animationContent != null) Tasks.IO.execute(() -> release(selected, animationContent));
                         return;
                     }
                     displayedPicture = result; displayedVersion = version;
-                    Bitmap previous;
-                    synchronized (pictureCacheLock) { previous = bitmap; bitmap = result.bitmap; }
+                    synchronized (pictureCacheLock) { bitmap = result.bitmap; }
+                    Bitmap outgoing = imageView.zoomFactor() <= 1.05f
+                            && imageView.getDrawable() instanceof android.graphics.drawable.BitmapDrawable drawable
+                            ? drawable.getBitmap() : null;
                     File oldAnimationFile = animationFile; FileStore.Node oldAnimationSource = animationSource;
                     animationFile = animationContent; animationSource = selected;
                     boolean first = imageView.getDrawable() == null;
@@ -284,9 +435,8 @@ public class PreviewActivity extends LabActivity {
                         imageView.setLayerType(result.animated instanceof GifDrawable ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_NONE, null);
                         if (result.animated instanceof Animatable animated) animated.start();
                     } else { imageView.setLayerType(View.LAYER_TYPE_NONE, null); imageView.setImageBitmap(result.bitmap); }
-                    imageView.presentPage(direction, first);
+                    imageView.presentPage(direction, first, outgoing);
                     if (oldAnimationFile != null) Tasks.IO.execute(() -> release(oldAnimationSource, oldAnimationFile));
-                    recycleIfUnused(previous);
                     String dimensions = result.dimensions;
                     if (dimensions.isEmpty() && result.bitmap != null) dimensions = result.bitmap.getWidth() + " × " + result.bitmap.getHeight();
                     status.setText(position() + " · " + dimensions + " · " + FileStore.size(result.bytes));
@@ -298,13 +448,11 @@ public class PreviewActivity extends LabActivity {
                     Drawable stale = imageView.getDrawable();
                     if (stale instanceof Animatable animation) animation.stop();
                     imageView.setImageDrawable(null); imageView.setLayerType(View.LAYER_TYPE_NONE, null);
-                    Bitmap previous;
-                    synchronized (pictureCacheLock) { previous = bitmap; bitmap = null; }
-                    recycleIfUnused(previous);
+                    synchronized (pictureCacheLock) { bitmap = null; }
                     File oldAnimation = animationFile; FileStore.Node oldSource = animationSource;
                     animationFile = null; animationSource = null;
                     if (oldAnimation != null) Tasks.IO.execute(() -> release(oldSource, oldAnimation));
-                    imageView.presentPage(0, false);
+                    imageView.presentPage(0, false, null);
                     status.setText(position() + " · 无法预览：" + error.getMessage());
                     loadThumbnails(token);
                 } });
@@ -333,11 +481,9 @@ public class PreviewActivity extends LabActivity {
                     if (!currentPicture(token) || imageView.zoomFactor() <= 1.05f) {
                         result.recycle(); if (currentPicture(token)) detailGeneration = -1; return;
                     }
-                    Bitmap old;
-                    synchronized (pictureCacheLock) { old = bitmap; bitmap = result; }
+                    synchronized (pictureCacheLock) { bitmap = result; }
                     displayedPicture = detailed;
                     imageView.replaceWithDetail(result);
-                    recycleIfUnused(old);
                 });
             } catch (IOException | RuntimeException ignored) {
                 // The fitted preview stays usable if the optional detail read fails.
@@ -352,8 +498,9 @@ public class PreviewActivity extends LabActivity {
         return decodePicture(content, name, false);
     }
     private static Picture decodePicture(File content, String name, boolean detail) throws IOException {
-        long decodeBudget = detail ? Math.min(48L << 20, Runtime.getRuntime().maxMemory() / 4)
+        long decodeBudget = detail ? Math.max(2L << 20, Math.min(96L << 20, DecoderMemory.available() / 4))
                 : Math.min(12L << 20, PICTURE_CACHE_BUDGET / 3);
+        int maxEdge = detail && decodeBudget > (48L << 20) ? 8192 : 4096;
         try {
             Tasks.Progress.check();
             String lower = name.toLowerCase(Locale.ROOT);
@@ -370,7 +517,7 @@ public class PreviewActivity extends LabActivity {
                             decoder.setMutableRequired(false);
                             int width = info.getSize().getWidth(), height = info.getSize().getHeight();
                             original[0] = width; original[1] = height;
-                            double scale = Math.min(1d, Math.min(4096d / Math.max(width, height),
+                            double scale = Math.min(1d, Math.min((double) maxEdge / Math.max(width, height),
                                     Math.sqrt(decodeBudget / (4d * width * height))));
                             decoder.setTargetSize(Math.max(1, (int) (width * scale)), Math.max(1, (int) (height * scale)));
                         });
@@ -389,7 +536,7 @@ public class PreviewActivity extends LabActivity {
             int originalWidth = options.outWidth, originalHeight = options.outHeight;
             options.inJustDecodeBounds = false; options.inSampleSize = 1;
             // Fit previews must leave room for both neighbours. Larger detail is decoded only on zoom.
-            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 4096
+            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > maxEdge
                     || (long) (options.outWidth / options.inSampleSize) * (options.outHeight / options.inSampleSize) * 4 > decodeBudget)
                 options.inSampleSize *= 2;
             Bitmap image = BitmapFactory.decodeFile(content.getAbsolutePath(), options);
@@ -410,7 +557,7 @@ public class PreviewActivity extends LabActivity {
         try { return new ExifInterface(file).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL); }
         catch (IOException ignored) { return ExifInterface.ORIENTATION_NORMAL; }
     }
-    private static Bitmap orientBitmap(Bitmap image, int orientation) {
+    static Bitmap orientBitmap(Bitmap image, int orientation) {
         Matrix transform = new Matrix();
         switch (orientation) {
             case ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> transform.setScale(-1, 1);
@@ -427,11 +574,14 @@ public class PreviewActivity extends LabActivity {
         return result;
     }
     private static Bitmap decodeThumbnail(File file) throws IOException {
+        return decodeThumbnail(file, 128);
+    }
+    static Bitmap decodeThumbnail(File file, int longestEdge) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options(); options.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getPath(), options);
         if (options.outWidth <= 0 || options.outHeight <= 0) throw new IOException("文件不是可识别图片");
         options.inJustDecodeBounds = false; options.inSampleSize = 1;
-        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 128) options.inSampleSize *= 2;
+        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > longestEdge) options.inSampleSize *= 2;
         Bitmap image = BitmapFactory.decodeFile(file.getPath(), options);
         return image == null ? null : orientBitmap(image, imageOrientation(file));
     }
@@ -464,7 +614,6 @@ public class PreviewActivity extends LabActivity {
             Bitmap image = cached.picture.bitmap;
             if (cached.version.equals(version) && !image.isRecycled()) return cached;
             pictureCache.remove(key); pictureCacheBytes -= image.getAllocationByteCount();
-            if (image != bitmap && !image.isRecycled()) image.recycle();
             return null;
         }
     }
@@ -482,8 +631,6 @@ public class PreviewActivity extends LabActivity {
         if (!changed && galleryReads != null) return;
         closeGalleryReads();
         synchronized (pictureCacheLock) {
-            for (CachedPicture cached : pictureCache.values())
-                if (cached.picture.bitmap != bitmap && !cached.picture.bitmap.isRecycled()) cached.picture.bitmap.recycle();
             pictureCache.clear(); pictureCacheBytes = 0;
         }
         if (outer.file == null || !outer.file.isFile() || !outer.file.canRead())
@@ -510,15 +657,15 @@ public class PreviewActivity extends LabActivity {
         catch (SecurityException ignored) { pictureObserver = null; }
     }
     private static final long PICTURE_CACHE_BUDGET = Math.max(12L << 20,
-            Math.min(48L << 20, Runtime.getRuntime().maxMemory() / 5));
+            Math.min(96L << 20, Runtime.getRuntime().maxMemory() / 8));
     private long pictureCacheBytes;
-    private void cachePictureLocked(String key, CachedPicture entry, List<Bitmap> evicted, boolean prefetch) {
+    // A page transition or the render thread can still hold an evicted bitmap.
+    private void cachePictureLocked(String key, CachedPicture entry, boolean prefetch) {
         Bitmap candidate = entry.picture.bitmap;
         CachedPicture previous = pictureCache.remove(key);
         Bitmap replaced = previous == null ? null : previous.picture.bitmap;
         if (replaced != null) {
             pictureCacheBytes -= replaced.getAllocationByteCount();
-            if (replaced != candidate && replaced != bitmap) evicted.add(replaced);
         }
         int size = candidate.getAllocationByteCount();
         long budget = PICTURE_CACHE_BUDGET - (prefetch && bitmap != null && !cachedBitmap(bitmap)
@@ -534,7 +681,6 @@ public class PreviewActivity extends LabActivity {
             }
             if (eldest == null) return;
             pictureCacheBytes -= eldest.getAllocationByteCount();
-            if (eldest != candidate && eldest != bitmap) evicted.add(eldest);
         }
         pictureCache.put(key, entry); pictureCacheBytes += size;
     }
@@ -566,27 +712,19 @@ public class PreviewActivity extends LabActivity {
             Picture loaded = decodePicture(content, candidate.name);
             decoded = loaded.bitmap;
             if (decoded == null || !version.equals(pictureVersion(candidate))) return;
-            List<Bitmap> evicted = new ArrayList<>();
             synchronized (pictureCacheLock) {
                 if (!usefulPrefetch(token, candidate) || destroyed || pictureCache.containsKey(candidate.key())) return;
                 long visible = bitmap == null ? 0 : bitmap.getAllocationByteCount();
                 if (visible + decoded.getAllocationByteCount() > PICTURE_CACHE_BUDGET) return;
-                cachePictureLocked(candidate.key(), new CachedPicture(version, loaded), evicted, true);
+                cachePictureLocked(candidate.key(), new CachedPicture(version, loaded), true);
                 if (cachedBitmap(decoded)) decoded = null;
             }
-            for (Bitmap old : evicted) if (!old.isRecycled()) old.recycle();
+            imageView.postInvalidateOnAnimation();
         } catch (IOException | RuntimeException ignored) {
             // Prefetch is opportunistic; selecting the image still reports the actual read error.
         } finally {
             if (decoded != null && !decoded.isRecycled()) decoded.recycle();
             if (content != null) release(candidate, content);
-        }
-    }
-    private void recycleIfUnused(Bitmap candidate) {
-        if (candidate == null) return;
-        synchronized (pictureCacheLock) {
-            if (candidate == bitmap || cachedBitmap(candidate)) return;
-            if (!candidate.isRecycled()) candidate.recycle();
         }
     }
     private void loadThumbnails(int token) {
@@ -642,9 +780,7 @@ public class PreviewActivity extends LabActivity {
                     Bitmap result = decoded; decoded = null;
                     runOnUiThread(() -> {
                         if (!currentPicture(token) || !thumbnails || thumb.getParent() != thumbnailItems) { result.recycle(); return; }
-                        Bitmap old = thumbnail.bitmap;
                         thumbnail.bitmap = result; thumb.setImageBitmap(result); thumbnail.version = version;
-                        if (old != null && !old.isRecycled()) old.recycle();
                     });
                 } catch (IOException | RuntimeException ignored) { }
                 finally {
@@ -676,36 +812,127 @@ public class PreviewActivity extends LabActivity {
             } else web.loadDataWithBaseURL(null, text, "text/html", "UTF-8", null);
         }, error -> status.setText("无法预览：" + error.getMessage()));
     }
-    private void media(boolean audio) {
+    private void media(boolean audio, Uri uri) {
         FrameLayout stage = new FrameLayout(this); stage.setBackgroundColor(Color.BLACK);
         player = new VideoView(this); player.setContentDescription(audio ? "音频播放器" : "视频播放器");
         // SurfaceView needs its transparent window hole; a View background would cover decoded frames.
-        stage.addView(player, new FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER));
+        stage.addView(player, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         body.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
-        MediaController controls = new MediaController(this); controls.setAnchorView(player); player.setMediaController(controls);
+        audioControls = audio ? new MediaController(this) : null;
+        if (audioControls != null) {
+            audioControls.setAnchorView(player);
+            player.setMediaController(audioControls);
+        } else {
+            videoStage = stage;
+            videoControls = new VideoControls(this, stage, player, videoSpeed, () -> setVideoFullscreen(!videoFullscreen));
+            status.setVisibility(View.GONE);
+            setVideoFullscreen(videoFullscreen);
+            videoControls.setActive(activityResumed);
+        }
         player.setOnPreparedListener(media -> {
-            mediaPrepared = true; status.setText(source.name); controls.show(0);
+            mediaPrepared = true;
+            if (audioControls != null) {
+                status.setText(source.name);
+                if (activityResumed) audioControls.show(0);
+            }
+            else videoControls.prepared(media);
+            if (resumeChoicePending && (!activityResumed || offerVideoResume())) return;
             if (mediaPosition > 0) player.seekTo(mediaPosition);
-            if (activityResumed && resumeVideoOnResume) player.start();
+            if (activityResumed && resumeVideoOnResume) startMedia();
         });
-        player.setOnCompletionListener(media -> { resumeVideoOnResume = false; mediaPosition = 0; });
+        player.setOnCompletionListener(media -> {
+            resumeVideoOnResume = false;
+            mediaPosition = 0;
+            if (videoControls != null) {
+                playbackHistory.clear(historyKey);
+                videoControls.completed();
+            }
+        });
         player.setOnErrorListener((media, what, extra) -> {
             mediaPrepared = false; resumeVideoOnResume = false;
+            if (videoControls != null) {
+                if (videoFullscreen) setVideoFullscreen(false);
+                videoControls.failed();
+            }
+            status.setVisibility(View.VISIBLE);
             status.setText("系统无法解码此媒体（" + what + ", " + extra + "）"); return true;
         });
-        player.setVideoURI(Uri.fromFile(file));
+        player.setVideoURI(uri);
     }
+
+    private boolean offerVideoResume() {
+        if (mediaResumeDialog != null) return true;
+        PlaybackHistory.Position saved = playbackHistory.get(historyKey);
+        int length = player.getDuration();
+        if (saved == null || saved.milliseconds() < 3000 || saved.milliseconds() >= length - 2000) {
+            resumeChoicePending = false;
+            resumeVideoOnResume = true;
+            playbackHistory.clear(historyKey);
+            return false;
+        }
+        resumeVideoOnResume = false;
+        String position = android.text.format.DateUtils.formatElapsedTime(saved.milliseconds() / 1000L);
+        mediaResumeDialog = MaterialDialogs.builder(this).setTitle("继续播放视频？")
+                .setMessage("上次播放到 " + position)
+                .setNegativeButton("从头播放", (d, w) -> chooseVideoStart(0, 1f))
+                .setPositiveButton("继续播放", (d, w) -> chooseVideoStart(saved.milliseconds(), saved.speed()))
+                .setOnCancelListener(d -> finish()).create();
+        mediaResumeDialog.setOnDismissListener(dialog -> mediaResumeDialog = null);
+        mediaResumeDialog.show();
+        return true;
+    }
+
+    private void chooseVideoStart(int position, float rate) {
+        resumeChoicePending = false;
+        if (position == 0) playbackHistory.clear(historyKey);
+        mediaPosition = position;
+        player.seekTo(position);
+        videoControls.selectSpeed(rate);
+        resumeVideoOnResume = true;
+        if (activityResumed) startMedia();
+    }
+
+    private void setVideoFullscreen(boolean value) {
+        videoFullscreen = value;
+        ViewGroup destination = value ? videoStage : body;
+        if (videoControls.getParent() != destination) {
+            if (videoControls.getParent() instanceof ViewGroup old) old.removeView(videoControls);
+            if (value) videoStage.addView(videoControls, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            else body.addView(videoControls, new LinearLayout.LayoutParams(-1, -2));
+        }
+        toolbar.setVisibility(value ? View.GONE : View.VISIBLE);
+        videoControls.setImmersive(value);
+        setPreviewSystemBars(value);
+    }
+
+    private void startMedia() {
+        player.start();
+        if (videoControls != null) videoControls.playbackChanged();
+    }
+
     @Override protected void onPause() {
         activityResumed = false;
+        if (videoControls != null) videoControls.setActive(false);
+        if (audioControls != null) audioControls.hide();
         if (player != null && mediaPrepared) {
-            resumeVideoOnResume = player.isPlaying(); mediaPosition = player.getCurrentPosition(); player.pause();
+            resumeVideoOnResume = player.isPlaying();
+            mediaPosition = player.getCurrentPosition();
+            if (videoControls != null && !resumeChoicePending && historyKey != null) {
+                if (mediaPosition >= 3000 && mediaPosition < player.getDuration() - 2000)
+                    playbackHistory.save(historyKey, mediaPosition, videoControls.selectedSpeed());
+                else if (mediaPosition >= player.getDuration() - 2000) playbackHistory.clear(historyKey);
+            }
+            player.pause();
         }
         super.onPause();
         if (imageView != null && imageView.getDrawable() instanceof Animatable animation) animation.stop();
     }
     @Override protected void onResume() {
         super.onResume(); activityResumed = true;
-        if (player != null && mediaPrepared && resumeVideoOnResume) player.start();
+        if (videoControls != null) videoControls.setActive(true);
+        if (audioControls != null && mediaPrepared) audioControls.show(0);
+        if (mediaPrepared && resumeChoicePending) offerVideoResume();
+        if (player != null && mediaPrepared && resumeVideoOnResume && !resumeChoicePending) startMedia();
         if (imageView != null && imageView.getDrawable() instanceof Animatable animation) animation.start();
     }
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -715,9 +942,25 @@ public class PreviewActivity extends LabActivity {
             out.putInt("mediaPosition", activityResumed && mediaPrepared ? player.getCurrentPosition() : mediaPosition);
             out.putBoolean("mediaPlaying", activityResumed && mediaPrepared ? player.isPlaying() : resumeVideoOnResume);
         }
+        out.putBoolean("videoFullscreen", videoFullscreen);
+        out.putBoolean("resumeChoicePending", resumeChoicePending || mediaLoading != null);
+        out.putFloat("videoSpeed", videoControls == null ? videoSpeed : videoControls.selectedSpeed());
+    }
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level < TRIM_MEMORY_RUNNING_LOW) return;
+        for (Future<?> job : prefetchJobs.values()) job.cancel(true);
+        prefetchJobs.clear();
+        synchronized (pictureCacheLock) {
+            // A decoded neighbour can already be queued for display on the UI thread.
+            pictureCache.clear();
+            pictureCacheBytes = 0;
+        }
     }
     @Override protected void onDestroy() {
         destroyed = true; pictureGeneration++;
+        stopMediaLoading();
+        if (mediaResumeDialog != null) mediaResumeDialog.dismiss();
         if (detailJob != null) detailJob.cancel(true);
         for (Future<?> job : prefetchJobs.values()) job.cancel(true);
         prefetchJobs.clear();
@@ -740,13 +983,11 @@ public class PreviewActivity extends LabActivity {
             animationFile = null; Tasks.IO.execute(() -> release(ownedSource, ownedAnimation));
         }
         synchronized (pictureCacheLock) {
-            Set<Bitmap> owned = Collections.newSetFromMap(new IdentityHashMap<>());
-            for (CachedPicture cached : pictureCache.values()) owned.add(cached.picture.bitmap);
-            if (bitmap != null) owned.add(bitmap);
             pictureCache.clear(); bitmap = null;
             pictureCacheBytes = 0;
-            for (Bitmap cached : owned) if (!cached.isRecycled()) cached.recycle();
         }
+        if (videoControls != null) videoControls.setActive(false);
+        if (audioControls != null) audioControls.hide();
         if (player != null) player.stopPlayback();
         if (imageView != null && imageView.getDrawable() instanceof Animatable animation) animation.stop();
         if (web != null) web.destroy();
