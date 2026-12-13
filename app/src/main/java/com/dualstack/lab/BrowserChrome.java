@@ -12,19 +12,20 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
-/** Lays the same working controls in the normal bars or above the panes as floating glass. */
+/** Lays out the browser panes and controls, including the floating frost header and dock. */
 @android.annotation.SuppressLint("ViewConstructor") // Created with its pane and toolbar, never inflated from XML.
 final class BrowserChrome extends FrameLayout {
-    interface Insets { void set(int top, int bottom); }
     private final Activity host;
-    private final LinearLayout panes, normal, path, permission, actions;
+    private final DualPaneLayout panes;
+    private final LinearLayout normal, path, permission, actions;
     private final FrameLayout header;
     private final TextView title, subtitle, status;
-    private final FrostBackdrop topSample, bottomSample;
+    private final FrostBackdrop topSample;
     private final View divider, leftEdge, rightEdge;
     private final int normalHeight;
-    private final Insets listInsets;
+    private final IntConsumer listTopInset;
     private View statusGuard;
     private InlineFilterBar filter;
     private OperationProgressView progress;
@@ -33,9 +34,9 @@ final class BrowserChrome extends FrameLayout {
     private int gap;
     private Consumer<Boolean> blurListener;
 
-    BrowserChrome(Activity a, LinearLayout panes, FrameLayout header, LinearLayout normal, LinearLayout path,
+    BrowserChrome(Activity a, DualPaneLayout panes, FrameLayout header, LinearLayout normal, LinearLayout path,
                   TextView title, TextView subtitle, LinearLayout permission, TextView status, LinearLayout actions,
-                  int normalHeight, Insets insets) {
+                  int normalHeight, IntConsumer listTopInset) {
         super(a);
         host = a;
         this.panes = panes;
@@ -48,19 +49,18 @@ final class BrowserChrome extends FrameLayout {
         this.status = status;
         this.actions = actions;
         this.normalHeight = normalHeight;
-        this.listInsets = insets;
+        this.listTopInset = listTopInset;
         setClipChildren(false);
         setClipToPadding(false);
         header.setClipChildren(false);
         header.setClipToPadding(false);
         normal.setClipChildren(false);
         normal.setClipToPadding(false);
-        topSample = new FrostBackdrop(a, panes, true);
-        bottomSample = new FrostBackdrop(a, panes, false);
+        topSample = new FrostBackdrop(a, panes);
         divider = Ui.line(a);
         leftEdge = new View(a);
         rightEdge = new View(a);
-        for (View v : new View[]{panes, topSample, bottomSample, leftEdge, rightEdge, header, permission, status, divider, actions})
+        for (View v : new View[]{panes, topSample, leftEdge, rightEdge, header, permission, status, divider, actions})
             addView(v, new LayoutParams(-1, -2));
         setOnApplyWindowInsetsListener((v, i) -> {
             int next = FileManagerSettings.gestureGap(a, i);
@@ -96,9 +96,12 @@ final class BrowserChrome extends FrameLayout {
         }
         int edgeH = showPaneEdge && !frost && perm == 0 ? dp(2) : 0;
         int top = frost && perm == 0 ? 0 : head + perm + edgeH;
-        int bottom = frost && msg == 0 && operation == 0 && basketHeight == 0 ? 0 : dock + b + msg + operation + basketHeight + (frost ? 0 : dp(1));
+        // Reserve the floating dock's space in the viewport so every row stays above it.
+        int bottom = dock + b + msg + operation + basketHeight + (frost ? dp(6) : dp(1));
         int gutter = frost ? Math.max(0, Math.min(dp(16), (w - 5 * dp(48) - dp(6)) / 2)) : 0;
-        listInsets.set(top == 0 && frost ? head : 0, bottom == 0 && frost ? dock + b + dp(6) : 0);
+        int listTop = top == 0 && frost ? head : 0;
+        listTopInset.accept(listTop);
+        panes.setShadowTopInset(listTop);
         measure(panes, w, h - top - bottom);
         measure(header, w, head);
         measure(permission, w, perm);
@@ -106,7 +109,6 @@ final class BrowserChrome extends FrameLayout {
         measure(actions, w - 2 * gutter, dock);
         measure(divider, w, dp(1));
         measure(topSample, w, head);
-        measure(bottomSample, w, dock);
         measure(leftEdge, w / 2, dp(2));
         measure(rightEdge, w - w / 2, dp(2));
     }
@@ -133,7 +135,6 @@ final class BrowserChrome extends FrameLayout {
         place(status, 0, aboveProgress - basketHeight - msg);
         place(divider, 0, dockY - dp(1));
         place(actions, (w - actions.getMeasuredWidth()) / 2, dockY);
-        place(bottomSample, 0, dockY);
         if (changed) refreshGlass();
     }
 
@@ -192,18 +193,13 @@ final class BrowserChrome extends FrameLayout {
         lift(actions, frost ? 7 : (Ui.material == ThemeMaterial.CLASSIC ? 0 : 4));
         for (int i = 0; i < actions.getChildCount(); i++) command(actions.getChildAt(i));
         topSample.setVisibility(frost && !topImage ? VISIBLE : GONE);
-        bottomSample.setVisibility(frost && !dockImage ? VISIBLE : GONE);
-        if (!frost) {
-            topSample.setBlurAllowed(false);
-            bottomSample.setBlurAllowed(false);
-        }
+        if (!frost) topSample.setBlurAllowed(false);
         divider.setVisibility(frost ? GONE : VISIBLE);
         leftEdge.setVisibility(showPaneEdge ? VISIBLE : GONE);
         rightEdge.setVisibility(showPaneEdge ? VISIBLE : GONE);
         leftEdge.setBackgroundColor(leftActive ? Ui.ACCENT : Ui.LINE);
         rightEdge.setBackgroundColor(leftActive ? Ui.LINE : Ui.ACCENT);
         filter(filter);
-        bottomSample.track(actions);
         observeCapability();
         requestLayout();
         refreshGlass();
@@ -218,10 +214,12 @@ final class BrowserChrome extends FrameLayout {
     }
 
     void active(boolean left) {
+        if (leftActive == left) return;
         leftActive = left;
+        panes.setShadowedPane(!left);
         if (showPaneEdge) {
-            Ui.fadeBackground(leftEdge, left ? Ui.ACCENT : Ui.LINE);
-            Ui.fadeBackground(rightEdge, left ? Ui.LINE : Ui.ACCENT);
+            Ui.fadePaneIndicator(leftEdge, left ? Ui.ACCENT : Ui.LINE);
+            Ui.fadePaneIndicator(rightEdge, left ? Ui.LINE : Ui.ACCENT);
         }
     }
 
@@ -263,22 +261,34 @@ final class BrowserChrome extends FrameLayout {
 
     void paneScrollState(boolean left, int state) {
         if (left) leftScrollState = state; else rightScrollState = state;
-        boolean moving = leftScrollState != 0 || rightScrollState != 0;
-        topSample.scrollState(moving);
-        bottomSample.scrollState(moving);
+        updateBackdropMotion();
     }
-    private int leftScrollState, rightScrollState;
 
-    void refreshGlass() { if (frost) { topSample.refresh(); bottomSample.refresh(); } }
+    void panePullMotion(boolean left, boolean moving) {
+        if (left) leftPulling = moving; else rightPulling = moving;
+        updateBackdropMotion();
+    }
+
+    private void updateBackdropMotion() {
+        boolean moving = leftPulling || rightPulling || leftScrollState != 0 || rightScrollState != 0;
+        topSample.scrollState(moving);
+    }
+
+    private int leftScrollState, rightScrollState;
+    private boolean leftPulling, rightPulling;
+
+    void refreshGlass() { if (frost) topSample.refresh(); }
 
     private void observeCapability() {
         if (!isAttachedToWindow() || Build.VERSION.SDK_INT < 31) {
-            if (frost) { topSample.setBlurAllowed(false); bottomSample.setBlurAllowed(false); }
+            if (frost) topSample.setBlurAllowed(false);
             return;
         }
         if (frost && !watching) {
             watching = true;
-            blurListener = on -> { if (watching && frost) { topSample.setBlurAllowed(on && !Ui.personal.top()); bottomSample.setBlurAllowed(on && !Ui.personal.dock()); } };
+            blurListener = on -> {
+                if (watching && frost) topSample.setBlurAllowed(on && !Ui.personal.top());
+            };
             Capability.listen(host, blurListener);
         } else if (frost && watching) {
             blurListener.accept(host.getSystemService(WindowManager.class).isCrossWindowBlurEnabled());

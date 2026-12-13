@@ -149,37 +149,149 @@ final class RemoteMount {
     FileStore.Node upload(FileStore store,FileStore.Node source,FileStore.Node parent,String name,FileStore.Node overwrite,String expected)throws IOException{
         return call(()->{
             var path=RemoteStorage.child(parent.uri.getPathSegments(),name);
-            if(overwrite==null){uploadTree(store,source,path,new HashSet<>(),0);return node(path,source.directory,source.size);}
-            if(expected==null||!expected.equals(identity(overwrite)))throw new IOException("远程目标已变化，请重新选择");
+            if (overwrite == null) {
+                if (source.directory) return uploadDirectory(store, source, path, false);
+                uploadFile(store, source, path);
+                return node(path, false, source.size);
+            }
+            // The backup is hashed immediately before publication. Avoid downloading
+            // the same file again both here and in the plan preflight.
+            if (expected == null) throw new IOException("缺少远程文件确认信息");
+            FileStore.Node current = stat(overwrite.uri);
+            if (current.directory || (current.size >= 0 && overwrite.size >= 0 && current.size != overwrite.size)
+                    || (current.modified > 0 && overwrite.modified > 0 && current.modified != overwrite.modified))
+                throw new IOException("远程目标已变化，请重新选择");
             List<String> stage=RemoteStorage.child(parent.uri.getPathSegments(),".upload-"+UUID.randomUUID());
             List<String> backup=RemoteStorage.child(parent.uri.getPathSegments(),".backup-"+UUID.randomUUID());
             boolean staged=false,backed=false,published=false;
             try {
-                uploadTree(store,source,stage,new HashSet<>(),0);staged=true;
+                uploadFile(store,source,stage);staged=true;
                 client.renameFile(path,backup);backed=true;
                 if(!expected.equals(identity(node(backup,false,overwrite.size))))throw new IOException("替换期间远程目标已变化");
                 client.renameFile(stage,path);published=true;staged=false;
                 client.deleteFile(backup);backed=false;return node(path,false,source.size);
             }catch(Exception failure){
-                if(backed&&!published)try{client.renameFile(backup,path);backed=false;}catch(Exception restore){failure.addSuppressed(restore);}
-                if(backed)throw new IOException("请核对目标；原文件备份位于 "+String.join("/",backup),failure);
+                // Cancellation belongs to the transfer, never to rollback. All clients
+                // must refuse a rename over a newly arrived file at the old path.
+                if (backed && !published) try {
+                    rollback(() -> client.renameFile(backup, path));
+                    backed = false;
+                } catch (IOException restore) { failure.addSuppressed(restore); }
+                boolean leftover = false;
+                if (staged) try { rollback(() -> client.deleteFile(stage)); }
+                catch (IOException cleanup) { failure.addSuppressed(cleanup); leftover = true; }
+                if (backed || leftover) {
+                    String message = published ? "新文件已发布，请核对远程目录" : "远程替换未完成，请核对远程目录";
+                    if (backed) message += "\n原文件备份位置 " + String.join("/", backup);
+                    if (leftover) message += "\n待清理的临时文件 " + String.join("/", stage);
+                    throw new IOException(message, failure);
+                }
                 throw failure;
-            }finally{if(staged)try{client.deleteFile(stage);}catch(Exception ignored){}}
+            }
         });
     }
-    private void uploadTree(FileStore store,FileStore.Node source,List<String> path,Set<String> seen,int depth)throws Exception{
-        Tasks.Progress.check();Tasks.Progress.step(source.name);
+    private interface Recovery { void run() throws Exception; }
+    private static void rollback(Recovery action) throws IOException {
+        Tasks.Progress.cleanup(() -> {
+            try { action.run(); }
+            catch (IOException e) { throw e; }
+            catch (Exception e) { throw new IOException("远程恢复失败", e); }
+        });
+    }
+    private static final class UploadCount {
+        int files;
+        String last;
+        void confirm(List<String> path) { files++; last = String.join("/", path); }
+    }
+    static String uploadMarker(FileStore.Node source) {
+        String key = source.file == null ? source.key() : source.file.getAbsolutePath();
+        return "UPLOAD-INCOMPLETE-" + UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".partial";
+    }
+    private static final byte[] MARKER_CONTENT = "DualStackLab directory upload v1\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    private Map<String, RemoteStorage.Entry> children(List<String> path) throws Exception {
+        Map<String, RemoteStorage.Entry> result = new HashMap<>();
+        for (var child : client.list(path)) result.put(child.name(), child);
+        return result;
+    }
+    private boolean hasMarker(List<String> path, String name) throws Exception {
+        RemoteStorage.Entry marker = children(path).get(name);
+        if (marker == null || marker.directory() || (marker.size() >= 0 && marker.size() != MARKER_CONTENT.length)) return false;
+        return identity(node(RemoteStorage.child(path, name), false, MARKER_CONTENT.length))
+                .equals(FileStore.hexDigest(FileStore.sha256Digest().digest(MARKER_CONTENT)));
+    }
+    boolean canResume(FileStore.Node source, FileStore.Node target) throws IOException {
+        return call(() -> hasMarker(target.uri.getPathSegments(), uploadMarker(source)));
+    }
+    FileStore.Node resume(FileStore store, FileStore.Node source, FileStore.Node target) throws IOException {
+        return call(() -> uploadDirectory(store, source, target.uri.getPathSegments(), true));
+    }
+    private FileStore.Node uploadDirectory(FileStore store, FileStore.Node source, List<String> path,
+                                           boolean resume) throws Exception {
+        String marker = uploadMarker(source);
+        List<String> markerPath = RemoteStorage.child(path, marker);
+        checkUploadType(source);
+        if (resume) {
+            if (!hasMarker(path, marker)) throw new IOException("上传标记已变化，请刷新目录");
+        } else {
+            client.mkdir(path);
+        }
+        UploadCount completed = new UploadCount();
+        try {
+            if (!resume) client.upload(markerPath, new ByteArrayInputStream(MARKER_CONTENT), MARKER_CONTENT.length);
+            uploadChildren(store, source, path, marker, resume, new HashSet<>(), completed);
+            Tasks.Progress.check();
+            if (!hasMarker(path, marker)) throw new IOException("上传标记已变化");
+            client.deleteFile(markerPath);
+            return node(path, true, 0);
+        } catch (Exception failure) {
+            throw new IOException("目录上传未完成：" + display(uri(path)) + "\n本次已上传或确认 " + completed.files + " 个文件。"
+                    + (completed.last == null ? "" : "\n最后确认：" + completed.last) + "\n重新复制时可选择“继续未完成的上传”；若标记未建立，请选择合并目录。另存的目录可打开后再次复制原目录。\n"
+                    + Objects.toString(failure.getMessage(), "网络操作失败"), failure);
+        }
+    }
+    private void uploadChildren(FileStore store, FileStore.Node source, List<String> path, String marker,
+                                boolean resume, Set<String> seen, UploadCount completed) throws Exception {
+        Tasks.Progress.check();
+        String id = source.directoryIdentity == null ? source.key() : source.directoryIdentity;
+        if (seen.size() >= 128 || !seen.add(id)) throw new IOException("目录循环或层级过深：" + source.path());
+        var local = store.list(source);
+        Tasks.Progress.discovered(source, local);
+        Map<String, RemoteStorage.Entry> existing = resume ? children(path) : new HashMap<>();
+        if (marker != null) existing.remove(marker);
+        for (var child : local) {
+            Tasks.Progress.check();
+            if (child.name.equals(marker)) throw new IOException("来源含同名上传标记，请重命名：" + marker);
+            var target = RemoteStorage.child(path, child.name);
+            var prior = existing.remove(child.name);
+            if (child.directory || prior != null) checkUploadType(child);
+            if (prior != null && prior.directory() != child.directory) throw new IOException("目标类型已变化：" + display(uri(target)));
+            if (child.directory) {
+                if (prior == null) client.mkdir(target);
+                uploadChildren(store, child, target, null, prior != null, seen, completed);
+            } else {
+                if (prior == null) uploadFile(store, child, target);
+                else try (InputStream in = store.read(child)) {
+                    if ((child.size >= 0 && prior.size() >= 0 && child.size != prior.size()) ||
+                            !FileStore.digest(in).equals(identity(node(target, false, prior.size()))))
+                        throw new IOException("同名文件内容不同，请处理冲突后继续：" + display(uri(target)));
+                }
+                completed.confirm(target);
+            }
+        }
+        if (!existing.isEmpty()) throw new IOException("目标目录有来源之外的文件，请核对：" + display(uri(path)));
+        seen.remove(id);
+    }
+    private void uploadFile(FileStore store, FileStore.Node source, List<String> path) throws Exception {
+        checkUploadType(source);
+        Tasks.Progress.step(source.name);
+        try (InputStream in = store.read(source)) { client.upload(path, in, source.size); }
+    }
+    private static void checkUploadType(FileStore.Node source) throws Exception {
         if(source.file!=null){
             int mode=source.root?Integer.parseUnsignedInt(RootDirectoryReader.stat(source.path(),"%f",false),16)
                     :android.system.Os.lstat(source.path()).st_mode;
             if(!(source.directory?android.system.OsConstants.S_ISDIR(mode):android.system.OsConstants.S_ISREG(mode)))
                 throw new IOException("远程复制仅支持普通文件和目录："+source.name);
         }
-        if(!source.directory){try(InputStream in=store.read(source)){client.upload(path,in,source.size);}return;}
-        String identity=source.directoryIdentity!=null?source.directoryIdentity:source.key();
-        if(depth>128||!seen.add(identity))throw new IOException("目录循环或层级过深："+source.path());
-        client.mkdir(path);var children=store.list(source);Tasks.Progress.discovered(source,children);
-        for(var child:children)uploadTree(store,child,RemoteStorage.child(path,child.name),seen,depth+1);
-        seen.remove(identity);
     }
 }

@@ -259,6 +259,12 @@ public final class RootFileOps {
             throw new IOException("共享目录创建失败：" + request.parent.path + "\n" + error.getMessage(), error);
         }
     }
+    static Result publishLocal(Request request) throws IOException {
+        if (request.operation != MOVE) throw new IOException("暂存文件提交请求无效");
+        try (Scope scope = new Scope()) {
+            return new Prepared(request, scope).rename(name -> Tasks.Progress.check(), Os::rename, Os::link);
+        } catch (ErrnoException error) { throw new IOException(error); }
+    }
     static Result moveShared(Request request) throws IOException {
         return moveShared(request, Os::rename);
     }
@@ -974,6 +980,7 @@ public final class RootFileOps {
         }
         throw new IOException("目标目录祖先超过 256 层");
     }
+    @android.annotation.SuppressLint("SdCardPath") // Protect the actual mount and its aliases from deletion by the root helper.
     private static Set<String> criticalIdentities() {
         Set<String> result = new HashSet<>();
         for (String path : new String[]{"/", "/data", "/data/data", "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",

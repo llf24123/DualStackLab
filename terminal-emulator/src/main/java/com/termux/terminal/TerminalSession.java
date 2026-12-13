@@ -2,6 +2,7 @@ package com.termux.terminal;
 
 import android.annotation.SuppressLint;
 import android.os.Handler;
+import android.os.ParcelFileDescriptor;
 import android.os.Message;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -9,12 +10,12 @@ import android.system.OsConstants;
 import android.system.StructPollfd;
 
 import java.io.File;
-import java.io.FileDescriptor;
+
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.Field;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
@@ -73,7 +74,7 @@ public final class TerminalSession extends TerminalOutput {
      * The file descriptor referencing the master half of a pseudo-terminal pair, resulting from calling
      * {@link JNI#createSubprocess(String, String, String[], String[], int[], int, int, int, int)}.
      */
-    private int mTerminalFileDescriptor;
+    private ParcelFileDescriptor mTerminalFileDescriptor;
 
     /** Set by the application for user identification of session, not by terminal. */
     public String mSessionName;
@@ -119,7 +120,8 @@ public final class TerminalSession extends TerminalOutput {
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
-            JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels);
+            if (mTerminalFileDescriptor != null)
+                JNI.setPtyWindowSize(mTerminalFileDescriptor.getFd(), rows, columns, cellWidthPixels, cellHeightPixels);
             mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels, anchor);
         }
     }
@@ -139,16 +141,17 @@ public final class TerminalSession extends TerminalOutput {
         mEmulator = new TerminalEmulator(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
 
         int[] processId = new int[1];
-        mTerminalFileDescriptor = JNI.createSubprocess(mShellPath, mCwd, mArgs, mEnv, processId, rows, columns, cellWidthPixels, cellHeightPixels);
+        // The session owns the master. Each I/O thread owns and closes only its duplicate.
+        final ParcelFileDescriptor master = ParcelFileDescriptor.adoptFd(JNI.createSubprocess(
+            mShellPath, mCwd, mArgs, mEnv, processId, rows, columns, cellWidthPixels, cellHeightPixels));
+        mTerminalFileDescriptor = master;
         mShellPid = processId[0];
         mClient.setTerminalShellPid(this, mShellPid);
-
-        final FileDescriptor terminalFileDescriptorWrapped = wrapFileDescriptor(mTerminalFileDescriptor, mClient);
 
         new Thread("TermSessionInputReader[pid=" + mShellPid + "]") {
             @Override
             public void run() {
-                try (FileInputStream termIn = new FileInputStream(Os.dup(terminalFileDescriptorWrapped))) {
+                try (FileInputStream termIn = new ParcelFileDescriptor.AutoCloseInputStream(master.dup())) {
                     final byte[] buffer = new byte[4096];
                     StructPollfd poll = new StructPollfd();
                     poll.fd = termIn.getFD();
@@ -182,13 +185,13 @@ public final class TerminalSession extends TerminalOutput {
             @Override
             public void run() {
                 final byte[] buffer = new byte[4096];
-                try (FileOutputStream termOut = new FileOutputStream(Os.dup(terminalFileDescriptorWrapped))) {
+                try (FileOutputStream termOut = new ParcelFileDescriptor.AutoCloseOutputStream(master.dup())) {
                     while (true) {
                         int bytesToWrite = mTerminalToProcessIOQueue.read(buffer, true);
                         if (bytesToWrite == -1) return;
                         termOut.write(buffer, 0, bytesToWrite);
                     }
-                } catch (IOException | ErrnoException e) {
+                } catch (IOException e) {
                     // Ignore.
                 }
             }
@@ -302,7 +305,12 @@ public final class TerminalSession extends TerminalOutput {
         mTerminalToProcessIOQueue.close();
         mInputDispatcher.shutdown();
         mProcessToTerminalIOQueue.close();
-        JNI.close(mTerminalFileDescriptor);
+        ParcelFileDescriptor master = mTerminalFileDescriptor;
+        mTerminalFileDescriptor = null;
+        if (master != null) {
+            try { master.close(); }
+            catch (IOException error) { Logger.logWarn(mClient, LOG_TAG, "PTY close failed: " + error.getMessage()); }
+        }
     }
 
     @Override
@@ -362,25 +370,6 @@ public final class TerminalSession extends TerminalOutput {
             Logger.logStackTraceWithMessage(mClient, LOG_TAG, "Error getting current directory", e);
         }
         return null;
-    }
-
-    private static FileDescriptor wrapFileDescriptor(int fileDescriptor, TerminalSessionClient client) {
-        FileDescriptor result = new FileDescriptor();
-        try {
-            Field descriptorField;
-            try {
-                descriptorField = FileDescriptor.class.getDeclaredField("descriptor");
-            } catch (NoSuchFieldException e) {
-                // For desktop java:
-                descriptorField = FileDescriptor.class.getDeclaredField("fd");
-            }
-            descriptorField.setAccessible(true);
-            descriptorField.set(result, fileDescriptor);
-        } catch (NoSuchFieldException | IllegalAccessException | IllegalArgumentException e) {
-            Logger.logStackTraceWithMessage(client, LOG_TAG, "Error accessing FileDescriptor#descriptor private field", e);
-            System.exit(1);
-        }
-        return result;
     }
 
     @SuppressLint("HandlerLeak")

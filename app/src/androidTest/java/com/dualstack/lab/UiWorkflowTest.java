@@ -318,8 +318,8 @@ public class UiWorkflowTest {
         await(() -> pane(true).hasObject(By.text("note.txt")));
         swipeSelect(true, "note.txt");
         clickDescription("移动");
-        UiObject2 keepBoth = device.wait(Until.findObject(By.text("自动改名保留")), 2000);
-        if (keepBoth != null) keepBoth.click();
+        clickDescription("同名处理 另存");
+        clickText("确定");
         File moved = new File(right, "note (1).txt");
         await(() -> moved.isFile() && !new File(left, "note.txt").exists());
         await(() -> pane(false).hasObject(By.text("note.txt")));
@@ -457,7 +457,7 @@ public class UiWorkflowTest {
         scenario = ActivityScenario.launch(intent);
         find(By.text("note.txt"));
         clickText("新建");
-        find(By.clazz("android.widget.EditText")).setText("created.txt"); clickText("创建");
+        find(By.clazz("android.widget.EditText")).setText("created.txt"); clickText("文件");
         await(() -> {
             try (ZipFile archive = new ZipFile(zip)) { return archive.getEntry("created.txt") != null; }
             catch (IOException e) { return false; }
@@ -572,7 +572,7 @@ public class UiWorkflowTest {
 
     @Test public void shellAndInstalledApkExtractionScreens() throws Exception {
         startMain();
-        clickDescription("更多操作"); clickText("打开终端");
+        openShell();
         device.findObjects(By.clazz("android.widget.EditText")).get(1).setText("printf ui_shell_ok"); clickDescription("执行");
         find(By.text("ui_shell_ok")); find(By.text("exit 0")); clickDescription("返回");
         clickDescription("位置与工具"); clickText("已安装应用");
@@ -916,7 +916,7 @@ public class UiWorkflowTest {
     }
 
     @Test public void shellInteractiveInputScriptAndStopUi() throws Exception {
-        startMain(); clickDescription("更多操作"); clickText("打开终端");
+        startMain(); openShell();
         device.findObjects(By.clazz("android.widget.EditText")).get(1)
                 .setText("printf READY; read value; printf '\\ninput_%s' \"$value\"; exit 9");
         clickDescription("执行"); find(By.text("READY"));
@@ -1005,7 +1005,7 @@ public class UiWorkflowTest {
             clickDescription("后退"); clickDescription("后退");
             await(() -> pane(true).hasObject(By.text(".hidden.txt")));
             clickDescription("更多操作");
-            for (String title : new String[]{"刷新", "搜索", "全选", "过滤", "排序方式", "打开终端", "隐藏文件", "添加书签", "设为首页", "交换窗口", "设置", "退出"})
+            for (String title : new String[]{"搜索", "过滤", "排序方式", "隐藏文件", "添加书签", "设为首页", "交换窗口"})
                 find(By.text(title));
             clickText("隐藏文件"); clickText("不显示隐藏文件");
             await(() -> !pane(true).hasObject(By.text(".hidden.txt"))); assertTrue(pane(true).hasObject(By.text("visible.txt")));
@@ -1041,7 +1041,7 @@ public class UiWorkflowTest {
             await(() -> !Ui.dark && foregroundEditorText().equals("unsaved theme content"));
             assertEquals("visible", readText(new File(left, "visible.txt")));
             clickDescription("返回"); clickText("放弃修改"); find(By.desc("左窗口文件列表"));
-            clickDescription("更多操作"); clickText("打开终端");
+            openShell();
             device.findObjects(By.clazz("android.widget.EditText")).get(1)
                     .setText("printf THEME_RUNNING; read value; printf \"\\nvalue_%s\" \"$value\"");
             clickDescription("执行"); find(By.text("THEME_RUNNING"));
@@ -1089,7 +1089,7 @@ public class UiWorkflowTest {
     }
 
     @Test public void shellRemainsControllableWhenFileWorkersAreBusy() throws Exception {
-        startMain(); clickDescription("更多操作"); clickText("打开终端");
+        startMain(); openShell();
         java.util.concurrent.CountDownLatch occupied = new java.util.concurrent.CountDownLatch(3);
         java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
         for (int i = 0; i < 3; i++) Tasks.IO.execute(() -> {
@@ -1109,7 +1109,7 @@ public class UiWorkflowTest {
     }
 
     @Test public void shellLargeOutputLogRetainsBeginningAndEnd() throws Exception {
-        startMain(); clickDescription("更多操作"); clickText("打开终端");
+        startMain(); openShell();
         device.findObjects(By.clazz("android.widget.EditText")).get(1)
                 .setText("printf BEGIN_LOG; head -c 600000 /dev/zero | tr '\\000' x; printf END_LOG");
         clickDescription("执行"); find(By.text("exit 0"));
@@ -1168,17 +1168,18 @@ public class UiWorkflowTest {
                 bounds.right - bounds.width() / 8, item.centerY(), 20));
         find(By.desc("操作"));
     }
-    private void openInstalledAppsFromDrawer() {
+    private void openInstalledAppsFromDrawer() { drawerTool("已安装应用").click(); }
+
+    private UiObject2 drawerTool(String label) {
         clickDescription("位置与工具");
-        UiObject2 drawer = find(By.desc("位置与工具列表"));
-        // In a short landscape drawer only the subtitle of this clickable row may be on screen.
-        BySelector apps = By.text(java.util.regex.Pattern.compile("已安装应用|查看应用与安装信息"));
-        for (int page = 0; page < 12 && drawer.findObject(apps) == null; page++) {
-            drawer.scroll(Direction.DOWN, .45f);
+        BySelector target = By.text(label);
+        for (int page = 0; page < 5 && !device.hasObject(target); page++) {
+            UiObject2 next = device.findObject(By.textStartsWith("下一页"));
+            if (next == null) break;
+            next.click();
             device.waitForIdle();
-            drawer = find(By.desc("位置与工具列表"));
         }
-        find(apps).click();
+        return find(target);
     }
 
     private UiObject2 appDetail(String name, Direction direction) {
@@ -1191,10 +1192,13 @@ public class UiWorkflowTest {
         return find(target);
     }
 
-    private void clickText(String text) {
-        click(By.text(text));
-        if (text.equals("打开终端")) { find(By.desc("Shell 输出")); await(() -> device.findObjects(By.clazz("android.widget.EditText")).size() == 3); }
+    private void openShell() {
+        drawerTool("终端模拟器").longClick();
+        find(By.desc("Shell 输出"));
+        await(() -> device.findObjects(By.clazz("android.widget.EditText")).size() == 3);
     }
+
+    private void clickText(String text) { click(By.text(text)); }
     private void clickDescription(String desc) {
         if (desc.equals("复制") || desc.equals("移动") || desc.equals("删除")) {
             click(By.desc("操作")); click(By.desc("文件操作 " + desc));

@@ -12,6 +12,8 @@ keystore.properties
 *.jks
 *.keystore
 *.aab
+*.apk
+/app/src/main/java/com/dualstack/lab.zip
 .env
 .env.*
 

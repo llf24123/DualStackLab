@@ -37,10 +37,13 @@ final class ArchiveOps {
         PasswordRequired(File file) { super("此归档已加密，请输入正确密码"); this.file = file; }
     }
     static synchronized void setPassword(File file, char[] password) {
-        try { passwords.put(file.getCanonicalPath(), password.clone()); } catch (IOException ignored) { }
+        try {
+            char[] previous = passwords.put(file.getCanonicalPath(), password.clone());
+            if (previous != null) Arrays.fill(previous, '\0');
+        } catch (IOException ignored) { }
     }
     static synchronized void copyPassword(File source, File staged) {
-        char[] value = password(source);
+        char[] value = cachedPassword(source);
         if (value != null) setPassword(staged, value);
     }
     static synchronized void clearPassword(File file) {
@@ -49,8 +52,13 @@ final class ArchiveOps {
             if (removed != null) Arrays.fill(removed, '\0');
         } catch (IOException ignored) { }
     }
-    static synchronized char[] password(File file) {
+    private static char[] cachedPassword(File file) {
         try { return passwords.get(file.getCanonicalPath()); } catch (IOException ignored) { return null; }
+    }
+    // Readers own their copy. Clearing or replacing a password cannot corrupt a running transfer.
+    static synchronized char[] password(File file) {
+        char[] value = cachedPassword(file);
+        return value == null ? null : value.clone();
     }
     private static boolean encrypted(String message) {
         return message != null && message.toLowerCase(Locale.ROOT).contains("encrypted");
@@ -75,7 +83,7 @@ final class ArchiveOps {
         }
         synchronized(CACHE_LOCK){splitChecks.put(key,new SplitStamp(current,split));while(splitChecks.size()>8)splitChecks.remove(splitChecks.keySet().iterator().next());}return split;
     }
-    static synchronized boolean hasPassword(File file) { return password(file) != null; }
+    static synchronized boolean hasPassword(File file) { return cachedPassword(file) != null; }
     private static boolean isEncryptedZip(File file) {
         if (isRar(file) || ArchiveFormats.supported(file)) return false;
         try {
@@ -356,6 +364,7 @@ final class ArchiveOps {
         private final File file;
         private ZipFile zip;
         private net.lingala.zip4j.ZipFile encryptedZip;
+        private char[] secret;
         private final Map<String, Long> sizes = new HashMap<>();
         private final Set<String> sizeFolders = new HashSet<>();
         private boolean namesScanned;
@@ -372,7 +381,7 @@ final class ArchiveOps {
             }
         }
         private void openEncrypted() throws IOException {
-            char[] secret = password(file);
+            secret = password(file);
             if (secret == null && isEncryptedZip(file)) throw new PasswordRequired(file);
             encryptedZip = new net.lingala.zip4j.ZipFile(file, secret);
         }
@@ -442,7 +451,8 @@ final class ArchiveOps {
         }
         @Override public void close() throws IOException {
             if (zip != null) zip.close();
-            if (encryptedZip != null) encryptedZip.close();
+            try { if (encryptedZip != null) encryptedZip.close(); }
+            finally { if (secret != null) Arrays.fill(secret, '\0'); }
         }
     }
     private static InputStream checkedZipStream(ZipFile zip, ZipEntry entry) throws IOException {
@@ -946,10 +956,9 @@ final class ArchiveOps {
         parameters.setFileNameInZip(path + (node.directory ? "/" : ""));
         parameters.setEncryptFiles(!node.directory && encrypted);
         parameters.setCompressionMethod(level == 0 ? net.lingala.zip4j.model.enums.CompressionMethod.STORE : net.lingala.zip4j.model.enums.CompressionMethod.DEFLATE);
-        parameters.setCompressionLevel(switch (level) {
-            case 0 -> net.lingala.zip4j.model.enums.CompressionLevel.NO_COMPRESSION;
+        if (level != 0) parameters.setCompressionLevel(switch (level) {
             case 1 -> net.lingala.zip4j.model.enums.CompressionLevel.FASTEST;
-            case 9 -> net.lingala.zip4j.model.enums.CompressionLevel.ULTRA;
+            case 9 -> net.lingala.zip4j.model.enums.CompressionLevel.MAXIMUM;
             default -> net.lingala.zip4j.model.enums.CompressionLevel.NORMAL;
         });
         parameters.setEncryptionMethod(net.lingala.zip4j.model.enums.EncryptionMethod.AES);

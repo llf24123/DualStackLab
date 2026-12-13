@@ -194,7 +194,7 @@ public class SettingsActivity extends LabActivity {
         add("文件管理","公共数据目录",()->FileManagerSettings.workspace(this).getPath(),()->FileManagerSettings.chooseWorkspace(this,this::refreshValues));
         toggle("文本编辑器","编辑时生成备份文件","保存前在同目录生成 .bak；包内编辑备份整个压缩包，重名自动另存","editor-backup",false);
         toggle("文件管理","保留文件时间","复制和解压时保留原修改时间；目标存储需支持修改时间属性","preserve-time",true);
-        toggle("书签与底部工具栏","在侧栏显示书签","位置与工具列表中显示保存的书签","sidebar-bookmarks",false);
+        toggle("书签与底部工具栏","在侧栏显示书签","在左侧菜单添加书签入口","sidebar-bookmarks",false);
         toggle("书签与底部工具栏","新书签加到最前","关闭后添加到书签列表末尾","bookmarks-top",false);
         toggle("书签与底部工具栏","按上滑位置选择窗口","从左半边上滑打开左窗口书签，从右半边上滑打开右窗口书签","gesture-side",false);
         add("书签与底部工具栏","书签上滑手势",()->"调整底部工具栏下边距",()->FileManagerSettings.gesture(this,this::render));
@@ -379,7 +379,7 @@ public class SettingsActivity extends LabActivity {
             count += visible;
         }
         searchCount.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
-        searchCount.setText("找到 " + count + " 项设置");
+        searchCount.setText(getString(R.string.settings_count, count));
         searchHint.setVisibility(filter.isEmpty() ? View.VISIBLE : View.GONE);
         searchEmpty.setVisibility(!filter.isEmpty() && count == 0 ? View.VISIBLE : View.GONE);
         if (anchor != null) {
@@ -494,7 +494,7 @@ public class SettingsActivity extends LabActivity {
         TextView label=Ui.text(c,Integer.toString(value),18,SettingsDesign.themed()?Ui.ACCENT:Ui.TEXT);
         if(SettingsDesign.themed()){label.setGravity(Gravity.CENTER);label.setTypeface(null,android.graphics.Typeface.BOLD);}
         body.addView(label);SeekBar bar=SettingsDesign.slider(c,title);bar.setMax(max-min);bar.setProgress(value-min);body.addView(bar);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int p,boolean u){label.setText(Integer.toString(min+p));}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int p,boolean u){label.setText(getString(R.string.settings_value, min + p));}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
         dialog.setTitle(title).setView(body).setNegativeButton("取消",null).setPositiveButton("保存",(d,n)->{action.accept(min+bar.getProgress());render();}).show();
     }
     private void dateFormat(){EditText input=Ui.input(this,"yyyy-MM-dd HH:mm:ss");input.setText(prefs().getString("date-format","yyyy-MM-dd HH:mm:ss"));AlertDialog dialog=MaterialDialogs.builder(this).setTitle("日期时间格式").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",null).create();dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{String value=input.getText().toString().trim();try{if(value.isEmpty()||value.length()>80)throw new IllegalArgumentException();new SimpleDateFormat(value,Locale.CHINA).format(new Date());prefs().edit().putString("date-format",value).apply();dialog.dismiss();render();}catch(IllegalArgumentException e){input.setError("日期格式无效，例如 yyyy-MM-dd HH:mm:ss");}}));dialog.show();}

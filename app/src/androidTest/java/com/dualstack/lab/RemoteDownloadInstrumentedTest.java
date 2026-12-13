@@ -128,10 +128,7 @@ public class RemoteDownloadInstrumentedTest {
                         assertTrue(((Button) connect.get(screen)).performClick());
                     } catch (IllegalAccessException error) { throw new AssertionError(error); }
                 });
-                if (!device.wait(Until.hasObject(By.text("fixture.txt")), 15000)) {
-                    UiObject2 message = device.findObject(By.res("android", "message"));
-                    fail("Connected directory was not visible" + (message == null ? "" : ": " + message.getText()));
-                }
+                RemoteStorageInstrumentedTest.awaitFixtureRow(scenario, device);
                 boolean[] done = {false};
                 for (int i = 0; i < 80 && !done[0]; i++) {
                     scenario.onActivity(screen -> {

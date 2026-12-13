@@ -152,6 +152,25 @@ public class ArchiveNetworkRegressionTest {
             assertFalse(server.files.containsKey("interrupted.zip"));assertTrue(server.files.get("interrupted.z01").length>0);
         }finally{RemoteMount.close(root.getAuthority());store.delete(FileStore.local(tmp));}
     }
+    @Test public void remoteArchiveToolCopyUsesOneDownloadAndOneContentCheck() throws Exception {
+        File folder = Files.createTempDirectory(context.getCacheDir().toPath(), "tool-read-").toFile();
+        Server server = new Server();
+        Uri root = RemoteMount.attach(server, "测试", List.of());
+        try {
+            File fixture = new File(folder, "fixture.zip");
+            try (var zip = new ZipOutputStream(new FileOutputStream(fixture))) {
+                zip.putNextEntry(new ZipEntry("entry.txt")); zip.write(42); zip.closeEntry();
+            }
+            server.files.put(fixture.getName(), Files.readAllBytes(fixture.toPath()));
+            var mount = RemoteMount.get(root);
+            var source = mount.stat(mount.uri(List.of(fixture.getName())));
+            File output = new File(folder, "copied.zip");
+            String revision = ArchiveCopies.copy(store, source, output, () -> false);
+            assertEquals(2, server.downloads);
+            assertArrayEquals(server.files.get(fixture.getName()), Files.readAllBytes(output.toPath()));
+            assertEquals(store.fingerprint(source), revision);
+        } finally { RemoteMount.close(root.getAuthority()); store.delete(FileStore.local(folder)); }
+    }
     @Test public void comparingRemoteZipDownloadsItsPayloadOnce()throws Exception {
         Server server=new Server();File file=File.createTempFile("other",".zip",context.getCacheDir());
         try(ZipOutputStream zip=new ZipOutputStream(new FileOutputStream(file))){

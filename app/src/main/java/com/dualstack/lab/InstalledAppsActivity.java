@@ -20,6 +20,9 @@ import java.util.*;
 import java.util.zip.*;
 
 public class InstalledAppsActivity extends LabActivity {
+    private static final int SORT_INSTALL_TIME = 1;
+    private static final int SORT_SIZE = 2;
+
     private record App(PackageInfo info, String label, long bytes, boolean system) {
         String name() { return info.packageName; }
         String version() { return info.versionName == null ? "?" : info.versionName; }
@@ -35,12 +38,13 @@ public class InstalledAppsActivity extends LabActivity {
     private FrameLayout frame;
     private ElasticRefreshLayout refresh;
     private TextView empty;
-    private int selectedTab, sort, generation;
+    private int selectedTab, generation;
+    private int sort = SORT_INSTALL_TIME;
     private boolean extracting;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if (saved != null) { selectedTab = saved.getInt("tab"); sort = saved.getInt("sort"); }
+        if (saved != null) { selectedTab = saved.getInt("tab"); sort = saved.getInt("sort", SORT_INSTALL_TIME); }
         LinearLayout body = Ui.column(this);
         LinearLayout toolbar = Ui.toolbar(this, "已安装应用", this::finish);
         toolbar.addView(Ui.icon(this, R.drawable.ic_search, "搜索应用", Color.WHITE, () -> {
@@ -72,7 +76,7 @@ public class InstalledAppsActivity extends LabActivity {
             public View getView(int n, View reuse, ViewGroup parent) {
                 App app = getItem(n); AppRow row = reuse == null ? new AppRow() : (AppRow) reuse.getTag();
                 row.key = app.name(); row.styleCard();
-                row.title.setText(app.label); row.meta.setText(app.version() + "  " + FileStore.size(app.bytes)); row.pkg.setText(app.name());
+                row.title.setText(app.label); row.meta.setText(getString(R.string.app_version_size, app.version(), FileStore.size(app.bytes))); row.pkg.setText(app.name());
                 row.outer.setContentDescription("应用 " + app.name());
                 Drawable icon = icons.get(app.name());
                 if (icon != null) row.icon.setImageDrawable(icon); else {
@@ -154,9 +158,9 @@ public class InstalledAppsActivity extends LabActivity {
                 && (app.label.toLowerCase(Locale.ROOT).contains(needle) || app.name().toLowerCase(Locale.ROOT).contains(needle))) visible.add(app);
         Collator collator = Collator.getInstance(Locale.CHINA);
         visible.sort((a, b) -> {
-            if (a.name().equals(getPackageName()) != b.name().equals(getPackageName())) return a.name().equals(getPackageName()) ? -1 : 1;
-            int compared = sort == 1 ? Long.compare(b.info.firstInstallTime, a.info.firstInstallTime)
-                    : sort == 2 ? Long.compare(b.bytes, a.bytes) : 0;
+            if (sort != SORT_INSTALL_TIME && a.name().equals(getPackageName()) != b.name().equals(getPackageName())) return a.name().equals(getPackageName()) ? -1 : 1;
+            int compared = sort == SORT_INSTALL_TIME ? Long.compare(b.info.firstInstallTime, a.info.firstInstallTime)
+                    : sort == SORT_SIZE ? Long.compare(b.bytes, a.bytes) : 0;
             return compared != 0 ? compared : collator.compare(a.label, b.label);
         });
         int marker=ToolAppearance.classic()?0xff54a8d5:Ui.blend(Ui.ACCENT,Color.WHITE,Ui.dark?.10f:.64f);

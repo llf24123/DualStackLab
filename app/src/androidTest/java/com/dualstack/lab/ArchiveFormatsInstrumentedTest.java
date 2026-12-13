@@ -187,17 +187,14 @@ public class ArchiveFormatsInstrumentedTest {
     }
 
     @Test public void sevenZWith256MiBDictionaryCopiesAndMovesToAnotherDirectory() throws Exception {
-        copyAndMoveSevenZ(32, 256 * 1024);
+        copyAndMoveSevenZ(32);
     }
 
     @Test public void sevenZWith384MiBDictionaryCopiesAndMovesToAnotherDirectory() throws Exception {
-        // Leave room for the app and the test's payload buffers.
-        Assume.assumeTrue("384 MiB dictionary requires a larger application heap",
-                Runtime.getRuntime().maxMemory() >= 480L * 1024 * 1024);
-        copyAndMoveSevenZ(33, 272 * 1024);
+        copyAndMoveSevenZ(33);
     }
 
-    private void copyAndMoveSevenZ(int dictionaryProperty, int previousLimitKiB) throws Exception {
+    private void copyAndMoveSevenZ(int dictionaryProperty) throws Exception {
         File archive = new File(work, "large-dictionary.7z");
         byte[] payload = new byte[8 * 1024 * 1024];
         byte[] pattern = new byte[8192];
@@ -213,9 +210,14 @@ public class ArchiveFormatsInstrumentedTest {
             addSevenZFile(out, "folder/keep.bin", kept);
         }
         setFirstLzma2DictionaryProperty(archive, dictionaryProperty);
-        try (SevenZFile old = SevenZFile.builder().setFile(archive).setMaxMemoryLimitKiB(previousLimitKiB).get()) {
-            var limit = assertThrows(MemoryLimitException.class, old::getNextEntry);
-            assertTrue(limit.getMemoryNeededInKb() > previousLimitKiB);
+        // The payload needs an 8 MiB window even if the archive advertises a much larger one.
+        try (SevenZFile limited = SevenZFile.builder().setFile(archive).setMaxMemoryLimitKiB(4096).get()) {
+            var limit = assertThrows(MemoryLimitException.class, limited::getNextEntry);
+            assertTrue(limit.getMemoryNeededInKb() >= 8192);
+            assertTrue(limit.getMemoryNeededInKb() < 16 * 1024);
+        }
+        try (SevenZFile bounded = SevenZFile.builder().setFile(archive).setMaxMemoryLimitKiB(16 * 1024).get()) {
+            assertEquals(payload.length, bounded.getNextEntry().getSize());
         }
 
         var source = FileStore.local(archive);

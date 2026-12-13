@@ -38,9 +38,19 @@ public final class RootWriter {
             boolean mappedOwner = RootFileOps.filesystemMapsOwner(parentStat.st_dev);
             String pinnedParent = "/proc/self/fd/" + directory.getFd() + "/";
             String destination = pinnedParent + target.getName(), staging = pinnedParent + temporary.getName();
-            String before = fingerprint(destination, verify);
-            if (!expected.isEmpty() && !expected.equals(before)) throw new IOException("原文件已在外部改变，请重新打开");
             StructStat original = Os.lstat(destination);
+            boolean copy = expected.endsWith(":copy");
+            String stamp = PropertyChecksums.copyStamp(original);
+            String before;
+            if (copy) {
+                if (stamp == null || !expected.equals(stamp + ":copy"))
+                    throw new IOException("目标在确认后发生变化，请重新选择");
+                before = null;
+            } else {
+                before = fingerprint(destination, verify);
+                if (!expected.isEmpty() && !expected.equals(before)) throw new IOException("原文件已在外部改变，请重新打开");
+                original = Os.lstat(destination);
+            }
             String owned = null;
             boolean published = false;
             try {
@@ -64,7 +74,12 @@ public final class RootWriter {
                             || (ready.st_mode & 07777) != (original.st_mode & 07777)))
                         throw new IOException("无法保留原文件权限");
                     String finalStamp = PropertyChecksums.localIdentity(Os.lstat(destination));
-                    if (!before.equals(fingerprint(destination, verify))) throw new IOException("原文件已在外部改变，请重新打开");
+                    if (copy) {
+                        verify.check();
+                        if (!stamp.equals(finalStamp)) throw new IOException("复制期间目标已变化");
+                    } else if (!before.equals(fingerprint(destination, verify))) {
+                        throw new IOException("原文件已在外部改变，请重新打开");
+                    }
                     beforePublish.check();
                     if (!finalStamp.equals(PropertyChecksums.localIdentity(Os.lstat(destination))))
                         throw new IOException("提交前原文件已变化，来源保留");

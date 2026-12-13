@@ -30,12 +30,23 @@ public class ImageSwipeGestureInstrumentedTest {
             assertEquals(1, pages.get());
         });
     }
-    @Test public void doubleTapAndZoomedDragNeverTurnPage() {
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            ZoomImageView view = view(); AtomicInteger pages = new AtomicInteger(); view.setOnPageChangeListener(pages::addAndGet);
+    @Test public void doubleTapAndZoomedDragNeverTurnPage() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var shown = new java.util.concurrent.atomic.AtomicReference<ZoomImageView>();
+        var zoomed = new java.util.concurrent.CountDownLatch(1);
+        AtomicInteger pages = new AtomicInteger();
+        instrumentation.runOnMainSync(() -> {
+            ZoomImageView view = view(); shown.set(view);
+            view.setOnPageChangeListener(pages::addAndGet);
+            view.setOnZoomListener(zoomed::countDown);
             long t = SystemClock.uptimeMillis();
             one(view, t, t, MotionEvent.ACTION_DOWN, 400, 400); one(view, t, t+50, MotionEvent.ACTION_UP, 400, 400);
             one(view, t+120, t+120, MotionEvent.ACTION_DOWN, 400, 400); one(view, t+120, t+170, MotionEvent.ACTION_UP, 400, 400);
+        });
+        assertTrue("Double tap must finish zooming", zoomed.await(4, java.util.concurrent.TimeUnit.SECONDS));
+        instrumentation.runOnMainSync(() -> {
+            ZoomImageView view = shown.get();
+            long t = SystemClock.uptimeMillis();
             assertTrue(view.zoomFactor() > 1.05f); assertEquals(0, pages.get());
             swipe(view, t+2000, 700, 400, 100, 400, 300); assertEquals(0, pages.get());
             view.reset(); swipe(view, t+4000, 100, 400, 700, 400, 300); assertEquals(-1, pages.get());

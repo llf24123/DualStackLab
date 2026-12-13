@@ -45,17 +45,4 @@ keyPassword=你的密码
 - 证书 `CN=` 是你自己的名字，**不是** `CN=Android Debug`
 - `aapt2 dump badging app-release.apk | grep -i debuggable` 无输出
 
-## 4. CI 里签名（GitHub Actions）
-
-仓库 Secrets 需要四项：
-
-| Secret | 内容 |
-|---|---|
-| `KEYSTORE_BASE64` | `base64 -w0 dualstack-release.jks` 的结果 |
-| `KEYSTORE_PASSWORD` | storePassword |
-| `KEY_ALIAS` | dualstack |
-| `KEY_PASSWORD` | keyPassword |
-
-`base64 -w0` 在 macOS 上是 `base64 -i file`。配好后打 tag（`git tag v0.6.14 && git push origin v0.6.14`）即自动出签名包并附到 Release。
-
-> 为什么不能继续用 debug 签名对外发：`CN=Android Debug` 这把私钥是 Android SDK 自带的、人人都有，任何人可以伪造"签名一致"的包冒充你；且 debug 包 `android:debuggable="true"`，拿到设备可直接 `run-as` 进沙盒读私有数据。
+GitHub Actions 仅验证构建和 Lint。需要分发时，请使用本地签名构建。

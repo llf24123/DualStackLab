@@ -23,13 +23,13 @@ public class DirectoryCompareActivity extends LabActivity {
     private CheckBox recursive, sha;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() { public void run() {
-        if (scan != null) { status.setText("正在校验：" + scan.current); handler.postDelayed(this, 250); }
+        if (scan != null) { status.setText(getString(R.string.compare_running, scan.current)); handler.postDelayed(this, 250); }
     } };
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved); LinearLayout body = Ui.column(this);
         body.addView(Ui.toolbar(this, "目录内容校验", this::finish));
         recursive = new CheckBox(this); recursive.setText("递归子目录"); recursive.setMinHeight(Ui.dp(this, 48));
-        sha = new CheckBox(this); sha.setText("计算 SHA-256 校验文件内容"); sha.setMinHeight(Ui.dp(this, 48));
+        sha = new CheckBox(this); sha.setText(R.string.compare_hash); sha.setMinHeight(Ui.dp(this, 48));
         recursive.setChecked(saved != null && saved.getBoolean("recursive")); sha.setChecked(saved != null && saved.getBoolean("sha"));
         body.addView(recursive); body.addView(sha);
         status = Ui.text(this, "选择范围后开始校验。读取失败会列入结果，不会作为一致处理。", 14, Ui.TEXT);
@@ -86,7 +86,7 @@ public class DirectoryCompareActivity extends LabActivity {
         }, error -> { finishScan(); status.setText(job.cancelled.get() ? "已停止，本次未完成校验" : "校验失败"); if (!job.cancelled.get()) Tasks.showError(this, error); });
     }
     private void showReport(CompareReport.Stored result, int page) {
-        report = result; export.setEnabled(true); status.setText("已比较 " + result.files + " 项 · 差异/错误 " + result.count + " 项"); loadPage(page);
+        report = result; export.setEnabled(true); status.setText(getString(R.string.compare_result, result.files, result.count)); loadPage(page);
     }
     private void loadPage(int wanted) {
         if (report == null) return; int token = ++pageGeneration; CompareReport.Stored source = report;
@@ -99,7 +99,7 @@ public class DirectoryCompareActivity extends LabActivity {
             list.clearChoices();
             for (int i = 0; i < found.size(); i++) list.setItemChecked(i, selectedRows.containsKey(found.get(i).name()));
             int total = Math.max(1, (source.count + CompareReport.PAGE_SIZE - 1) / CompareReport.PAGE_SIZE);
-            pages.setText((page + 1) + " / " + total); previous.setEnabled(page > 0); next.setEnabled(page + 1 < total);
+            pages.setText(getString(R.string.compare_pages, page + 1, total)); previous.setEnabled(page > 0); next.setEnabled(page + 1 < total);
         }, error -> { if (token == pageGeneration) Tasks.showError(this, error); });
     }
     private void updateSync() {

@@ -1,12 +1,17 @@
 # DualStackLab
 
-Android 双窗口文件管理与 APK 学习研究工具。最低 Android 8.0（API 26），目标 API 36。界面参考 MT 管理器的双列表、路径栏和底部操作栏。
+Android 双窗口文件管理与 APK 学习研究工具。最低 Android 8.0（API 26），目标 API 37。界面参考 MT 管理器的双列表、路径栏和底部操作栏。
 
 本地文件管理和 APK 安装均可离线使用。网络存储支持 FTP、SSH/SFTP、SMB 和 WebDAV。
 
 ## 当前版本
 
-本地源码版本为 0.6.100。跨存储移动普通文件时，在数据传输过程中同步核对来源流与实际写入摘要、字节数及两端文件版本；确认成功后清理来源，不再额外完整重读目标文件。ROOT 目标由写入 helper 回报已写入字节摘要，并通过 ROOT 文件视图核对 Android/data 的目标长度与版本。
+本地源码版本为 0.7.1。下拉刷新会选中手势所在的窗口，随后打开的书签和最近目录也会跳转到该窗口。GitHub Actions 验证 Debug、未签名 Release、测试包、本地单测和 Lint，并在 API 35 模拟器上执行关键回归。手动运行工作流可选择 API 26、35、36 和 37.0 的兼容性测试。
+
+- 移动到应用私有目录时先暂存再提交。普通跨卷流式移动在删除来源前核对实际目标内容。同卷重命名和下载目录专用路径保留。
+- 远程覆盖中止时单独尝试恢复原文件。恢复失败时显示待核对的备份位置。合并目录和子文件同名处理分别记忆。
+- 目录快照随双窗会话保留，返回缓存目录时后台复查。JSON 排版只改空白，保留数字、转义和重复键。
+
 
 ## 历史版本
 
@@ -162,7 +167,7 @@ Android 双窗口文件管理与 APK 学习研究工具。最低 Android 8.0（A
 - 顶部路径长按复制当前窗口的完整目录地址，短按继续路径跳转。
 - 已取得 ROOT 授权时，进入 Android/data、Android/obb 及其子目录自动使用 ROOT，支持 /sdcard 和 /storage/self/primary 别名；点击进入、路径跳转、最近/书签恢复和文件创建/复制均使用一致访问方式。
 - `/data/user/0`、`/data/data`、`/data/user_de/0` 及其他用户的私有数据入口自动使用 ROOT。对支持 `--mount-master` 的 su，目录枚举、文件读写、Shell 和 PTY 均使用全局挂载视图，修复取得 ROOT 后仍只显示少数应用目录的问题；只探测能力，不会用失败重试重复执行文件修改。旧 su 保留标准参数；本应用原本可读的私有缓存保持普通访问。
-- 两侧目录之间绘制向左渐淡的 5dp 轻微阴影，适配浅色/深色主题；阴影没有独立触摸区域，不占面板宽度。继续关闭中间拖动划条和列表快速滚动条。
+- 未激活的目录窗在中缝和上下边缘显示渐变阴影。切换窗口时三处阴影随焦点平滑变化，适配浅色和深色主题，触摸仍由目录列表处理。
 - 文件和文件夹向左或向右侧滑可切换选择；横向起手后继续上下划过可连续选择或取消选择，靠近列表上下边缘会自动滚动。两窗独立选择，底栏提供批量复制、移动、删除及更多操作；“上级目录”不参与选择。
 - 目录切换取消整列平移、淡入与临时硬件图层，切换时停止旧目录的惯性滚动和选择手势，减少旧帧与新目录叠加。加载保留原画面并禁用旧项，超过 120 ms 显示进度；下拉刷新保留转圈反馈。两窗共享最多 24 个目录快照、15 秒有效，ROOT 自动转换使用一致缓存键，返回恢复滚动位置。刷新清除当前目录快照，应用内修改与从编辑器返回清除快照后重新读取。底栏只在选择模式改变时重建，默认排序复用后台结果，减少界面线程工作。
 - ROOT 枚举使用批量 stat 代替每项启动 stat；断开的符号链接按链接自身属性显示，不再导致整个根目录读取失败；成功授权缓存 30 秒，目录可读探测只读取首项。
@@ -177,7 +182,7 @@ Android 双窗口文件管理与 APK 学习研究工具。最低 Android 8.0（A
 - 长按文件或文件夹显示两列五行操作菜单：复制/移动、删除/重命名、工具/压缩（归档或包内选择显示解压）、属性/分享、打开方式/添加书签。复制和移动的蓝点支持长按后输入同窗口目标目录；文件夹禁用分享和打开方式，多选禁用单文件操作。图标点击继续用于多选，图标长按继续支持跨窗口拖动。
 - 系统返回先关闭操作面板或清除选择，再返回父目录；内部存储首页继续返回上层，仅在文件系统根目录或没有可返回位置时需两秒内连续返回两次才退出。SAF 子目录使用导航记录返回。
 - 外部应用的打开/分享文件入口支持跳到原目录并滚动到文件；ZIP 继续在双窗口内浏览。无可访问真实路径时保留来源 URI 直接打开，重复打开同一文件及页面重建保留正确导航。
-- 右上角图标菜单提供刷新、搜索、全选、过滤、排序、打开终端、隐藏文件、添加书签、设为首页、交换窗口、设置和退出。隐藏文件开关与两侧独立首页持久保存。
+- 右上角更多操作提供搜索、过滤、排序、隐藏文件、选择工具、目录对比、容量分析、添加书签、设为首页和交换窗口。左侧菜单可打开设置和终端，底栏上滑打开最近与书签。隐藏文件开关与两侧独立首页持久保存。
 - 文件和目录增删改查、批量复制或移动、排序、属性、同名避让。
 - 所有文件访问权限申请、已授权 SAF 目录恢复和可选 ROOT 文件操作；按本轮界面要求移除旧 SAF/权限工具菜单。
 - 正则文件名过滤、当前目录递归搜索、共享存储搜索、文本内容搜索。
@@ -202,7 +207,7 @@ Android 双窗口文件管理与 APK 学习研究工具。最低 Android 8.0（A
 
 ## 构建
 
-本次验证环境：Windows、JDK 17、Gradle 9.8.1、Android SDK Platform 36、SDK Build Tools 36.1.0、AGP 9.1.1。
+本次验证环境为 Windows、JDK 17、Gradle 9.8.1、Android SDK Platform 37.0、AGP 9.5.0。编译 SDK 与目标 SDK 均为 37，最低支持 API 26。连接局域网设备时，Android 17 及以上系统会按需请求局域网访问权限。
 
 仓库自带 Gradle Wrapper（`gradlew` / `gradlew.bat`），锁定 Gradle 9.8.1 并校验分发包的 SHA-256，无需预装 Gradle。首次下载依赖需要联网；仓库地址配置在 `settings.gradle`。
 
@@ -295,7 +300,7 @@ app/build/outputs/apk/debug/app-debug.apk
 - ARSC 使用 JSON 编辑，Smali 按 API 28 工作，不保证新 DEX 特性全部兼容。
 - 共存处理修改 Manifest 中的包名等字段；硬编码包名、native 检查、复杂 split 依赖需人工处理。
 - 修改 APK 后需要重新签名。工具签名密钥保存在 AndroidKeyStore，卸载应用会丢失该密钥。
-- `.sh` / ELF 页面为 PTY/VT 终端；右上角“打开终端”保留原 Shell 命令页面及完整流式日志。普通执行运行于应用 UID，不能自动获得 adb shell 的权限；ROOT 模式依赖已有 su。终端支持常用 ANSI/VT，不包含 SSH、会话后台服务或完整 Linux 用户空间。
+- `.sh` / ELF 页面为 PTY/VT 终端；长按左侧菜单的“终端模拟器”可打开当前目录的 Shell 命令页面及完整流式日志。普通执行运行于应用 UID，不能自动获得 adb shell 的权限；ROOT 模式依赖已有 su。终端支持常用 ANSI/VT，不包含 SSH、会话后台服务或完整 Linux 用户空间。
 - 管道执行占用脚本的标准输入，关闭追加输入控件；需要 `read` 交互的脚本使用普通执行。管道末端 sh 的退出码作为结果，不提供 Bash pipefail 语义。
 - ELF 已实测 x86_64 Android 动态 PIE 的普通执行和 ROOT 执行；ARM 和 32 位尚未实机验证。Linux/glibc 程序不能直接当作 Android ELF 执行，ABI、动态库、Android API 和 SELinux 仍会限制运行。不注入 LD_LIBRARY_PATH，不自动部署伴随库。ROOT 自动启动优先原路径，缺少执行位时增加所有者执行权限；启动失败恢复本次权限变化，原文件成功运行后保留该执行位。只读/noexec 挂载及 SELinux 仍有约束。已开始的程序非零退出不会自动重试。普通模式及受限位置的暂存启动与内核原路径 exec 的自身路径有差异，带自身检查的程序可能不兼容；用户 ARM64 样本的保护提示具体触发条件尚未确定，不能认定已解决。
 - `.sh` 和 ELF 无固定文件大小上限，需应用私有存储有足够暂存空间；脚本转码或规范化换行时还需转换副本空间，ELF 运行仍受设备可用内存和系统加载器限制。源文件内容不改写；ROOT 下 ELF 的执行位可能按上述规则改变。脚本保留原 `$0`，工作目录默认原目录；SAF 文件的工作目录默认为应用 files，需手动选择可访问的本地目录。bash/Python 等其他解释器和依赖需设备另行提供。含二进制控制字节的脚本保留原始负载，不规范化换行；未知编码执行不会强制转换，其中非 UTF-8 输出仍可能显示替代字符。终端单次运行最长 30 分钟。输入在后台按顺序写入，待发送数据最多 1 MiB，超限整次输入会被拒绝。主进程退出后首次空闲读取会结束会话；脱离父进程并延迟输出的后台子进程不保证保留后续内容。
@@ -306,13 +311,17 @@ app/build/outputs/apk/debug/app-debug.apk
 
 ## 主要依赖
 
-0.6.40 的改名正则使用 RE2/J 1.8，许可文本位于 `app/src/main/assets/licenses/RE2J-LICENSE.txt`；EXIF 信息读取使用 AndroidX ExifInterface。
+文件改名和列表过滤使用 RE2/J 1.9，许可文本位于 `app/src/main/assets/licenses/RE2J-LICENSE.txt`；EXIF 信息读取使用 AndroidX ExifInterface。
 
-0.6.41 的 MTSX 高亮正则使用 `com.github.florianingerl.util:regex:1.1.11`，压缩使用 Zstandard JNI 1.5.7-6；对应许可包含在 `app/src/main/assets/licenses/REGEX-LICENSE.txt`、`ZSTD-JNI-LICENSE.txt`、`ZSTD-LICENSE.txt`。RE2/J 仍用于文件改名与过滤，未将不受限的回溯正则用于大目录筛选。
+MTSX 高亮正则使用 `com.github.florianingerl.util:regex:1.1.11`，压缩使用 Zstandard JNI 1.6.0-2；对应许可包含在 `app/src/main/assets/licenses/REGEX-LICENSE.txt`、`ZSTD-JNI-LICENSE.txt`、`ZSTD-LICENSE.txt`。
+
+7Z 使用 Apache Commons Compress 1.28.0 和 XZ 1.12。仓库内的 LZMA2 解码器按整个压缩块的解压长度限制字典内存，原始代码来自 [Apache Commons Compress 1.28.0 源码包](https://repo.maven.apache.org/maven2/org/apache/commons/commons-compress/1.28.0/commons-compress-1.28.0-sources.jar)。许可及声明保存在应用 assets/licenses 目录。
 
 RAR 读取依赖 Junrar 8.1.2，许可文本保存在 `third_party/licenses/JUNRAR-LICENSE.txt`；归档样例来源和校验用途见 instrumentation assets 的说明。
 
-依赖版本以 `app/build.gradle` 为准，包括 AndroidX Activity、SwipeRefreshLayout、juniversalchardet、Sora Editor、Zip4j、ARSCLib、smali/baksmali、apksig 和 desugar_jdk_libs。Termux 终端基于固定提交 `8629e632fcb95da272221be327db653fb24befe9`：terminal-view 使用未修改 release AAR，terminal-emulator Java 源码在本地 library module 编译，修改 PTY 描述符管理和结束排空顺序，原生库保持上游版本。上游 AAR、完整源码与许可文本保存在 `third_party/termux/`，具体改动见该目录 `NOTICE.md`。原生 64 位 ELF LOAD 段与 APK ZIP 均检查 16 KB 对齐，但尚未在 ARM 16 KB 实机验证。研究、修改或分发依赖时，应保留各项目要求的许可声明。
+依赖版本见 `app/build.gradle` 和 `gradle/` 下的依赖脚本。FTP 使用 Commons Net 的普通 FTP 客户端。WebDAV 使用 OkHttp 5.5.1 和系统证书信任库。
+
+Termux 终端基于固定提交 `8629e632fcb95da272221be327db653fb24befe9`。terminal-view 和 terminal-emulator 的 Java 源码都在本地编译，包含文本选择、PTY 文件描述符管理和进程退出前输出排空的修改。原生库保持上游版本。上游 AAR、完整源码与许可文本保存在 `third_party/termux/`，具体改动见该目录 `NOTICE.md`。原生 64 位 ELF LOAD 段与 APK ZIP 均检查 16 KB 对齐，但尚未在 ARM 16 KB 实机验证。研究、修改或分发依赖时，应保留各项目要求的许可声明。
 
 ## 许可证
 
@@ -324,15 +333,15 @@ RAR 读取依赖 Junrar 8.1.2，许可文本保存在 `third_party/licenses/JUNR
 
 | 组件 | 版本 | 许可 | 许可文本 |
 |---|---|---|---|
-| AndroidX Activity / SwipeRefreshLayout | 1.10.1 / 1.2.0 | Apache-2.0 | 依赖内 |
+| AndroidX Activity | 1.13.0 | Apache-2.0 | 依赖内 |
 | Termux terminal-view / terminal-emulator | 8629e632fc | Apache-2.0（上游例外条款） | `third_party/termux/Apache-2.0.txt`、`GPL-3.0.txt` |
-| juniversalchardet | 2.5.1 | MPL-1.1 / GPL / LGPL 三选一 | 依赖内 |
-| Sora Editor（editor / language-java / language-textmate） | 0.24.6 | LGPL-2.1 | 依赖内 |
-| zip4j | 2.11.5 | Apache-2.0 | 依赖内 |
+| juniversalchardet | 2.5.2 | MPL-1.1 / GPL / LGPL 三选一 | 依赖内 |
+| Sora Editor（editor / language-java / language-textmate） | 0.24.7 | LGPL-2.1 | 依赖内 |
+| zip4j | 2.12.0 | Apache-2.0 | 依赖内 |
 | junrar | 8.1.2 | UnRAR 限制条款 | `third_party/licenses/JUNRAR-LICENSE.txt` |
 | ARSCLib | 1.4.0 | Apache-2.0 | 依赖内 |
 | smali / baksmali | 2.5.2 | BSD-3-Clause | 依赖内 |
-| apksig | 8.9.0 | Apache-2.0 | 依赖内 |
+| apksig | 9.5.0 | Apache-2.0 | 依赖内 |
 | desugar_jdk_libs | 2.1.5 | GPL-2.0 with Classpath Exception | 依赖内 |
 
 > junrar 的 UnRAR 条款限制"基于其源码开发 RAR 压缩程序"，与本项目的只读解压用途一致；分发时保留原文即可。

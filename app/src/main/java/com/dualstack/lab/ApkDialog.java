@@ -77,17 +77,17 @@ final class ApkDialog {
             if (!dialog.isShowing()) { ApkInstall.discardStage(activity,result.file);return; }
             PackageInfo info = result.info; ApplicationInfo app = info.applicationInfo;
             name.setText(result.label); version.setText(info.versionName); icon.setImageTintList(null); icon.setImageDrawable(result.icon);
-            field(activity, body, fields, "包名", info.packageName, null);
-            field(activity, body, fields, "版本号", Long.toString(code(info)), null);
-            field(activity, body, fields, "安装包大小", FileStore.size(result.file.length()), null);
-            field(activity, body, fields, "签名状态", "检查中…", null);
-            field(activity, body, fields, "加固状态", "检查中…", null);
-            field(activity, body, fields, "目标系统", system(app.targetSdkVersion), null);
-            field(activity, body, fields, "最低系统", system(app.minSdkVersion), null);
+            field(activity, body, fields, "包名", info.packageName);
+            field(activity, body, fields, "版本号", Long.toString(code(info)));
+            field(activity, body, fields, "安装包大小", FileStore.size(result.file.length()));
+            field(activity, body, fields, "签名状态", "检查中…");
+            field(activity, body, fields, "加固状态", "检查中…");
+            field(activity, body, fields, "目标系统", system(app.targetSdkVersion));
+            field(activity, body, fields, "最低系统", system(app.minSdkVersion));
             PackageInfo installed = null;
             try { installed = activity.getPackageManager().getPackageInfo(info.packageName, 0); }
             catch (PackageManager.NameNotFoundException ignored) { }
-            field(activity, body, fields, "已安装", installed == null ? "未安装" : installed.versionName + " (" + code(installed) + ")", null);
+            field(activity, body, fields, "已安装", installed == null ? "未安装" : installed.versionName + " (" + code(installed) + ")");
             if (installed != null && installed.applicationInfo != null) {
                 ApplicationInfo existing = installed.applicationInfo;
                 String external = new File(Environment.getExternalStorageDirectory(), "Android/data/" + info.packageName).getAbsolutePath();
@@ -95,14 +95,14 @@ final class ApkDialog {
                 field(activity, body, fields, "数据目录 2", external, () -> { dialog.dismiss(); jump.accept(new File(external)); });
                 field(activity, body, fields, "APK 路径", existing.sourceDir, () -> { dialog.dismiss(); jump.accept(new File(existing.sourceDir).getParentFile()); });
                 SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
-                field(activity, body, fields, "首次安装", date.format(new Date(installed.firstInstallTime)), null);
-                field(activity, body, fields, "最后更新", date.format(new Date(installed.lastUpdateTime)), null);
-                field(activity, body, fields, "UID", Integer.toString(existing.uid), null);
+                field(activity, body, fields, "首次安装", date.format(new Date(installed.firstInstallTime)));
+                field(activity, body, fields, "最后更新", date.format(new Date(installed.lastUpdateTime)));
+                field(activity, body, fields, "UID", Integer.toString(existing.uid));
             }
             ready[0]=result.file;dialog.getButton(-1).setEnabled(true);
             Tasks.run(activity, () -> inspect(result.file, app.minSdkVersion), details -> {
-                if (dialog.isShowing()) { fields.get("签名状态").setText(details[0]); fields.get("加固状态").setText(details[1]); }
-            }, error -> { if (dialog.isShowing()) fields.get("签名状态").setText("检查失败"); });
+                if (dialog.isShowing()) showInspection(fields, details[0], details[1]);
+            }, error -> { if (dialog.isShowing()) showInspection(fields, "检查失败", "无法检查"); });
         }, error -> { version.setText(error.getMessage()); dialog.getButton(-1).setEnabled(false); });
     }
     private record Info(File file, PackageInfo info, String label, android.graphics.drawable.Drawable icon) {}
@@ -126,20 +126,34 @@ final class ApkDialog {
         }
         return new String[]{verified.isVerified() ? String.join(" / ", schemes) : "签名校验失败", packed};
     }
-    private static void field(Activity activity, LinearLayout parent, Map<String, TextView> fields, String key, String value, Runnable click) {
+    private static void showInspection(Map<String, TextView> fields, String signature, String protection) {
+        updateField(fields, "签名状态", signature);
+        updateField(fields, "加固状态", protection);
+    }
+    private static void updateField(Map<String, TextView> fields, String label, String value) {
+        TextView text = fields.get(label);
+        text.setText(value);
+        ((View) text.getParent()).setContentDescription(label + " " + value);
+    }
+    private static void field(Activity activity, LinearLayout parent, Map<String, TextView> fields, String key, String value) {
+        field(activity, parent, fields, key, value, null);
+    }
+    private static void field(Activity activity, LinearLayout parent, Map<String, TextView> fields,
+                              String key, String value, Runnable jump) {
         LinearLayout row = Ui.row(activity);
-        int height = Ui.dp(activity, click == null ? 30 : 48);
+        var accessibility = activity.getSystemService(android.view.accessibility.AccessibilityManager.class);
+        int minHeight = Ui.dp(activity, accessibility != null && accessibility.isTouchExplorationEnabled() ? 48 : 30);
         TextView label = Ui.single(activity, key, 13, Ui.TEXT);
-        row.addView(label, new LinearLayout.LayoutParams(Ui.dp(activity, 82), height));
+        label.setMinHeight(minHeight);
+        row.addView(label, new LinearLayout.LayoutParams(Ui.dp(activity, 82), -2));
         TextView text = Ui.single(activity, value, 13, Ui.MUTED); text.setEllipsize(TextUtils.TruncateAt.END);
-        text.setContentDescription(key + " " + value); text.setTooltipText(value);
-        row.addView(text, new LinearLayout.LayoutParams(0, height, 1));
-        text.setOnLongClickListener(v -> { copy(activity, text.getText().toString()); return true; });
-        label.setOnLongClickListener(v -> { copy(activity, text.getText().toString()); return true; });
-        if (click != null) {
-            row.setOnClickListener(v -> click.run());
-            text.setOnClickListener(v -> click.run());
-            label.setOnClickListener(v -> click.run());
+        text.setMinHeight(minHeight);
+        row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setContentDescription(key + " " + value);
+        row.setOnLongClickListener(v -> { copy(activity, text.getText().toString()); return true; });
+        if (jump != null) {
+            row.setBackground(Ui.ripple(android.graphics.Color.TRANSPARENT));
+            row.setOnClickListener(v -> jump.run());
         }
         fields.put(key, text); parent.addView(row);
     }

@@ -64,7 +64,9 @@ public class ArchiveToolsActivity extends LabActivity {
                 if(isFinishing()||isDestroyed()||token!=generation){if(result!=null)Tasks.IO.execute(result::close);return;}
                 tools=result;setBusy(false);
                 if(error!=null){status.setText(progress.cancelled.get()?"读取已停止":"无法打开归档");report.setText(message(error));return;}
-                metadata.setText(tools.source.name+"\n"+tools.entries+" 项 · "+(tools.split?tools.volumes+" 个分卷":"普通 ZIP")+(tools.encrypted?" · 已加密":""));
+                metadata.setText(getString(R.string.archive_metadata, tools.source.name, tools.entries,
+                        tools.split ? getString(R.string.archive_volumes, tools.volumes) : getString(R.string.archive_regular),
+                        tools.encrypted ? getString(R.string.archive_encrypted) : ""));
                 comment.setText(screenState.hasDraft?screenState.draft:tools.comment());
                 if(screenState.hasDraft){int length=comment.length();comment.setSelection(Math.min(length,Math.max(0,screenState.selectionStart)),Math.min(length,Math.max(0,screenState.selectionEnd)));}
                 status.setText(screenState.status);report.setText(screenState.report);scroll.post(()->scroll.scrollTo(0,screenState.scroll));mergePickedDirectory();
@@ -102,7 +104,7 @@ public class ArchiveToolsActivity extends LabActivity {
     }
     private void verify(char[] password){execute("读取并校验",()->{try{return tools.verify(password,progress.cancelled::get,this::updateProgress).text();}finally{Arrays.fill(password,'\0');}});}
     private void askMerge(){
-        EditText name=Ui.input(this,"合并后的文件名.zip");String original=tools.source.name;int dot=original.lastIndexOf('.');name.setText((dot>0?original.substring(0,dot):original)+"-merged.zip");
+        EditText name=Ui.input(this,"合并后的文件名.zip");String original=tools.source.name;int dot=original.lastIndexOf('.');name.setText(getString(R.string.archive_merge_name, dot > 0 ? original.substring(0, dot) : original));
         AlertDialog dialog=MaterialDialogs.builder(this).setTitle("合并 ZIP 分卷").setView(name).setNegativeButton("取消",null).setNeutralButton("选择目录",null).setPositiveButton("保存到原目录",null).create();
         dialog.setOnShowListener(d->{
             dialog.getButton(-1).setEnabled(tools.store.parent(tools.source)!=null&&tools.store.parent(tools.source).container==null);
@@ -121,7 +123,9 @@ public class ArchiveToolsActivity extends LabActivity {
     }
     private void updateProgress(ArchiveTools.Progress value){
         long now=android.os.SystemClock.uptimeMillis();if(now-lastProgressUi<100&&value.checked()!=value.total())return;lastProgressUi=now;
-        runOnUiThread(()->{if(isFinishing()||isDestroyed()||!busy)return;status.setText(value.phase()+" · "+value.checked()+" / "+value.total()+" 项\n"+FileStore.size(value.bytes())+(value.totalBytes()>0?" / "+FileStore.size(value.totalBytes()):"")+"\n"+value.entry());meter.setIndeterminate(value.totalBytes()<=0);if(value.totalBytes()>0)meter.setProgress((int)Math.min(100,100d*value.bytes()/value.totalBytes()));});
+        runOnUiThread(()->{if(isFinishing()||isDestroyed()||!busy)return;status.setText(getString(R.string.archive_verify_progress, value.phase(), value.checked(), value.total(),
+                value.totalBytes() > 0 ? getString(R.string.progress_of, FileStore.size(value.bytes()), FileStore.size(value.totalBytes()))
+                        : FileStore.size(value.bytes()), value.entry()));meter.setIndeterminate(value.totalBytes()<=0);if(value.totalBytes()>0)meter.setProgress((int)Math.min(100,100d*value.bytes()/value.totalBytes()));});
     }
     private String message(Exception error){return Objects.requireNonNullElse(error.getMessage(),error.getClass().getSimpleName());}
     @Override protected void onActivityResult(int request,int result,Intent data){

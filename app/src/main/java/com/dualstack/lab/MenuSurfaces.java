@@ -12,8 +12,13 @@ import android.view.View;
 import android.view.Window;
 import android.widget.*;
 
+import java.util.List;
+
 /** Shared presentation for action menus; actions and selection remain owned by the caller. */
 final class MenuSurfaces {
+    record Command(String title, int icon, Runnable action) { }
+    record Group(String title, List<Command> commands) { }
+
     static android.graphics.drawable.Drawable surface(Context c, int color, int radius) {
         int corner = SettingsDesign.radius(radius);
         return new RippleDrawable(ColorStateList.valueOf(Ui.rippleColor()),

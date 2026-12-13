@@ -35,6 +35,23 @@ public class ArchivePathInstrumentedTest {
         }
         return file;
     }
+    @Test public void failedExtractionPreservesOriginalAndExistingOutput() throws Exception {
+        var context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var store = new FileStore(context);
+        var work = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "extract-delete-check-");
+        try {
+            var archive = work.resolve("broken.zip");
+            byte[] payload = {1, 2, 3, 4};
+            java.nio.file.Files.write(archive, payload);
+            var target = java.nio.file.Files.createDirectory(work.resolve("out"));
+            var existing = target.resolve("existing.txt");
+            java.nio.file.Files.write(existing, payload);
+            assertThrows(java.io.IOException.class, () -> store.extractSelection(
+                    java.util.List.of(FileStore.local(archive.toFile())), FileStore.local(target.toFile()), null, false, true));
+            assertArrayEquals(payload, java.nio.file.Files.readAllBytes(archive));
+            assertArrayEquals(payload, java.nio.file.Files.readAllBytes(existing));
+        } finally { store.delete(FileStore.local(work.toFile())); }
+    }
     @Test public void dotAndLegacySeparatorMembersBrowseReadAndExtractConsistently() throws Exception {
         File archive = zip("paths.zip", "./", "./notes.txt", "./nested/./first.txt", "nested\\second.txt");
         assertEquals(List.of("nested/", "notes.txt"), ArchiveOps.list(archive, "").stream().map(ArchiveOps.Item::path).toList());

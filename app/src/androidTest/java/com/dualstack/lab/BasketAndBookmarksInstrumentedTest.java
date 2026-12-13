@@ -87,6 +87,42 @@ public class BasketAndBookmarksInstrumentedTest {
         try { FileBasket.resolve(store, new FileBasket(context).items()); fail("stale source"); }
         catch (IOException e) { assertTrue(e.getMessage().contains(f.getPath())); }
     }
+    @Test public void bookmarksFollowTheLastPulledPaneInBothDirections() throws Exception {
+        text(left, "left-before.txt", "l");
+        text(right, "right-before.txt", "r");
+        DirectoryPlaces places = new DirectoryPlaces(context);
+        places.clear(true);
+        for (String name : List.of("to-right", "to-left")) {
+            File destination = new File(root, name);
+            assertTrue(destination.mkdir());
+            text(destination, name + ".txt", name);
+            places.bookmark(DirectoryPlaces.Entry.from(FileStore.local(destination)));
+        }
+        SharedPreferences settings = FileManagerSettings.prefs(context);
+        boolean selectByPosition = settings.getBoolean("gesture-side", false);
+        if (selectByPosition) settings.edit().putBoolean("gesture-side", false).commit();
+        try (var screen = ActivityScenario.launch(MainActivity.class)) {
+            item(By.desc("双栈 Lab · " + left.getPath()));
+            item(By.text("right-before.txt"));
+            pullThenOpenBookmark("右窗口文件列表", "to-right");
+            item(By.desc("左窗口文件列表").hasDescendant(By.text("left-before.txt")));
+            pullThenOpenBookmark("左窗口文件列表", "to-left");
+            item(By.desc("右窗口文件列表").hasDescendant(By.text("to-right.txt")));
+        } finally {
+            if (selectByPosition) settings.edit().putBoolean("gesture-side", true).commit();
+        }
+    }
+
+    private void pullThenOpenBookmark(String pane, String name) {
+        Rect list = item(By.desc(pane)).getVisibleBounds();
+        int y = list.top + Ui.dp(context, 105);
+        assertTrue(device.swipe(list.centerX(), y, list.centerX(), y + Ui.dp(context, 185), 30));
+        openSheet();
+        item(By.desc("目录快捷项 " + name)).click();
+        item(By.desc(pane).hasDescendant(By.text(name + ".txt")));
+        item(By.desc("双栈 Lab · " + new File(root, name).getPath()));
+    }
+
     @Test public void groupSavedThroughSheetRestoresBothPanesFiltersAndFocusedSide() throws Exception {
         File target = new File(right, "project"); assertTrue(target.mkdir()); text(target, "right.txt", "r");
         text(left, "keep.txt", "y"); text(left, "hide.bin", "n");
@@ -105,10 +141,13 @@ public class BasketAndBookmarksInstrumentedTest {
             assertEquals(1, saved.size()); assertTrue(saved.get(0).activeRight()); assertEquals("^keep", saved.get(0).left().filter());
         }
     }
+    private void openSheet() {
+        Rect bar = item(By.desc("底部操作栏")).getVisibleBounds();
+        assertTrue(device.swipe(bar.centerX(), bar.centerY(), bar.centerX(), bar.top - Ui.dp(context, 110), 20));
+    }
     private void openGroups() {
-        item(By.desc("更多操作")).click(); var list = item(By.desc("更多操作列表")); var which = By.desc("最近与书签");
-        for (int i = 0; i < 5 && !device.hasObject(which); i++) list.scroll(Direction.DOWN, .75f);
-        item(which).click(); item(By.desc("双窗书签组")).click();
+        openSheet();
+        item(By.desc("双窗书签组")).click();
     }
     @Test public void unavailablePartnerLeavesBothPanesAndSavedGroupsIntact() throws Exception {
         File another = new File(root, "another"); assertTrue(another.mkdir());

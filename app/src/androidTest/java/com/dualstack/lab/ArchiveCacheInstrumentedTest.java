@@ -31,6 +31,36 @@ public class ArchiveCacheInstrumentedTest {
             }
         }
     }
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 27)
+    public void localToolCopyReadsPayloadOnceAndRechecksAfterValidation() throws Exception {
+        File input = new File(folder, "payload.zip"), output = new File(folder, "staged.zip");
+        byte[] bytes = new byte[4 * 1024 * 1024];
+        new Random(119).nextBytes(bytes);
+        try (var zip = new ZipOutputStream(new FileOutputStream(input))) {
+            zip.putNextEntry(new ZipEntry("data")); zip.write(bytes); zip.closeEntry();
+        }
+        FileStore store = new FileStore(context);
+        FileStore.Node node = FileStore.local(input);
+        RootAccess.automatic(node);
+        long before = threadReadBytes();
+        String revision = ArchiveCopies.copy(store, node, output, () -> false);
+        long read = threadReadBytes() - before;
+        assertTrue("Unexpected number of source bytes read: " + read, read >= input.length() && read < input.length() * 1.5);
+        assertEquals(store.fingerprint(node), revision);
+        assertArrayEquals(Files.readAllBytes(input.toPath()), Files.readAllBytes(output.toPath()));
+        assertThrows(IOException.class, () -> ArchiveCopies.copy(store, node, output, () -> false, () -> {
+            try (RandomAccessFile writer = new RandomAccessFile(input, "rw")) {
+                writer.seek(10); writer.write(42);
+            }
+        }));
+    }
+    private long threadReadBytes() throws IOException {
+        try (var in = new BufferedReader(new FileReader("/proc/thread-self/io"))) {
+            for (String line; (line = in.readLine()) != null;)
+                if (line.startsWith("rchar:")) return Long.parseLong(line.substring(6).trim());
+        }
+        throw new IOException("缺少线程读取计数");
+    }
     @Test public void repeatedListsReuseIndexWithoutSharingMutableResults() throws Exception {
         File file = zip("repeat.zip", "dir/one.txt", "dir/two.txt");
         List<ArchiveOps.Item> first = ArchiveOps.list(file, "dir/");

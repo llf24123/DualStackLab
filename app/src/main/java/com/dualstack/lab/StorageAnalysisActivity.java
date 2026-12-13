@@ -16,7 +16,7 @@ public class StorageAnalysisActivity extends LabActivity {
     private boolean duplicates;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() { public void run() {
-        if (scan != null) { status.setText("已扫描 " + scan.scanned + " 个文件" + (duplicates ? " · 已校验 " + scan.hashed : "") + "\n" + scan.current); handler.postDelayed(this, 250); }
+        if (scan != null) { status.setText(getString(R.string.storage_scanning, scan.scanned, duplicates ? getString(R.string.storage_hashed, scan.hashed) : "", scan.current)); handler.postDelayed(this, 250); }
     } };
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved); duplicates = getIntent().getBooleanExtra("duplicates", false);
@@ -42,9 +42,10 @@ public class StorageAnalysisActivity extends LabActivity {
             FileStore store = new FileStore(this); return job.run(store, store.fromKey(getIntent().getStringExtra("directory")), duplicates);
         }, found -> {
             finishScan(); result = found; errors.setEnabled(!found.errors().isEmpty());
-            status.setText("已扫描 " + found.files() + " 个文件 · " + FileStore.size(found.bytes())
-                    + (duplicates ? "\n重复 " + found.duplicates().size() + " 组 · 多余副本 " + FileStore.size(found.duplicates().stream().mapToLong(StorageAnalysis.Duplicates::redundantBytes).sum()) : "")
-                    + "\n未读取 " + found.errorCount() + " 项 · 跳过链接/重复项 " + found.ignored() + " 项");
+            status.setText(getString(R.string.storage_result, found.files(), FileStore.size(found.bytes()),
+                    duplicates ? getString(R.string.storage_duplicates, found.duplicates().size(),
+                            FileStore.size(found.duplicates().stream().mapToLong(StorageAnalysis.Duplicates::redundantBytes).sum())) : "",
+                    found.errorCount(), found.ignored()));
             list.setAdapter(new BaseAdapter() {
                 public int getCount() { return duplicates ? found.duplicates().size() : found.entries().size(); }
                 public Object getItem(int pos) { return duplicates ? found.duplicates().get(pos) : found.entries().get(pos); }
@@ -52,8 +53,8 @@ public class StorageAnalysisActivity extends LabActivity {
                 public View getView(int pos, View convert, ViewGroup parent) {
                     TextView row = convert instanceof TextView text ? text : Ui.text(StorageAnalysisActivity.this, "", 15, Ui.TEXT);
                     row.setMinHeight(Ui.dp(StorageAnalysisActivity.this, 64)); row.setPadding(Ui.dp(StorageAnalysisActivity.this, 16), Ui.dp(StorageAnalysisActivity.this, 8), Ui.dp(StorageAnalysisActivity.this, 16), Ui.dp(StorageAnalysisActivity.this, 8));
-                    if (duplicates) { var group = found.duplicates().get(pos); row.setText(group.files().get(0).name + "\n" + group.files().size() + " 个相同文件 · 每个 " + FileStore.size(group.size())); }
-                    else { var entry = found.entries().get(pos); row.setText(entry.node().name + "\n" + FileStore.size(entry.bytes()) + " · " + entry.files() + " 个文件" + (entry.incomplete() ? " · 未完整统计" : "")); }
+                    if (duplicates) { var group = found.duplicates().get(pos); row.setText(getString(R.string.storage_duplicates_detail, group.files().get(0).name, group.files().size(), FileStore.size(group.size()))); }
+                    else { var entry = found.entries().get(pos); row.setText(getString(R.string.storage_entry, entry.node().name, FileStore.size(entry.bytes()), entry.files(), entry.incomplete() ? getString(R.string.storage_incomplete) : "")); }
                     return row;
                 }
             });

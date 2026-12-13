@@ -17,10 +17,7 @@ final class AndroidDataAccess {
         return null;
     }
     static File path(File file) {
-        String value = file.toPath().toAbsolutePath().normalize().toString();
-        String home = Environment.getExternalStorageDirectory().getPath();
-        if (value.equals("/sdcard") || value.startsWith("/sdcard/")) value = home + value.substring(7);
-        if (value.equals("/storage/self/primary") || value.startsWith("/storage/self/primary/")) value = home + value.substring(21);
+        String value = StorageNavigation.primaryPath(file);
         return value.matches("/storage/emulated/[0-9]+/Android/data(?:/.*)?") ? new File(value) : null;
     }
     static FileStore.Node resolve(Context context, FileStore store, FileStore.Node node) throws IOException {

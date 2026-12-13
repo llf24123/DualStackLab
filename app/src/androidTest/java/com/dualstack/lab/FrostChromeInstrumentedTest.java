@@ -8,6 +8,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ListView;
@@ -29,7 +30,6 @@ import org.junit.runner.RunWith;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -45,6 +45,7 @@ public class FrostChromeInstrumentedTest {
     private final Map<String,Object> saved=new HashMap<>();
     private ActivityScenario<MainActivity> screen;
     private String mode,material;
+    private Boolean wallpaperEnabled;
     private File root,last;
 
     @Before public void setUp() throws Exception {
@@ -52,19 +53,26 @@ public class FrostChromeInstrumentedTest {
         for(String key:new String[]{"left","right","home-left","home-right","filter-left","filter-right","sort-left","sort-right"})
             saved.put(key,main.getAll().get(key));
         mode=appearance.getString("mode",null);material=appearance.getString("material",null);
+        if (appearance.contains(PersonalWallpaper.ENABLED)) {
+            wallpaperEnabled = appearance.getBoolean(PersonalWallpaper.ENABLED, false);
+        }
         SharedPreferences.Editor edit=main.edit();
         for(String side:new String[]{"left","right"})edit.putString(side,root.getPath()).putString("home-"+side,root.getPath())
                 .remove("filter-"+side).remove("sort-"+side);
         edit.commit();
         for(int i=0;i<70;i++)assertTrue(new File(root,"item-"+i).mkdir());
         last=new File(root,"zz-final-folder");assertTrue(last.mkdir());
-        appearance.edit().putString("mode","light").putString("material","frost").commit();
+        appearance.edit().putString("mode","light").putString("material","frost")
+                .putBoolean(PersonalWallpaper.ENABLED, false).commit();
         screen=ActivityScenario.launch(MainActivity.class);
         node(By.desc("左窗口文件列表").hasDescendant(By.text("item-0")));
     }
     @After public void tearDown() throws Exception {
         if(screen!=null)screen.close();
-        appearance.edit().putString("mode",mode).putString("material",material).commit();
+        var colors = appearance.edit().putString("mode",mode).putString("material",material);
+        if (wallpaperEnabled == null) colors.remove(PersonalWallpaper.ENABLED);
+        else colors.putBoolean(PersonalWallpaper.ENABLED, wallpaperEnabled);
+        colors.commit();
         var edit=main.edit();
         for(var entry:saved.entrySet()){
             if(entry.getValue()==null)edit.remove(entry.getKey());
@@ -81,6 +89,13 @@ public class FrostChromeInstrumentedTest {
             Rect top=bounds(path),item=bounds(first);
             assertEquals("Fresh directory starts with its parent row",0,list.getFirstVisiblePosition());
             assertTrue("Parent "+item+" must clear path "+top+"; measured inset "+list.getListPaddingTop(),item.top>=top.bottom);
+            assertFloatingDock(a);
+        });
+        node(By.desc("左窗口文件列表")).scroll(Direction.DOWN, .75f);
+        screen.onActivity(a -> {
+            ListView list = list(a);
+            assertTrue("The directory should scroll with the dock visible", list.getFirstVisiblePosition() > 0);
+            assertFloatingDock(a);
             list.setSelection(list.getCount()-1);
         });
         UiObject2 pane=node(By.desc("左窗口文件列表").hasDescendant(By.text(last.getName())));
@@ -98,7 +113,60 @@ public class FrostChromeInstrumentedTest {
         node(By.desc("双栈 Lab · "+last.getPath()));
     }
 
-    @Test public void overflowIsAnchoredScrollableAndDismissesWithoutNavigating() {
+    private void assertFloatingDock(MainActivity activity) {
+        View dock = (View) ManualAlignmentInstrumentedTest.field(activity, "actions");
+        Rect bar = bounds(dock);
+        Rect window = bounds(activity.getWindow().getDecorView());
+        assertTrue(bar.left > window.left && bar.right < window.right);
+        assertTrue(bar.bottom < window.bottom && dock.getElevation() > 0);
+        for (String side : new String[]{"left", "right"}) {
+            View paneList = (View) ManualAlignmentInstrumentedTest.field(
+                    ManualAlignmentInstrumentedTest.field(activity, side), "list");
+            assertTrue("The scrolling viewport must end above the dock",
+                    bounds(paneList).bottom <= bar.top - Ui.dp(ctx, 6));
+        }
+        Bitmap background = Bitmap.createBitmap(bar.width(), bar.height(), Bitmap.Config.ARGB_8888);
+        try {
+            dock.getBackground().draw(new Canvas(background));
+            int center = bar.width() / 2;
+            for (int y : new int[]{bar.height() / 4, bar.height() / 2, bar.height() * 3 / 4}) {
+                assertEquals("The dock has a uniform opaque surface", Ui.PANEL, background.getPixel(center, y));
+            }
+        } finally {
+            background.recycle();
+        }
+    }
+
+    @Test public void verticalDragSwitchesPaneBeforeTheFingerIsLifted() {
+        node(By.desc("右窗口文件列表").hasDescendant(By.text("item-0")));
+        screen.onActivity(activity -> {
+            Object left = ManualAlignmentInstrumentedTest.field(activity, "left");
+            Object right = ManualAlignmentInstrumentedTest.field(activity, "right");
+            View refresh = (View) ManualAlignmentInstrumentedTest.field(right, "refresh");
+            float x = refresh.getWidth() / 2f;
+            float y = Ui.dp(ctx, 175);
+            long start = SystemClock.uptimeMillis();
+            sendTouch(refresh, start, MotionEvent.ACTION_DOWN, x, y);
+            assertSame(left, ManualAlignmentInstrumentedTest.field(activity, "active"));
+            try {
+                sendTouch(refresh, start, MotionEvent.ACTION_MOVE, x, y - Ui.dp(ctx, 48));
+                assertSame(right, ManualAlignmentInstrumentedTest.field(activity, "active"));
+            } finally {
+                sendTouch(refresh, start, MotionEvent.ACTION_CANCEL, x, y - Ui.dp(ctx, 48));
+            }
+        });
+    }
+
+    private static void sendTouch(View view, long start, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0);
+        try {
+            view.dispatchTouchEvent(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    @Test public void overflowIsAnchoredAndDismissesWithoutNavigating() {
         Rect anchor=node(By.desc("更多操作")).getVisibleBounds();node(By.desc("更多操作")).click();
         UiObject2 menu=node(By.desc("更多操作列表"));Rect popup=menu.getVisibleBounds();
         assertTrue("Menu should sit under its button: "+anchor+" / "+popup,popup.top>=anchor.centerY());
@@ -108,7 +176,8 @@ public class FrostChromeInstrumentedTest {
             Dialog dialog=(Dialog)ManualAlignmentInstrumentedTest.field(a,"frostMore");assertTrue(dialog.isShowing());
             ViewGroup content=(ViewGroup)dialog.getWindow().findViewById(android.R.id.content);
             ArrayList<String> commands=new ArrayList<>();collectCommands(content,commands);
-            Set<String> expected=new HashSet<>(Arrays.asList("刷新","搜索","全选","反选当前列表","过滤","排序方式","打开终端","隐藏文件","添加书签","设为首页","交换窗口","设置","退出","最近与书签","按条件选择","比较另一窗口","目录占用排行","重复文件查找"));
+            Set<String> expected = Set.of("搜索", "反选当前列表", "过滤", "排序方式", "隐藏文件",
+                    "添加书签", "设为首页", "交换窗口", "按条件选择", "比较另一窗口", "目录占用排行", "重复文件查找");
             assertEquals("Every local file action must be offered",expected,new HashSet<>(commands));
             assertEquals("Commands must not appear twice",expected.size(),commands.size());
         });
@@ -118,19 +187,22 @@ public class FrostChromeInstrumentedTest {
         node(By.desc("双栈 Lab · "+root.getPath()));
         node(By.desc("更多操作")).click();node(By.desc("更多操作列表"));device.pressBack();
         assertTrue(device.wait(Until.gone(By.desc("更多操作列表")),5000));
-        node(By.desc("更多操作")).click();menu=node(By.desc("更多操作列表"));
-        BySelector settings=By.desc("设置");
-        for(int i=0;i<6 && menu.findObject(settings)==null;i++){menu.scroll(Direction.DOWN,.68f);menu=node(By.desc("更多操作列表"));}
-        // The first visible sliver of a row may still be moving after the fling.
-        menu.scroll(Direction.DOWN, 1f);
-        device.waitForIdle();
-        node(By.desc("更多操作列表").hasDescendant(settings)).findObject(settings).click();
-        node(By.desc("设置分类：外观与显示"));device.pressBack();node(By.desc("更多操作"));
+        node(By.desc("更多操作")).click();
+        node(By.desc("隐藏文件")).click();
+        node(By.text("不显示隐藏文件"));
+        device.pressBack();
+        node(By.desc("更多操作"));
     }
 
     @Test public void overflowRimStaysAtTheWindowEdgeWhileCommandsScroll() {
         node(By.desc("更多操作")).click();
         node(By.desc("更多操作列表"));
+        screen.onActivity(activity -> {
+            Dialog dialog = (Dialog) ManualAlignmentInstrumentedTest.field(activity, "frostMore");
+            var window = dialog.getWindow();
+            window.setLayout(window.getAttributes().width, Ui.dp(ctx, 300));
+        });
+        device.waitForIdle();
         screen.onActivity(activity -> {
             Dialog dialog = (Dialog) ManualAlignmentInstrumentedTest.field(activity, "frostMore");
             ViewGroup content = dialog.findViewById(android.R.id.content);

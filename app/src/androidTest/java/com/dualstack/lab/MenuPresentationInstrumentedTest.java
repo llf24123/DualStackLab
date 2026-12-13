@@ -2,11 +2,14 @@ package com.dualstack.lab;
 
 import android.app.Dialog;
 import android.content.Context;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
@@ -51,7 +54,16 @@ public class MenuPresentationInstrumentedTest {
     }
     void screenshot(String name){device.waitForIdle();SystemClock.sleep(250);assertTrue(device.takeScreenshot(new File(context.getExternalFilesDir(null),"0645-"+name+".png")));}
     View find(View root,String description){if(description.contentEquals(root.getContentDescription()==null?"":root.getContentDescription()))return root;if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){View match=find(group.getChildAt(i),description);if(match!=null)return match;}return null;}
-    void checkTargets(View root){if(root.isClickable()&&root.isEnabled()&&root.getVisibility()==View.VISIBLE){assertTrue(root.getContentDescription()+" width",root.getWidth()>=Ui.dp(context,48));assertTrue(root.getContentDescription()+" height",root.getHeight()>=Ui.dp(context,48));}if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++)checkTargets(group.getChildAt(i));}
+    void checkTargets(View root) {
+        if (!root.isShown()) return;
+        if (root.isClickable() && root.isEnabled()) {
+            assertTrue(root.getContentDescription() + " width", root.getWidth() >= Ui.dp(context, 48));
+            assertTrue(root.getContentDescription() + " height", root.getHeight() >= Ui.dp(context, 48));
+        }
+        if (root instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) checkTargets(group.getChildAt(i));
+        }
+    }
     void theme(String mode){context.getSharedPreferences("appearance",0).edit().putString("mode",mode).commit();}
     @Test public void settingsLightDarkAndCategoryRemainNavigable(){
         for(String mode:List.of("light","dark")){theme(mode);try(var screen=ActivityScenario.launch(SettingsActivity.class)){
@@ -68,14 +80,105 @@ public class MenuPresentationInstrumentedTest {
             object(By.desc("关闭文件操作")).click();screen.onActivity(a->{Object pane=ManualAlignmentInstrumentedTest.field(a,"active");assertTrue(((Set<?>)ManualAlignmentInstrumentedTest.field(pane,"selected")).isEmpty());});
         }}
     }
-    @Test public void drawerAndMorePreserveNavigation(){
-        for(String mode:List.of("light","dark")){theme(mode);try(var screen=ActivityScenario.launch(MainActivity.class)){
-            object(By.desc("位置与工具")).click();object(By.text("内部存储"));screenshot("drawer-"+mode);
-            device.pressBack();assertTrue(device.wait(Until.gone(By.text("内部存储")),5000));
-            object(By.desc("更多操作")).click();object(By.desc("搜索"));screenshot("more-"+mode);
-            object(By.desc("搜索")).click();assertTrue(device.wait(Until.hasObject(By.textContains("搜索")),5000));
-        }}
+    @Test public void drawerAndMorePreserveNavigation() {
+        FileManagerSettings.prefs(context).edit().putBoolean("sidebar-bookmarks", true).commit();
+        for (ThemeMaterial material : List.of(ThemeMaterial.CLASSIC, ThemeMaterial.FROST)) {
+            String mode = material == ThemeMaterial.FROST ? "dark" : "light";
+            context.getSharedPreferences("appearance", 0).edit()
+                    .putString("material", material.id).putString("mode", mode).commit();
+            try (var screen = ActivityScenario.launch(MainActivity.class)) {
+                object(By.desc("位置与工具")).click();
+                UiObject2 drawer = object(By.desc("位置与工具列表"));
+                assertFalse(drawer.isScrollable());
+                assertNull(drawer.findObject(By.clazz(ScrollView.class)));
+                assertFalse(device.hasObject(By.text("文本编辑器")));
+                object(By.text("内部存储"));
+                for (String tool : List.of("终端模拟器", "设备信息", "已安装应用", "网络存储", "书签")) {
+                    object(By.text(tool));
+                }
+                screen.onActivity(activity -> {
+                    Dialog panel = (Dialog) ManualAlignmentInstrumentedTest.field(activity, "drawer");
+                    View content = panel.getWindow().findViewById(android.R.id.content);
+                    View entries = find(content, "位置与工具列表");
+                    checkTargets(content);
+                    Rect listBounds = new Rect();
+                    assertTrue(entries.getGlobalVisibleRect(listBounds));
+                    int bottom = listBounds.top;
+                    for (String name : List.of("根目录", "内部存储", "终端模拟器", "设备信息", "已安装应用", "网络存储", "书签", "设置")) {
+                        View row = drawerRow(entries, name);
+                        Rect bounds = new Rect();
+                        assertTrue(name, row.getGlobalVisibleRect(bounds));
+                        assertEquals(name, row.getHeight(), bounds.height());
+                        assertTrue(name + " must start on a new row", bounds.top >= bottom);
+                        assertEquals(name, drawerRow(entries, "设置").getWidth(), bounds.width());
+                        bottom = bounds.bottom;
+                    }
+                    assertTrue("Leave a modest bottom inset on a roomy drawer", entries.getPaddingBottom() >= Ui.dp(context, 8));
+                    assertEquals(listBounds.bottom - entries.getPaddingBottom(), bottom);
+                    Rect bookmarks = new Rect(), settings = new Rect();
+                    assertTrue(drawerRow(entries, "书签").getGlobalVisibleRect(bookmarks));
+                    assertTrue(drawerRow(entries, "设置").getGlobalVisibleRect(settings));
+                    assertTrue("Settings should have space above its card", settings.top - bookmarks.bottom >= Ui.dp(context, 12));
+                });
+                screenshot("drawer-" + mode);
+                object(By.text("书签")).click();
+                object(By.desc("最近与书签面板"));
+                device.pressBack();
+                assertTrue(device.wait(Until.gone(By.desc("最近与书签面板")), 5000));
+                object(By.desc("位置与工具")).click();
+                UiObject2 settings = device.findObject(By.desc("设置"));
+                if (settings == null) settings = object(By.text("设置"));
+                settings.click();
+                object(By.desc("设置分类：外观与显示"));
+                device.pressBack();
+                object(By.desc("更多操作")).click();
+                object(By.desc("搜索"));
+                screen.onActivity(activity -> {
+                    View menu = material == ThemeMaterial.FROST
+                            ? ((Dialog) ManualAlignmentInstrumentedTest.field(activity, "frostMore")).getWindow().getDecorView()
+                            : ((PopupWindow) ManualAlignmentInstrumentedTest.field(activity, "popupMenu")).getContentView();
+                    for (String removed : List.of("设置", "退出", "最近与书签", "全选", "打开终端", "刷新")) {
+                        assertNull(removed, find(menu, removed));
+                    }
+                    for (String command : List.of("隐藏文件", "反选当前列表", "添加书签", "交换窗口")) {
+                        assertNotNull(command, find(menu, command));
+                    }
+                });
+                screenshot("more-" + mode);
+                object(By.desc("搜索")).click();
+                assertTrue(device.wait(Until.hasObject(By.textContains("搜索")), 5000));
+            }
+        }
     }
+    @Test public void shortDrawerPagesReachEveryCommandWithoutScrolling() {
+        var prefs = FileManagerSettings.prefs(context);
+        prefs.edit().putBoolean(FileManagerSettings.WORKSPACE_ENABLED, true).putBoolean("sidebar-bookmarks", true).commit();
+        try (var screen = ActivityScenario.launch(MainActivity.class)) {
+            object(By.desc("位置与工具")).click();
+            object(By.text("根目录"));
+            screen.onActivity(activity -> {
+                Dialog drawer = (Dialog) ManualAlignmentInstrumentedTest.field(activity, "drawer");
+                var window = drawer.getWindow();
+                window.setLayout(window.getAttributes().width, Ui.dp(context, 320));
+            });
+            object(By.textStartsWith("下一页"));
+            Set<String> missing = new LinkedHashSet<>(List.of("根目录", "内部存储", "终端模拟器",
+                    "公共数据目录", "设备信息", "已安装应用", "网络存储", "书签", "设置"));
+            for (int page = 0; page < 5; page++) {
+                UiObject2 list = object(By.desc("位置与工具列表"));
+                assertFalse(list.isScrollable());
+                missing.removeIf(name -> list.findObject(By.text(name)) != null);
+                UiObject2 next = device.findObject(By.textStartsWith("下一页"));
+                if (next == null) break;
+                next.click();
+                device.waitForIdle();
+            }
+            assertTrue("Missing entries on fixed pages: " + missing, missing.isEmpty());
+            object(By.textStartsWith("回到第一页")).click();
+            object(By.text("根目录"));
+        }
+    }
+
     @Test public void internalAndPublicStorageUseTheStandardDrawerRows() throws Exception {
         var settings=FileManagerSettings.prefs(context);
         File workspace=new File(work,"drawer-workspace");
@@ -93,17 +196,23 @@ public class MenuPresentationInstrumentedTest {
                 screen.onActivity(a->{
                     Dialog drawer=(Dialog)ManualAlignmentInstrumentedTest.field(a,"drawer");
                     View root=drawer.getWindow().getDecorView();
-                    LinearLayout standard=drawerRow(root,"设备信息");
-                    for(String title:List.of("内部存储","公共数据目录")){
-                        LinearLayout row=drawerRow(root,title);
-                        assertEquals(LinearLayout.HORIZONTAL,row.getOrientation());
-                        assertEquals(standard.getMinimumHeight(),row.getMinimumHeight());
-                        assertEquals(standard.getPaddingTop(),row.getPaddingTop());
-                        assertEquals(standard.getChildCount(),row.getChildCount());
-                        ImageView icon=(ImageView)row.getChildAt(0);
-                        ImageView standardIcon=(ImageView)standard.getChildAt(0);
-                        assertEquals(standardIcon.getPaddingLeft(),icon.getPaddingLeft());
-                        assertEquals(standardIcon.getImageTintList(),icon.getImageTintList());
+                    LinearLayout standard = drawerRow(root, "设备信息");
+                    ImageView standardIcon = (ImageView) standard.getChildAt(0);
+                    for (String title : List.of("根目录", "内部存储", "公共数据目录")) {
+                        LinearLayout row = drawerRow(root, title);
+                        assertEquals(LinearLayout.HORIZONTAL, row.getOrientation());
+                        assertTrue(row.getHeight() >= Ui.dp(context, 48));
+                        ImageView icon = (ImageView) row.getChildAt(0);
+                        assertEquals(standardIcon.getPaddingLeft(), icon.getPaddingLeft());
+                        assertEquals(standardIcon.getImageTintList(), icon.getImageTintList());
+                    }
+                    LinearLayout rootRow = drawerRow(root, "根目录");
+                    LinearLayout internal = drawerRow(root, "内部存储");
+                    assertTrue(rootRow.getTop() < internal.getTop());
+                    for (LinearLayout row : List.of(rootRow, internal)) {
+                        LinearLayout labels = (LinearLayout) row.getChildAt(1);
+                        LinearLayout capacity = (LinearLayout) labels.getChildAt(1);
+                        assertTrue(capacity.getChildAt(0) instanceof ProgressBar);
                     }
                 });
                 assertFalse(workspace.exists());

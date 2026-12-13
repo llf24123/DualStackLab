@@ -272,11 +272,11 @@ public class SearchActivity extends LabActivity {
         action.setImageResource(running ? R.drawable.ic_stop : R.drawable.ic_search);
         action.setContentDescription(running ? "停止搜索" : "开始搜索");
         String status = state.finished() ? state.cancelled() ? "已停止" : "搜索完成" : state.cancelled() ? "正在停止…" : "搜索中…";
-        progress.setText(status + " · " + nodes.size() + " 项 · 已检查 " + state.scanned()
-                + (state.denied() == 0 ? "" : " · 跳过 " + state.denied())
-                + (nodes.size() >= SearchJob.LIMIT ? " · 达到 " + SearchJob.LIMIT + " 项上限" : "")
-                + (state.error() == null ? "" : " · " + state.error())
-                + (state.notice() == null ? "" : " · " + state.notice()));
+        progress.setText(getString(R.string.search_status, status, nodes.size(), state.scanned(),
+                state.denied() == 0 ? "" : getString(R.string.search_skipped, state.denied()),
+                nodes.size() >= SearchJob.LIMIT ? getString(R.string.search_limit, SearchJob.LIMIT) : "",
+                state.error() == null ? "" : getString(R.string.search_note, state.error()),
+                state.notice() == null ? "" : getString(R.string.search_note, state.notice())));
         history.removeAllViews();
         empty.setText(running ? "正在查找“" + job.query + "”…" : "没有找到“" + job.query + "”" +
                 (job.contents ? "\n仅检查常见文本文件；普通关键词分块搜索完整文件，其他正则受单行 1 Mi 或全文 8 Mi 字符及匹配耗时限制，超限会提示" : "\n可改用内容搜索或关闭区分大小写")

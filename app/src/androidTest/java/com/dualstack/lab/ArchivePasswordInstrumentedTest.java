@@ -27,6 +27,41 @@ public class ArchivePasswordInstrumentedTest {
     }
     @After public void cleanup() throws Exception { store.delete(FileStore.local(work)); }
 
+    @Test public void activeZipReaderRetainsItsPasswordWhenTheCacheChanges() throws Exception {
+        File source = new File(work, "member.txt"), archive = new File(work, "open.zip");
+        byte[] bytes = {1, 2, 3};
+        Files.write(source.toPath(), bytes);
+        ArchiveOps.pack(store, List.of(FileStore.local(source)), archive, "zip", "test".toCharArray());
+        try (var session = new ArchiveOps.ReadSession(archive)) {
+            ArchiveOps.setPassword(archive, "new".toCharArray());
+            ArchiveOps.clearPassword(archive);
+            assertFalse(ArchiveOps.hasPassword(archive));
+            try (InputStream input = session.open("member.txt")) {
+                assertArrayEquals(bytes, FileStore.readBytes(input, 10));
+            }
+        } finally { ArchiveOps.clearPassword(archive); }
+    }
+
+    @Test public void allEncryptedCompressionLevelsRoundTripAndStoreKeepsItsMethod() throws Exception {
+        File source = new File(work, "测试 100%.txt");
+        byte[] bytes = new byte[16384];
+        java.util.Arrays.fill(bytes, (byte) 0x51);
+        Files.write(source.toPath(), bytes);
+        for (int level : new int[]{0, 1, 6, 9}) {
+            File archive = new File(work, "level-" + level + ".zip");
+            char[] password = "test-password".toCharArray();
+            ArchiveOps.pack(store, List.of(FileStore.local(source)), archive, "zip", password, level);
+            try (ZipFile zip = new ZipFile(archive, password)) {
+                var header = zip.getFileHeader(source.getName());
+                assertTrue(header.isEncrypted());
+                assertEquals(level == 0 ? net.lingala.zip4j.model.enums.CompressionMethod.STORE
+                        : net.lingala.zip4j.model.enums.CompressionMethod.DEFLATE,
+                        header.getAesExtraDataRecord().getCompressionMethod());
+                try (var in = zip.getInputStream(header)) { assertArrayEquals(bytes, in.readAllBytes()); }
+            } finally { ArchiveOps.clearPassword(archive); }
+        }
+    }
+
     @Test public void aes256PasswordZipIsCreatedAndRequiresThePassword() throws Exception {
         File source = new File(work, "secret.txt");
         Files.write(source.toPath(), "payload".getBytes(StandardCharsets.UTF_8));

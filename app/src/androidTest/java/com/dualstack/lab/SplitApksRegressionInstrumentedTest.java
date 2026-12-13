@@ -103,10 +103,18 @@ public class SplitApksRegressionInstrumentedTest {
             assertTrue(language.isChecked());
             language.click();
             device.findObject(By.text("确定")).click();
-            assertTrue(device.wait(Until.hasObject(By.textStartsWith("已取消 · language.apk")), 5000));
+            assertLanguageDeselected(device);
             screen.recreate();
-            assertTrue(device.wait(Until.hasObject(By.textStartsWith("已取消 · language.apk")), 12000));
+            assertLanguageDeselected(device);
         }
+    }
+
+    private static void assertLanguageDeselected(UiDevice device) {
+        UiObject2 list = device.wait(Until.findObject(By.desc("APKS 设备选择结果")), 12000);
+        assertNotNull(list);
+        var row = By.textStartsWith("已取消 · language.apk");
+        if (!device.wait(Until.hasObject(row), 800)) list.scroll(Direction.DOWN, 1f);
+        assertTrue(device.wait(Until.hasObject(row), 4000));
     }
 
     @Test public void manifestRejectsMalformedOrUnresolvedMajorVersion() throws Exception {

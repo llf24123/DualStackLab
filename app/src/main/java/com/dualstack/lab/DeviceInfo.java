@@ -28,8 +28,7 @@ final class DeviceInfo {
         out.add("设备", "型号", Build.MODEL); out.add("设备", "产品", Build.PRODUCT);
         out.add("设备", "设备代号", Build.DEVICE); out.add("设备", "主板", Build.BOARD);
         out.add("设备", "硬件", Build.HARDWARE); out.add("设备", "Bootloader", Build.BOOTLOADER);
-        out.add("标识符", "Android ID（本应用/用户/签名作用域）",
-                Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID));
+        out.add("标识符", "Android ID（本应用/用户/签名作用域）", displayAndroidId(context));
         out.add("标识符", "序列号（系统 API）", serial());
         Oaid.Result oaid = Oaid.read(context);
         out.add("标识符", "OAID", oaid.value() == null ? oaid.status() : oaid.value());
@@ -106,6 +105,11 @@ final class DeviceInfo {
         try { StatFs fs = new StatFs(directory.getPath()); out.add("内存与存储", label,
                 FileStore.size(fs.getTotalBytes()) + " 总计 / " + FileStore.size(fs.getAvailableBytes()) + " 可用"); }
         catch (Exception e) { out.add("内存与存储", label, "不可读取：" + e.getClass().getSimpleName()); }
+    }
+    @android.annotation.SuppressLint("HardwareIds") // Explicit device-info field, never used for tracking.
+    private static String displayAndroidId(Context context) {
+        try { return Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID); }
+        catch (SecurityException denied) { return "系统限制读取"; }
     }
     @android.annotation.SuppressLint("MissingPermission") // Optional protected API; denial is an expected field value, not a missing permission flow.
     private static String serial() {

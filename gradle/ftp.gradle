@@ -1,0 +1,21 @@
+// RemoteFtp uses FTPClient only. Do not ship the optional FTPS client or
+// permissive trust managers. HTTPS uses OkHttp and the platform trust store.
+def original = configurations.create("commonsNetOriginal") {
+    canBeConsumed = false
+    transitive = false
+}
+def ftpJar = tasks.register("ftpClientJar", Jar) {
+    archiveFileName = "commons-net-ftp.jar"
+    destinationDirectory = layout.buildDirectory.dir("commons-net")
+    from(zipTree(original.elements.map { it.iterator().next().asFile })) {
+        include "META-INF/LICENSE*", "META-INF/NOTICE*", "org/apache/commons/net/**"
+        exclude "org/apache/commons/net/ftp/FTPS*.class"
+        exclude "org/apache/commons/net/util/TrustManagerUtils*.class"
+    }
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+dependencies {
+    add(original.name, "commons-net:commons-net:3.12.0")
+    implementation files(ftpJar)
+}

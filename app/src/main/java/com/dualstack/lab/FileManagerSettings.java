@@ -30,7 +30,7 @@ final class FileManagerSettings {
     }
     private static void root(Activity activity, boolean commandOnly) {
         LinearLayout body=Ui.column(activity);body.setPadding(Ui.dp(activity,20),0,Ui.dp(activity,20),0);
-        CheckBox enabled=new CheckBox(activity);enabled.setText("自动获取 ROOT 权限");enabled.setMinHeight(Ui.dp(activity,48));enabled.setChecked(prefs(activity).getBoolean("root",true));body.addView(enabled);
+        CheckBox enabled=new CheckBox(activity);enabled.setText(R.string.root_auto);enabled.setMinHeight(Ui.dp(activity,48));enabled.setChecked(prefs(activity).getBoolean("root",true));body.addView(enabled);
         if(commandOnly)enabled.setVisibility(View.GONE);
         EditText command=Ui.input(activity,"su 程序路径，例如 su 或 /debug_ramdisk/su");command.setText(prefs(activity).getString("su","su"));body.addView(command);
         AlertDialog dialog=MaterialDialogs.builder(activity).setTitle(commandOnly?"自定义 su 命令":"ROOT 设置").setView(body).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
@@ -65,7 +65,7 @@ final class FileManagerSettings {
         if(SettingsDesign.themed()) label.setPadding(0,Ui.dp(c,18),0,Ui.dp(c,2));
         body.addView(label);
         SeekBar size=SettingsDesign.slider(c,"底部工具栏下边距");size.setMax(22);size.setProgress(prefs(activity).getInt("gesture-gap",12)-6);body.addView(size);
-        Runnable update=()->{String value=(size.getProgress()+6)+" dp";label.setText("底部工具栏下边距："+value);if(Build.VERSION.SDK_INT>=30)size.setStateDescription(value);};
+        Runnable update=()->{String value=(size.getProgress()+6)+" dp";label.setText(activity.getString(R.string.toolbar_gap, value));if(Build.VERSION.SDK_INT>=30)size.setStateDescription(value);};
         update.run();size.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int p,boolean user){update.run();}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
         View form=body;
         if(SettingsDesign.themed()){ScrollView scroll=new ScrollView(c);scroll.addView(body);form=scroll;}

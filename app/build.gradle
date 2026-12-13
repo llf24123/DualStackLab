@@ -3,6 +3,8 @@ plugins {
 }
 
 apply from: rootProject.file("gradle/junrar.gradle")
+apply from: rootProject.file("gradle/ftp.gradle")
+apply from: rootProject.file("gradle/commons-compress.gradle")
 
 // release 签名材料从 keystore.properties 读取（该文件不进仓库，见 docs/SIGNING.md）。
 // 文件不存在时退回不签名，便于没有密钥的机器直接 assembleRelease。
@@ -13,43 +15,43 @@ if (keystorePropertiesFile.exists()) {
 }
 
 android {
-    buildFeatures { aidl true; buildConfig true }
-    namespace "com.dualstack.lab"
-    compileSdk 36
+    buildFeatures { aidl = true; buildConfig = true }
+    namespace = "com.dualstack.lab"
+    compileSdk = rootProject.ext.androidCompileSdk
 
     defaultConfig {
-        applicationId "com.dualstack.lab"
-        minSdk 26
-        targetSdk 36
-        versionCode 106
-        versionName "0.6.100"
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        applicationId = "com.dualstack.lab"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 119
+        versionName = "0.7.1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         release {
             if (keystorePropertiesFile.exists()) {
-                storeFile file(keystoreProperties.getProperty("storeFile"))
-                storePassword keystoreProperties.getProperty("storePassword")
-                keyAlias keystoreProperties.getProperty("keyAlias")
-                keyPassword keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
             }
         }
     }
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled = false
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
-            debuggable false
+            debuggable = false
             if (keystorePropertiesFile.exists()) {
-                signingConfig signingConfigs.release
+                signingConfig = signingConfigs.release
             }
         }
     }
 
     compileOptions {
-        coreLibraryDesugaringEnabled true
+        coreLibraryDesugaringEnabled = true
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
@@ -58,33 +60,30 @@ android {
 dependencies {
     implementation "dev.rikka.shizuku:api:13.1.5"
     implementation "dev.rikka.shizuku:provider:13.1.5"
-    implementation "androidx.activity:activity:1.10.1"
+    implementation "androidx.activity:activity:1.13.0"
     implementation "androidx.exifinterface:exifinterface:1.4.2"
-    implementation "com.google.re2j:re2j:1.8"
+    implementation "com.google.re2j:re2j:1.9"
     implementation "com.github.florianingerl.util:regex:1.1.11"
     implementation project(":terminal-view")
     implementation project(":terminal-emulator")
-    implementation "com.github.albfernandez:juniversalchardet:2.5.1"
-    implementation "io.github.rosemoe:editor:0.24.6"
-    implementation "io.github.rosemoe:language-java:0.24.6"
-    implementation "io.github.rosemoe:language-textmate:0.24.6"
-    implementation "net.lingala.zip4j:zip4j:2.11.5"
-    implementation "org.apache.commons:commons-compress:1.28.0"
-    implementation "org.tukaani:xz:1.10"
-    implementation "com.github.luben:zstd-jni:1.5.7-6@aar"
+    implementation "com.github.albfernandez:juniversalchardet:2.5.2"
+    implementation "io.github.rosemoe:editor:0.24.7"
+    implementation "io.github.rosemoe:language-java:0.24.7"
+    implementation "io.github.rosemoe:language-textmate:0.24.7"
+    implementation "net.lingala.zip4j:zip4j:2.12.0"
+    implementation "com.github.luben:zstd-jni:1.6.0-2@aar"
     implementation "io.github.reandroid:ARSCLib:1.4.0"
     implementation "org.smali:baksmali:2.5.2"
     implementation "org.smali:smali:2.5.2"
-    implementation "com.android.tools.build:apksig:8.9.0"
-    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    implementation "com.android.tools.build:apksig:9.5.0"
+    implementation "com.squareup.okhttp3:okhttp:5.5.1"
     implementation "com.github.mwiede:jsch:0.2.25"
-    implementation "commons-net:commons-net:3.12.0"
     implementation "eu.agno3.jcifs:jcifs-ng:2.1.10"
     coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.5"
     testImplementation "junit:junit:4.13.2"
     androidTestImplementation "androidx.test:runner:1.6.2"
     androidTestImplementation "androidx.test.ext:junit:1.2.1"
     androidTestImplementation "androidx.test.uiautomator:uiautomator:2.3.0"
-    androidTestImplementation "com.squareup.okhttp3:mockwebserver:4.12.0"
-    androidTestImplementation "com.squareup.okhttp3:okhttp-tls:4.12.0"
+    androidTestImplementation "com.squareup.okhttp3:mockwebserver:5.5.1"
+    androidTestImplementation "com.squareup.okhttp3:okhttp-tls:5.5.1"
 }

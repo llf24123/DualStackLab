@@ -140,8 +140,8 @@ final class ChecksumManifest {
         Scan scan; Result result; Future<?> job, comparisonJob; boolean closed; int generation;
         final Runnable tick = new Runnable() { public void run() {
             if (closed || scan == null) return;
-            progress.setText("已处理 " + scan.completed + " / " + scan.total + " 项 · 已读取 "
-                    + FileStore.size(scan.bytes + scan.currentBytes) + "\n" + scan.current);
+            progress.setText(activity.getString(R.string.checksum_progress, scan.completed, scan.total,
+                    FileStore.size(scan.bytes + scan.currentBytes), scan.current));
             handler.postDelayed(this, 150);
         } };
         Panel(Activity activity, List<FileStore.Node> nodes) { this.activity = activity; this.nodes = nodes; }
@@ -222,17 +222,16 @@ final class ChecksumManifest {
                     activity.runOnUiThread(() -> { if (!closed && generation == version) finished(found); });
                 } catch (Exception error) { activity.runOnUiThread(() -> {
                     if (closed || generation != version) return;
-                    scan = null; handler.removeCallbacks(tick); progress.setText("计算失败：" + message(error));
+                    scan = null; handler.removeCallbacks(tick); progress.setText(activity.getString(R.string.checksum_failed, message(error)));
                     stop.setText("重新计算"); stop.setEnabled(true);
                 }); }
             });
         }
         void finished(Result found) {
             result = found; scan = null; handler.removeCallbacks(tick);
-            progress.setText((found.cancelled ? "已停止" : found.enumerated ? "计算完成" : "目录未完整读取")
-                    + " · 成功 " + found.hashes.size() + " 项 · " + FileStore.size(found.bytes)
-                    + "\n未完成 " + found.remaining.size() + " 项 · 错误 " + found.errorCount + " 项"
-                    + (found.ignored > 0 ? " · 跳过链接/重复项 " + found.ignored : ""));
+            progress.setText(activity.getString(R.string.checksum_result, activity.getString(found.cancelled ? R.string.scan_stopped : found.enumerated ? R.string.hash_done : R.string.scan_incomplete),
+                    found.hashes.size(), FileStore.size(found.bytes), found.remaining.size(), found.errorCount,
+                    found.ignored > 0 ? activity.getString(R.string.scan_ignored, found.ignored) : ""));
             String preview = found.manifest.length() > PREVIEW_LENGTH ? found.manifest.substring(0, PREVIEW_LENGTH)
                     + "\n…预览已省略，分享清单文件可获取完整内容。" : found.manifest;
             if (!found.errors.isEmpty()) preview += "\n未计算项：\n" + String.join("\n", found.errors)

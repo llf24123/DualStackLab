@@ -38,6 +38,22 @@ public class SettingsAlignmentInstrumentedTest {
         }
         try (var paths = Files.walk(work.toPath())) { for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path); }
     }
+    @Test public void rollbackPreservesSetsAndRemovesOnlyNewSyntaxFiles() throws Exception {
+        SharedPreferences prefs = context.getSharedPreferences("editor-display", 0);
+        Set<String> value = new HashSet<>(List.of("alpha", "中文"));
+        assertTrue(prefs.edit().putStringSet("extensions", value).commit());
+        var folder = Files.createDirectories(MtsxSyntax.folder(context).toPath());
+        var retained = Files.write(folder.resolve("retained.mtsx"), new byte[]{1, 2});
+        try (var snapshot = SettingsExtras.snapshot(context, true)) {
+            assertTrue(prefs.edit().clear().commit());
+            Files.write(retained, new byte[]{3});
+            var added = Files.write(folder.resolve("new.mtsx"), new byte[]{4});
+            SettingsExtras.restore(context, snapshot);
+            assertEquals(value, prefs.getStringSet("extensions", null));
+            assertArrayEquals(new byte[]{1, 2}, Files.readAllBytes(retained));
+            assertFalse(Files.exists(added));
+        }
+    }
     @Test public void damagedSyntaxIsBoundedOnExportAndRestorableOnImportFailure() throws Exception {
         File folder = MtsxSyntax.folder(context);
         Files.createDirectories(folder.toPath());

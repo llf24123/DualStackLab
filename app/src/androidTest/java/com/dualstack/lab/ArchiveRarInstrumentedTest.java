@@ -66,6 +66,22 @@ public class ArchiveRarInstrumentedTest {
         assertEquals("keep", new String(Files.readAllBytes(conflict.toPath()), StandardCharsets.UTF_8));
     }
 
+    @Test public void extractingWithDeleteKeepsEveryRarVolume() throws Exception {
+        File first = fixture("volume.part1.rar");
+        File second = fixture("volume.part2.rar");
+        File third = fixture("volume.part3.rar");
+        File fourth = fixture("volume.part4.rar");
+        File output = Files.createDirectory(new File(work, "output").toPath()).toFile();
+        ArchiveOps.setPassword(first, "fixture-password".toCharArray());
+        try {
+            var result = store.extractSelection(List.of(FileStore.local(first)), FileStore.local(output), null, false, true);
+            assertEquals(1, result.outputs().size());
+            assertTrue(result.errors().get(0).contains("分卷"));
+            assertArrayEquals("synthetic content".repeat(3300).getBytes(StandardCharsets.UTF_8),
+                    Files.readAllBytes(new File(output, "fixture.txt").toPath()));
+            for (File volume : List.of(first, second, third, fourth)) assertTrue(volume.isFile());
+        } finally { ArchiveOps.clearPassword(first); }
+    }
     @Test public void rar5EncryptedEntryContinuesAcrossVolumes() throws Exception {
         File first = fixture("volume.part1.rar");
         fixture("volume.part2.rar");

@@ -138,6 +138,39 @@ public class FilePropertiesInstrumentedTest {
         assertNotNull(device.findObject(By.text("校验"))); assertNotNull(device.findObject(By.text("更多")));
         screenshot("light-single");
     }
+    @Test public void directoryLongPressCopiesFullPathsWithoutOpeningAnotherDialog() throws Exception {
+        File video = file(left, "我的 video.mp4", 4), folder = directory(right, "归档");
+        launch(); properties(video);
+        UiObject2 location = object(By.desc("属性目录"));
+        location.click();
+        device.waitForIdle();
+        assertFalse(device.hasObject(By.text("完整路径")));
+        android.content.ClipboardManager clipboard = context.getSystemService(android.content.ClipboardManager.class);
+        object(By.desc("属性名称")).longClick();
+        assertEquals(video.getAbsolutePath(), clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+        location.longClick();
+        assertEquals(video.getAbsolutePath(), clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+        object(By.text("关闭")).click();
+
+        screen.onActivity(activity -> FileProperties.show(activity,
+                List.of(FileStore.local(folder), FileStore.local(video)), () -> { }));
+        object(By.text("名称")).longClick();
+        assertEquals(folder.getAbsolutePath() + "\n" + video.getAbsolutePath(),
+                clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+        object(By.text("目录")).longClick();
+        assertEquals(folder.getAbsolutePath() + "\n" + video.getAbsolutePath(),
+                clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+    }
+    @Test public void documentPropertyCopyUsesDisplayPathWhenTheProviderDefinesOne() throws Exception {
+        var uri = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download/测试 video.mp4");
+        var node = new FileStore.Node("测试 video.mp4", null, uri, false, false, 0, 0);
+        launch();
+        screen.onActivity(activity -> FileProperties.show(activity, List.of(node), () -> {}));
+        object(By.desc("属性名称")).longClick();
+        var clipboard = context.getSystemService(android.content.ClipboardManager.class);
+        assertEquals(new File(android.os.Environment.getExternalStorageDirectory(), "Download/测试 video.mp4").getAbsolutePath(),
+                clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+    }
     @Test public void propertySizeRefreshesOutdatedDirectoryListingMetadata() throws Exception {
         File selected = file(left, "stale-size.bin", 4); FileStore.Node stale = FileStore.local(selected);
         Files.write(selected.toPath(), new byte[8193]); launch();

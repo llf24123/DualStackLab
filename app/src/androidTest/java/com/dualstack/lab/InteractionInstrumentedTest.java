@@ -1,6 +1,9 @@
 package com.dualstack.lab;
 
 import android.content.*;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.SystemClock;
 import android.view.*;
@@ -72,6 +75,91 @@ public class InteractionInstrumentedTest {
     void capture(String name) throws Exception {
         device.waitForIdle(); assertTrue(device.takeScreenshot(new File(evidence, name + ".png")));
         device.dumpWindowHierarchy(new File(evidence, name + ".xml"));
+    }
+    @Test public void createDialogOffersFileAndFolderDirectly() throws Exception {
+        main();
+        find(By.desc("新建")).click();
+        UiObject2 name = find(By.desc("新建名称"));
+        assertFalse(device.hasObject(By.clazz("android.widget.Spinner")));
+        capture("create-file-0102");
+        name.setText("new-folder");
+        find(By.text("文件夹").clazz(android.widget.Button.class)).click();
+        find(By.text("new-folder"));
+        assertTrue(new File(left, "new-folder").isDirectory());
+        find(By.desc("新建")).click();
+        find(By.desc("新建名称")).setText("new-file.txt");
+        find(By.text("文件").clazz(android.widget.Button.class)).click();
+        find(By.text("new-file.txt"));
+        assertTrue(new File(left, "new-file.txt").isFile());
+    }
+    @Test public void extractionCanUseThisPaneAndDeleteOnlyACompletedArchive() throws Exception {
+        File archive = zip();
+        main();
+        find(By.text(archive.getName())).longClick();
+        find(By.desc("文件操作 解压")).click();
+        assertTrue(find(By.desc("解压文件夹名称")).getText().startsWith("external"));
+        capture("extract-0103");
+        find(By.text("解压到当前目录").clazz(android.widget.RadioButton.class)).click();
+        find(By.text("解压到另一窗口路径").clazz(android.widget.CheckBox.class)).click();
+        find(By.text("解压后删除源文件").clazz(android.widget.CheckBox.class)).click();
+        find(By.text("确定").clazz(android.widget.Button.class)).click();
+        awaitContents(new File(left, "inside.txt"), "ZIP_OK");
+        assertTrue(device.wait(Until.gone(By.text(archive.getName())), 10000));
+        assertFalse(archive.exists());
+        assertFalse(new File(right, "inside.txt").exists());
+    }
+    @Test public void compressionNamesFollowTheSelectedFileAndFolder() throws Exception {
+        File file = new File(left, "笔记.txt");
+        Files.write(file.toPath(), new byte[]{42});
+        assertTrue(new File(left, "照片.12").mkdir());
+        main();
+        find(By.text(file.getName())).longClick();
+        find(By.desc("文件操作 压缩")).click();
+        assertEquals("笔记.txt.zip", find(By.desc("压缩文件名称")).getText());
+        find(By.text("取消").clazz(android.widget.Button.class)).click();
+        find(By.text("照片.12")).longClick();
+        find(By.desc("文件操作 压缩")).click();
+        assertEquals("照片.12.zip", find(By.desc("压缩文件名称")).getText());
+        find(By.desc("压缩格式")).click();
+        find(By.text("7Z")).click();
+        assertEquals("照片.12.7z", find(By.desc("压缩文件名称")).getText());
+    }
+    @Test public void batchExtractKeepsArchivePathsAndShowsHiddenEntriesIndependently() throws Exception {
+        context.getSharedPreferences("MainActivity", 0).edit().putBoolean("showHidden", false).commit();
+        File first = new File(left, "first.zip");
+        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(first))) {
+            out.putNextEntry(new ZipEntry(".hidden/entry.txt")); out.write(42); out.closeEntry();
+        }
+        File second = new File(left, "second.zip");
+        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(second))) {
+            out.putNextEntry(new ZipEntry("entry.txt")); out.write(91); out.closeEntry();
+        }
+        Files.write(new File(left, ".local-hidden").toPath(), "hidden".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(new File(right, "first").mkdir());
+        main(); find(By.text("first.zip")).click();
+        find(By.text(".hidden"));
+        device.pressBack(); find(By.text("first.zip"));
+        assertFalse(device.hasObject(By.text(".local-hidden")));
+        scenario.onActivity(current -> {
+            try {
+                var activity = (MainActivity) current;
+                var paneField = MainActivity.class.getDeclaredField("left");
+                paneField.setAccessible(true);
+                Object pane = paneField.get(activity);
+                var selectedField = pane.getClass().getDeclaredField("selected");
+                selectedField.setAccessible(true);
+                @SuppressWarnings("unchecked") var selected = (java.util.Set<String>) selectedField.get(pane);
+                selected.add(FileStore.local(first).key());
+                selected.add(FileStore.local(second).key());
+                var menu = MainActivity.class.getDeclaredMethod("selectionMenu");
+                menu.setAccessible(true); menu.invoke(activity);
+            } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+        });
+        find(By.desc("文件操作 批量解压")).click();
+        find(By.text("确定").clazz(android.widget.Button.class)).click();
+        awaitContents(new File(right, "first (1)/.hidden/entry.txt"), "*");
+        awaitContents(new File(right, "second/entry.txt"), "[");
+        assertEquals(0, new File(right, "first").list().length);
     }
     @Test public void restoredDirectoryBackGoesToParent() throws Exception {
         Files.write(new File(left, "back.txt").toPath(), "back".getBytes()); main(); find(By.text("back.txt"));
@@ -274,11 +362,11 @@ public class InteractionInstrumentedTest {
     @Test public void mainArchiveMenuExtractsIntoOtherPaneAndSelectedFolderWorks() throws Exception {
         File archive = zip(); main(); find(By.text("external.zip")).longClick();
         find(By.desc("文件操作 解压")).click(); find(By.desc("解压文件夹名称")).setText("whole");
-        find(By.text("解压").clazz(android.widget.Button.class)).click();
+        find(By.text("确定").clazz(android.widget.Button.class)).click();
         awaitContents(new File(right, "whole/inside.txt"), "ZIP_OK"); find(By.text("whole"));
         find(By.desc("左窗口文件列表")).findObject(By.text("external.zip")).click(); find(By.text("inside.txt")).longClick();
         find(By.desc("文件操作 解压")).click(); find(By.desc("解压文件夹名称")).setText("partial");
-        find(By.text("解压").clazz(android.widget.Button.class)).click();
+        find(By.text("确定").clazz(android.widget.Button.class)).click();
         awaitContents(new File(right, "partial/inside.txt"), "ZIP_OK"); capture("extract-selected-069");
         assertTrue(archive.exists()); assertTrue(new File(right, "whole/inside.txt").exists());
     }
@@ -378,32 +466,92 @@ public class InteractionInstrumentedTest {
         }
         return null;
     }
-    @Test public void centralShadowUsesNoTouchViewAndAdaptsToThemeAndRotation() throws Exception {
-        main();
-        for (String mode : new String[]{"no", "yes"}) {
-            device.executeShellCommand("cmd uimode night " + mode); device.waitForIdle();
-            scenario.onActivity(a -> {
-                DualPaneLayout panes = descendant(a.getWindow().getDecorView(), DualPaneLayout.class);
-                assertNotNull(panes); assertEquals(2, panes.getChildCount());
-                assertEquals(panes.getChildAt(0).getRight(), panes.getChildAt(1).getLeft());
-                assertFalse(panes.isClickable()); assertFalse(panes.isFocusable());
-                android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
-                        panes.getWidth(), panes.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
-                panes.draw(new android.graphics.Canvas(bitmap));
-                int x = panes.getWidth() / 2, y = panes.getHeight() * 3 / 4;
-                int base = bitmap.getPixel(x + 10, y), edge = bitmap.getPixel(x - 1, y);
-                assertTrue("Missing shadow in " + mode, android.graphics.Color.red(edge) < android.graphics.Color.red(base));
-                assertEquals("Shadow spilled into right pane", base, bitmap.getPixel(x + 1, y));
-                bitmap.recycle();
-            });
-            capture("pane-shadow-" + mode);
+    @Test public void paneShadowsFollowFocusAtAllThreeEdges() throws Exception {
+        SharedPreferences appearance = context.getSharedPreferences("appearance", 0);
+        String savedMode = appearance.getString("mode", null);
+        String savedMaterial = appearance.getString("material", null);
+        try {
+            for (boolean dark : new boolean[]{false, true}) {
+                String mode = dark ? "dark" : "light";
+                appearance.edit().putString("mode", mode)
+                        .putString("material", dark ? ThemeMaterial.FROST.id : ThemeMaterial.CLASSIC.id).commit();
+                main();
+                find(By.desc("双栈 Lab · " + left.getPath()));
+                assertShadows(true);
+                capture("pane-shadows-" + mode + "-left");
+
+                focusPane(false);
+                assertShadows(false);
+                capture("pane-shadows-" + mode + "-right");
+                focusPane(true);
+                assertShadows(true);
+
+                device.setOrientationLeft();
+                find(By.desc("右窗口文件列表"));
+                assertShadows(true);
+                scenario.close();
+                scenario = null;
+                device.setOrientationNatural();
+            }
+        } finally {
+            if (scenario != null) { scenario.close(); scenario = null; }
+            appearance.edit().putString("mode", savedMode).putString("material", savedMaterial).commit();
         }
-        device.setOrientationLeft(); find(By.desc("右窗口文件列表"));
-        scenario.onActivity(a -> {
-            DualPaneLayout panes = descendant(a.getWindow().getDecorView(), DualPaneLayout.class);
-            assertEquals(panes.getChildAt(0).getRight(), panes.getChildAt(1).getLeft());
+    }
+
+    private void focusPane(boolean useLeft) throws Exception {
+        var bounds = find(By.desc(useLeft ? "左窗口文件列表" : "右窗口文件列表")).getVisibleBounds();
+        assertTrue(device.click(bounds.centerX(), bounds.centerY()));
+        find(By.desc("双栈 Lab · " + (useLeft ? left : right).getPath()));
+        SystemClock.sleep(Ui.MOTION_SHORT + 110);
+    }
+
+    private void assertShadows(boolean leftActive) {
+        scenario.onActivity(activity -> {
+            DualPaneLayout panes = descendant(activity.getWindow().getDecorView(), DualPaneLayout.class);
+            assertNotNull(panes);
+            assertEquals(2, panes.getChildCount());
+            int seam = panes.getChildAt(0).getRight();
+            assertEquals(seam, panes.getChildAt(1).getLeft());
+            assertFalse(panes.isClickable());
+            assertFalse(panes.isFocusable());
+            SwipeSelectListView list = descendant(panes, SwipeSelectListView.class);
+            int top = list.getPaddingTop();
+            int bottom = panes.getHeight() - list.getPaddingBottom();
+            int y = (top + bottom) / 2;
+            Bitmap buffer = Bitmap.createBitmap(panes.getWidth(), panes.getHeight(), Bitmap.Config.ARGB_8888);
+            try {
+                buffer.eraseColor(Ui.SURFACE);
+                panes.draw(new Canvas(buffer));
+                for (int side = 0; side < 2; side++) {
+                    View pane = panes.getChildAt(side);
+                    int x = (pane.getLeft() + pane.getRight()) / 2;
+                    int middle = buffer.getPixel(x, y);
+                    assertEquals("The centre of the pane stays at its theme colour", Ui.SURFACE, middle);
+                    int boundaryX = side == 0 ? seam - 1 : seam + 1;
+                    boolean inactive = (side == 0) != leftActive;
+                    int[] edgeColours = {
+                            buffer.getPixel(boundaryX, y),
+                            buffer.getPixel(x, top + Ui.dp(context, 3)),
+                            buffer.getPixel(x, bottom - Ui.dp(context, 2))
+                    };
+                    for (int colour : edgeColours) {
+                        if (inactive) assertTrue("Missing inactive gradient in pane " + side, brightness(colour) < brightness(middle));
+                        else assertEquals("Gradient spilled into the active pane", middle, colour);
+                    }
+                    if (top > Ui.dp(context, 3)) assertEquals(middle, buffer.getPixel(x, top - Ui.dp(context, 3)));
+                    if (list.getPaddingBottom() > Ui.dp(context, 3)) {
+                        assertEquals(middle, buffer.getPixel(x, bottom + Ui.dp(context, 3)));
+                    }
+                }
+            } finally {
+                buffer.recycle();
+            }
         });
     }
+
+    private static int brightness(int color) { return Color.red(color) + Color.green(color) + Color.blue(color); }
+
     @Test public void verticalScrollAndParentRowSwipeDoNotSelectFiles() throws Exception {
         for (int i = 0; i < 80; i++) Files.write(new File(left, String.format("vertical-%03d.txt", i)).toPath(), new byte[]{65});
         main(); find(By.text("vertical-000.txt")); swipeRow(true, "..", true);

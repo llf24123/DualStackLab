@@ -62,9 +62,10 @@ public class HexActivity extends LabActivity {
         searchActions.setVisibility(session.query == null ? View.GONE : View.VISIBLE); grid.invalidate(); grid.requestLayout();
         if (session.saved) setResult(RESULT_OK);
         if (session.document != null) {
-            name.setText((session.document.dirty() ? "● " : "") + session.source.name);
-            status.setText((session.busy ? session.saving ? "正在保存…" : "处理中…" : session.message) + "\n偏移 0x" + Long.toHexString(session.cursor).toUpperCase(Locale.ROOT)
-                    + " · 选中 " + session.selectedLength() + " · 大小 " + session.document.size() + " 字节" + (session.nibble < 0 ? "" : " · 输入 " + Integer.toHexString(session.nibble).toUpperCase(Locale.ROOT) + "_"));
+            name.setText(getString(R.string.hex_name, session.document.dirty() ? "● " : "", session.source.name));
+            status.setText(getString(R.string.hex_details, session.busy ? getString(session.saving ? R.string.hex_saving : R.string.hex_working) : session.message,
+                    session.cursor, session.selectedLength(), session.document.size(),
+                    session.nibble < 0 ? "" : getString(R.string.hex_input, session.nibble)));
         }
         if (session.error != null) { Exception error = session.error; session.error = null; status.setText(error.getMessage()); Tasks.showError(this, error); }
     }
@@ -115,7 +116,7 @@ public class HexActivity extends LabActivity {
     }
     private void range() {
         LinearLayout body = panel(); EditText start = Ui.input(this, "起始偏移"), end = Ui.input(this, "结束偏移（包含该字节）"); body.addView(start); body.addView(end);
-        start.setText(Long.toString(session.cursor)); end.setText(Long.toString(session.cursor));
+        start.setText(String.format(Locale.ROOT, "%d", session.cursor)); end.setText(String.format(Locale.ROOT, "%d", session.cursor));
         AlertDialog d = MaterialDialogs.builder(this).setTitle("选择数据范围").setView(body).setNegativeButton("取消", null).setPositiveButton("选择", null).create();
         d.setOnShowListener(x -> d.getButton(-1).setOnClickListener(v -> { if (!ready()) return; try {
             long a = offset(start.getText().toString()), b = offset(end.getText().toString());
@@ -162,14 +163,28 @@ public class HexActivity extends LabActivity {
     private final class HexGrid extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG); final GestureDetector gestures;
         float downX, downY; boolean edge;
+        long tapped = -1;
         HexGrid() {
-            super(HexActivity.this); setContentDescription("十六进制数据，点击字节定位，长按选择；也可用底部选择按钮输入范围"); setFocusable(true);
+            super(HexActivity.this); setContentDescription("十六进制数据，点击字节定位，长按选择；也可用底部选择按钮输入范围"); setFocusable(true); setClickable(true);
             paint.setTypeface(Typeface.MONOSPACE);
             gestures = new GestureDetector(HexActivity.this, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent e) { return true; }
-                @Override public boolean onSingleTapUp(MotionEvent e) { if (ready()) { long at = hit(e); session.move(at, session.anchor >= 0); } return true; }
+                @Override public boolean onSingleTapUp(MotionEvent e) {
+                    if (!ready()) return false;
+                    tapped = hit(e);
+                    return true;
+                }
                 @Override public void onLongPress(MotionEvent e) { if (ready()) { long at = hit(e); session.move(at, false); session.anchor = session.cursor; render(); menu(); } }
             });
+        }
+        @Override public boolean performClick() {
+            long at = tapped;
+            tapped = -1;
+            if (!ready()) return false;
+            super.performClick();
+            if (at >= 0) session.move(at, session.anchor >= 0);
+            else menu();
+            return true;
         }
         float row() { return Ui.dp(HexActivity.this, 28); }
         long hit(MotionEvent e) {
@@ -204,7 +219,9 @@ public class HexActivity extends LabActivity {
         @Override public boolean onTouchEvent(MotionEvent e) {
             if(e.getActionMasked()==MotionEvent.ACTION_DOWN) { downX=e.getX();downY=e.getY();edge=downX<Ui.dp(HexActivity.this,24)||downX>getWidth()-Ui.dp(HexActivity.this,24); }
             if(edge&&e.getActionMasked()==MotionEvent.ACTION_UP&&Math.abs(e.getX()-downX)>Ui.dp(HexActivity.this,64)&&Math.abs(e.getY()-downY)<Ui.dp(HexActivity.this,48)) { if(downX<getWidth()/2)search();else inspect();return true; }
-            return gestures.onTouchEvent(e)||super.onTouchEvent(e);
+            boolean handled = gestures.onTouchEvent(e);
+            if (tapped >= 0) return performClick();
+            return handled || super.onTouchEvent(e);
         }
     }
 }

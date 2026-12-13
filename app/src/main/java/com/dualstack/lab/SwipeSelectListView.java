@@ -13,6 +13,7 @@ final class SwipeSelectListView extends ListView {
     }
 
     private Selection selection;
+    private Runnable onVerticalDrag, onTouchRelease;
     private final int slop;
     private float downX, downY;
     private int start = INVALID_POSITION;
@@ -28,10 +29,13 @@ final class SwipeSelectListView extends ListView {
     }
 
     void setSelectionListener(Selection listener) { selection = listener; }
+    void setOnVerticalDragListener(Runnable listener) { onVerticalDrag = listener; }
+    void setOnTouchReleaseListener(Runnable listener) { onTouchRelease = listener; }
 
-    void setChromeInsets(int top,int bottom) {
-        measuringChromeInsets=true;
-        setClipToPadding(top==0 && bottom==0);setPadding(0,top,0,bottom);
+    void setChromeTopInset(int top) {
+        measuringChromeInsets = true;
+        setClipToPadding(top == 0);
+        setPadding(0, top, 0, 0);
     }
     @Override public void setSelectionFromTop(int row,int offset) {
         // AbsListView resolves the offset against its *last measured* padding. The menu can
@@ -52,6 +56,7 @@ final class SwipeSelectListView extends ListView {
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) touchInProgress = true;
+        if (action == MotionEvent.ACTION_UP && isEnabled() && onTouchRelease != null) onTouchRelease.run();
         boolean handled = super.dispatchTouchEvent(event);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
                 || (action == MotionEvent.ACTION_DOWN && !handled)) touchInProgress = false;
@@ -74,8 +79,6 @@ final class SwipeSelectListView extends ListView {
         animate().cancel(); clearAnimation(); setAlpha(1f); setTranslationX(0f);
     }
 
-    @Override public boolean performClick() { return super.performClick(); }
-
     private void track(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN && downTime != event.getDownTime()) {
             finishGesture();
@@ -89,7 +92,10 @@ final class SwipeSelectListView extends ListView {
             float dx = Math.abs(event.getRawX() - downX), dy = event.getRawY() - downY;
             if (dx > slop && dx > Math.abs(dy)) cancelPendingInputEvents();
             // Any early vertical travel marks the stroke as a scroll, even if it later drifts sideways.
-            if (!vertical && Math.abs(dy) > slop && Math.abs(dy) * 1.2f >= dx) vertical = true;
+            if (!vertical && Math.abs(dy) > slop && Math.abs(dy) * 1.2f >= dx) {
+                vertical = true;
+                if (onVerticalDrag != null) onVerticalDrag.run();
+            }
             if (!vertical && start > 0 && selection != null
                     && dx > Math.max(slop * 3, Ui.dp(getContext(), 40)) && dx > Math.abs(dy) * 2.2f) {
                 // A deliberate, mostly horizontal stroke starts selection; a slanted scroll does not.
@@ -110,6 +116,8 @@ final class SwipeSelectListView extends ListView {
         return super.onInterceptTouchEvent(event);
     }
 
+    // ListView handles item clicks and accessibility. A consumed swipe must never open the item.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     @Override public boolean onTouchEvent(MotionEvent event) {
         track(event);
         if (selecting) {

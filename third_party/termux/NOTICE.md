@@ -14,8 +14,12 @@ See the delivery evidence for checks of the final APK.
 the corresponding modules. The emulator's native libraries are copied
 unchanged from the pinned AAR. No local NDK is required.
 
-DualStackLab modifications (October 13, 2026), limited to TerminalSession.java:
-- Use independently duplicated file descriptors for the reader and writer.
+DualStackLab modifications in the local Java modules:
+- Adopt the native PTY descriptor with ParcelFileDescriptor. Use separate
+  automatically closed duplicates for the reader and writer.
+- Guard window size changes after session cleanup.
+- Use Android APIs available from API 26 for rendering and text selection.
+  Remove legacy popup compatibility code.
 - Poll the PTY reader and wait for both process exit and reader completion
   before draining the remaining queue, cleaning up, and notifying the UI.
 - Continue draining all readable bytes after parent exit without a fixed

@@ -90,32 +90,42 @@ final class SettingsExtras {
             throw failure;
         }
     }
-    static void restore(Context c,Snapshot snapshot) throws IOException {
-        if(snapshot==null)return;
-        IOException failure=null;
-        for(var group:snapshot.preferences.entrySet()){
-            var edit=c.getSharedPreferences(group.getKey(),0).edit().clear();
-            for(var item:group.getValue().entrySet()){
-                String key=item.getKey();Object value=item.getValue();
-                if(value instanceof Boolean v)edit.putBoolean(key,v);else if(value instanceof String v)edit.putString(key,v);
-                else if(value instanceof Integer v)edit.putInt(key,v);else if(value instanceof Long v)edit.putLong(key,v);
-                else if(value instanceof Float v)edit.putFloat(key,v);
+    static void restore(Context c, Snapshot snapshot) throws IOException {
+        if (snapshot == null) return;
+        IOException failure = new IOException("部分扩展设置恢复失败");
+        for (var group : snapshot.preferences.entrySet()) {
+            try {
+                SettingsBackup.restore(c.getSharedPreferences(group.getKey(), 0), group.getValue(), failure);
+            } catch (RuntimeException error) {
+                failure.addSuppressed(error);
             }
-            if(!edit.commit())failure=new IOException("恢复设置失败："+group.getKey());
         }
         if (snapshot.syntaxDirectory != null) {
             File[] copies = snapshot.syntaxDirectory.listFiles();
-            if (copies == null) throw new IOException("无法读取语法文件回滚副本");
-            for (File copy : copies) {
-                Files.createDirectories(MtsxSyntax.folder(c).toPath());
-                Files.copy(copy.toPath(), new File(MtsxSyntax.folder(c), copy.getName()).toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            if (copies == null) failure.addSuppressed(new IOException("无法读取语法文件回滚副本"));
+            else {
+                for (File copy : copies) {
+                    try {
+                        var folder = Files.createDirectories(MtsxSyntax.folder(c).toPath());
+                        // Both directories are app-private. Rename even when there is no space for another copy.
+                        Files.move(copy.toPath(), folder.resolve(copy.getName()), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } catch (IOException | RuntimeException error) {
+                        failure.addSuppressed(error);
+                    }
+                }
+                Set<String> original = new HashSet<>();
+                for (File copy : copies) original.add(copy.getName());
+                for (File file : MtsxSyntax.installed(c)) {
+                    if (original.contains(file.getName())) continue;
+                    try { Files.deleteIfExists(file.toPath()); }
+                    catch (IOException | RuntimeException error) { failure.addSuppressed(error); }
+                }
             }
-            for (File file : MtsxSyntax.installed(c))
-                if (!new File(snapshot.syntaxDirectory, file.getName()).exists()) Files.deleteIfExists(file.toPath());
         }
-        RootShell.configure(FileManagerSettings.prefs(c).getString("su","su"));RootAccess.setAutomatic(FileManagerSettings.prefs(c).getBoolean("root",true));
-        if(failure!=null)throw failure;
+        RootShell.configure(FileManagerSettings.prefs(c).getString("su", "su"));
+        RootAccess.setAutomatic(FileManagerSettings.prefs(c).getBoolean("root", true));
+        if (failure.getSuppressed().length > 0) throw failure;
     }
     static void apply(Context c,JSONObject data,boolean merge)throws Exception{
         if(data==null)return;validate(data);

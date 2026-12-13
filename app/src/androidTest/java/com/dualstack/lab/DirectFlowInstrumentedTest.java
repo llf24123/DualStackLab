@@ -72,9 +72,13 @@ public class DirectFlowInstrumentedTest {
     @Test public void drawerAndManifestHaveNoTaskCenterOrRecycleBin() throws Exception {
         screen = ActivityScenario.launch(MainActivity.class);
         find(By.desc("位置与工具")).click();
-        find(By.desc("位置与工具列表"));
-        assertTrue(new UiScrollable(new UiSelector().description("位置与工具列表"))
-                .scrollIntoView(new UiSelector().text("设备信息")));
+        assertFalse(find(By.desc("位置与工具列表")).isScrollable());
+        for (int page = 0; page < 5 && !device.hasObject(By.text("设备信息")); page++) {
+            UiObject2 next = device.findObject(By.textStartsWith("下一页"));
+            if (next == null) break;
+            next.click();
+            device.waitForIdle();
+        }
         find(By.text("设备信息"));
         assertFalse(device.hasObject(By.text("任务中心")));
         assertFalse(device.hasObject(By.text("回收站")));

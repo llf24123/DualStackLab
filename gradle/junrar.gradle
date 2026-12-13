@@ -13,8 +13,10 @@ def compilePatch = tasks.register("compileJunrarPatch", JavaCompile) {
 def patchedJar = tasks.register("patchedJunrar", Jar) {
     archiveFileName = "junrar-8.1.2-dualstack.jar"
     destinationDirectory = layout.buildDirectory.dir("junrar")
-    from(compilePatch)
-    from({ zipTree(original.singleFile) }) {
+    from(compilePatch.flatMap { it.destinationDirectory }) { include "**/*.class" }
+    // Keep the original JAR as a lazy input. Resolving singleFile in a CopySpec
+    // closure forces dependency resolution during Android project configuration.
+    from(zipTree(original.elements.map { entries -> entries.iterator().next().asFile })) {
         exclude "com/github/junrar/unpack/ComprDataIO.class"
         exclude "META-INF/MANIFEST.MF"
     }

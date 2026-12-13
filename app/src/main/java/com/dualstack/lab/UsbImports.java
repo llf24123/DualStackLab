@@ -10,7 +10,7 @@ final class UsbImports {
     private record Folder(FileStore.Node node,String relative){}
     static Result photos(FileStore store,FileStore.Node root,FileStore.Node target,String volume)throws Exception{
         store.validateCopy(root,target);
-        File sourcePath=storagePath(root),targetPath=storagePath(target);
+        File sourcePath=FileStore.storagePath(root),targetPath=FileStore.storagePath(target);
         if(sourcePath!=null&&targetPath!=null&&targetPath.getCanonicalFile().toPath().startsWith(sourcePath.getCanonicalFile().toPath()))
             throw new IOException("请选择照片来源目录以外的备份位置");
         var prefs=store.context().getSharedPreferences("usb-imports",Context.MODE_PRIVATE);
@@ -64,16 +64,6 @@ final class UsbImports {
     }
     private static void save(android.content.SharedPreferences prefs,String key,String volume,JSONObject manifest)throws IOException{
         if(!prefs.edit().putString(key,manifest.toString()).putString("last:"+volume,key).commit())throw new IOException("导入记录保存失败");
-    }
-    private static File storagePath(FileStore.Node n){
-        if(n.file!=null)return n.file;
-        if(DataDocumentsProvider.owns(n.uri))return new File(DataDocumentsProvider.path(n.uri));
-        if(n.uri==null||!"com.android.externalstorage.documents".equals(n.uri.getAuthority()))return null;
-        String id=android.provider.DocumentsContract.getDocumentId(n.uri);
-        int split=id.indexOf(':');if(split<=0)return null;
-        String volume=id.substring(0,split);
-        File base="primary".equalsIgnoreCase(volume)?android.os.Environment.getExternalStorageDirectory():new File("/storage",volume);
-        return new File(base,id.substring(split+1));
     }
     static String verify(FileStore store,String volume)throws Exception{
         var p=store.context().getSharedPreferences("usb-imports",0);String key=p.getString("last:"+volume,null);

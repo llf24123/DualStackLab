@@ -10,7 +10,11 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        maven { url = uri("https://maven.aliyun.com/repository/public") }
+        // The mirror can publish a POM before its Android AAR is available.
+        maven {
+            url = uri("https://maven.aliyun.com/repository/public")
+            content { excludeModule("com.github.luben", "zstd-jni") }
+        }
         google()
         mavenCentral()
     }

@@ -24,6 +24,7 @@ final class DirectorySheet {
     private final View recentLine, bookmarkLine;
     private final BaseAdapter adapter;
     private boolean showingBookmarks;
+    boolean fromBookmarks() { return showingBookmarks; }
     /** TRUE while sliding open, FALSE while sliding closed, null when settled or following a finger. */
     private Boolean settling;
     private float closeDragStart;
@@ -89,8 +90,8 @@ final class DirectorySheet {
                 DirectoryPlaces.Entry entry = visible.get(i);
                 row.iconBinding.bind(FileIconTheme.kind(entry.path(),entry.directory()),false);
                 FileIconTheme.nameWeight(row.title,entry.directory());
-                row.title.setText(entry.label()); row.path.setText((SettingsBackup.needsGrant(activity, entry) ? "需重新授权 · " : "")
-                        + (entry.directory() ? "" : "文件 · ") + entry.displayPath());
+                row.title.setText(entry.label()); row.path.setText(activity.getString(R.string.bookmark_path, SettingsBackup.needsGrant(activity, entry) ? activity.getString(R.string.bookmark_grant) : "",
+                        entry.directory() ? "" : activity.getString(R.string.bookmark_file), entry.displayPath()));
                 row.row.setContentDescription((entry.directory() ? "目录快捷项 " : "文件书签 ") + entry.label());
                 return row.row;
             }
@@ -119,7 +120,7 @@ final class DirectorySheet {
     private void show(boolean startHidden) {
         if (isShowing()) return;
         host = activity.findViewById(android.R.id.content);
-        overlay.addView(body, new FrameLayout.LayoutParams(1, 1, Gravity.BOTTOM | Gravity.LEFT));
+        overlay.addView(body, new FrameLayout.LayoutParams(1, 1, Gravity.BOTTOM | Gravity.START));
         host.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
         resize();
         body.setElevation(Ui.dp(activity, 8));
@@ -143,13 +144,14 @@ final class DirectorySheet {
         int bottom = host.getHeight() - bounds.bottom;
         int padding = safeBottom();
         if (params.width == bounds.width() && params.height == bounds.height()
-                && params.leftMargin == bounds.left && params.bottomMargin == bottom
+                && params.leftMargin == bounds.left && params.rightMargin == host.getWidth() - bounds.right
+                && params.bottomMargin == bottom
                 && body.getPaddingBottom() == padding) return;
         float fraction = dialogHeight == 0 ? 0 : body.getTranslationY() / dialogHeight;
         body.animate().cancel(); scrim.animate().cancel();
         dialogHeight = bounds.height();
         params.width = bounds.width(); params.height = bounds.height();
-        params.leftMargin = bounds.left; params.bottomMargin = bottom;
+        params.leftMargin = bounds.left; params.rightMargin = host.getWidth() - bounds.right; params.bottomMargin = bottom;
         body.setLayoutParams(params);
         // The drawer reaches the screen edge; its content keeps clear of the navigation bar.
         body.setPadding(0, 0, 0, padding);
@@ -309,6 +311,7 @@ final class DirectorySheet {
         }
     }
 
+    @android.annotation.SuppressLint("ViewConstructor") // Constructed in code with a required gesture action.
     static final class SwipeLayout extends LinearLayout {
         private final boolean upward;
         private final Runnable action;

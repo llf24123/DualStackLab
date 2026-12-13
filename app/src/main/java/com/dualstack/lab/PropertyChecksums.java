@@ -159,6 +159,33 @@ final class PropertyChecksums {
             }
         } catch (android.system.ErrnoException error) { throw new IOException(error.getMessage(), error); }
     }
+    /** A content-change stamp for copy conflicts. Coarse timestamps require digest verification. */
+    static String copyStamp(FileStore.Node node) throws IOException {
+        if (android.os.Build.VERSION.SDK_INT < 27 || node.file == null || node.directory) return null;
+        if (!node.root) {
+            try { return copyStamp(Os.lstat(node.path())); }
+            catch (android.system.ErrnoException error) { throw new IOException(error); }
+        }
+        String[] fields = RootDirectoryReader.stat(node.path(), "%f|%d:%i:%s:%Y:%a:%u:%g|%Z|%y|%z", false).split("\\|", -1);
+        if (fields.length != 5) return null;
+        try {
+            if (!OsConstants.S_ISREG(Integer.parseUnsignedInt(fields[0], 16))) return null;
+            long modifiedNanos = nanos(fields[3]), changedNanos = nanos(fields[4]);
+            if (changedNanos <= 0 || modifiedNanos < 0) return null;
+            return fields[1] + ":" + modifiedNanos + ":" + Long.parseLong(fields[2]) + ":" + changedNanos;
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
+    private static long nanos(String timestamp) {
+        int dot = timestamp.indexOf('.');
+        if (dot < 0 || dot + 10 > timestamp.length()) return -1;
+        return Long.parseLong(timestamp.substring(dot + 1, dot + 10));
+    }
+    static String copyStamp(StructStat stat) {
+        if (android.os.Build.VERSION.SDK_INT < 27 || !OsConstants.S_ISREG(stat.st_mode) || stat.st_ctim.tv_nsec == 0) return null;
+        return localIdentity(stat);
+    }
     static String localIdentity(StructStat stat) {
         if (android.os.Build.VERSION.SDK_INT >= 27)
             return FileStore.statIdentity(stat) + ":" + stat.st_mtim.tv_nsec + ":" + stat.st_ctim.tv_sec + ":" + stat.st_ctim.tv_nsec;

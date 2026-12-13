@@ -15,6 +15,15 @@ final class RarArchiveOps {
 
     private RarArchiveOps() {}
 
+    static boolean isMultiVolume(File file) throws IOException {
+        try (Archive archive = open(file)) {
+            var header = archive.getMainHeader();
+            return header == null || header.isMultiVolume();
+        } catch (Exception error) {
+            throw io("无法确认 RAR 卷信息", error);
+        }
+    }
+
     static List<ArchiveOps.Item> list(File file, String prefix) throws IOException {
         Map<String, Map<String, ArchiveOps.Item>> folders = new HashMap<>();
         try (Archive archive = open(file)) {
@@ -174,8 +183,7 @@ final class RarArchiveOps {
         }
     }
     private static Archive open(File file, long dictionaryLimit) throws IOException {
-        char[] value = ArchiveOps.password(file);
-        char[] password = value == null ? null : value.clone();
+        char[] password = ArchiveOps.password(file);
         try {
             var options = ArchiveOptions.builder().maxDictionarySize(dictionaryLimit);
             if (password != null) options.password(password);

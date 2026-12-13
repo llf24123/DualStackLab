@@ -29,6 +29,24 @@ public class RootReplaceInstrumentedTest {
         RootAccess.reset(); RootDirectoryReader.close(); RootMutations.close(); session.close();
         new FileStore(context).delete(FileStore.local(work));
     }
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 27)
+    public void guardedCopyHelperRejectsAnEditedTargetAndReplacesAnUnchangedOne() throws Exception {
+        FileStore.Node node = FileStore.local(target);
+        var spec = new RootFileOps.Spec(target.getPath(), node.identity, node.parentIdentity, null, false);
+        String stamp = PropertyChecksums.copyStamp(node);
+        assertNotNull(stamp);
+        Thread.sleep(12);
+        var time = Files.getLastModifiedTime(target.toPath());
+        Files.write(target.toPath(), new byte[]{2, 3, 4, 5});
+        Files.setLastModifiedTime(target.toPath(), time);
+        byte[] payload = new byte[]{9, 8};
+        failure(() -> session.execute(RootFileOps.Request.replace(spec, payload.length, stamp + ":copy"), null,
+                new ByteArrayInputStream(payload)));
+        assertArrayEquals(new byte[]{2, 3, 4, 5}, Files.readAllBytes(target.toPath()));
+        String latest = PropertyChecksums.copyStamp(FileStore.local(target));
+        session.execute(RootFileOps.Request.replace(spec, payload.length, latest + ":copy"), null, new ByteArrayInputStream(payload));
+        assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
+    }
     @Test public void replacementPreservesMetadataAndSessionAcrossMultipleRequests() throws Exception {
         FileStore.FileState before = FileStore.FileState.read(target);
         for (int i = 0; i < 3; i++) {
@@ -139,6 +157,7 @@ public class RootReplaceInstrumentedTest {
         for (int i = 0; i < 2; i++) {
             File payload = new File(work, "payload-" + i); byte[] bytes = new byte[]{(byte) i, 6, 7}; Files.write(payload.toPath(), bytes);
             revision = store.write(node, payload, revision);
+            assertEquals(FileStore.local(target).identity, node.identity);
             assertArrayEquals(bytes, Files.readAllBytes(target.toPath())); assertSame(session, get(RootMutations.class, "cached"));
         }
     }

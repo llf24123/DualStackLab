@@ -11,7 +11,7 @@ import java.util.*;
 final class SettingsBackup {
     static final int LIMIT = 2 * 1024 * 1024;
     private static final Set<String> STRINGS = Set.of("home-left", "home-right", "filter-left", "filter-right");
-    private static final Set<String> BOOLEANS = Set.of("showHidden", "comfortable", "regex-left", "regex-right");
+    private static final Set<String> BOOLEANS = Set.of("showHidden", "showArchiveHidden", "comfortable", "regex-left", "regex-right");
     private static final Set<String> INTEGERS = Set.of("sort-left", "sort-right");
     record Data(JSONObject main, String theme, ThemeMaterial material, Map<ThemeMaterial,IconStyle> iconStyles, List<DirectoryPlaces.Entry> bookmarks, List<DirectoryPlaces.Entry> recent,
                 Map<String, RenameExpression.Config> templates, Map<String, OpenMethods.Choice> openMethods, List<Integer> openOrder, JSONObject extras, List<PaneBookmarks.Group> paneGroups) { }
@@ -158,9 +158,19 @@ final class SettingsBackup {
             if (!methodsEditor.commit()) throw new IOException("保存打开方式失败");
             SettingsExtras.apply(context, data.extras, merge);
         } catch (Exception error) {
-            restore(main, oldMain); restore(appearance, oldTheme); restore(places, oldPlaces);
-            restore(templates, oldTemplates); restore(openMethods, oldMethods);
-            try { SettingsExtras.restore(context, oldExtras); } catch (Exception rollback) { error.addSuppressed(rollback); }
+            int previousErrors = error.getSuppressed().length;
+            restore(main, oldMain, error); restore(appearance, oldTheme, error); restore(places, oldPlaces, error);
+            restore(templates, oldTemplates, error); restore(openMethods, oldMethods, error);
+            try { SettingsExtras.restore(context, oldExtras); }
+            catch (Exception rollback) {
+                error.addSuppressed(rollback);
+                // Keep any syntax files which could not be moved back into place.
+                if (oldExtras != null && oldExtras.syntaxDirectory() != null) {
+                    oldExtras.syntaxDirectory().delete(); // Deletes an empty directory only.
+                    oldExtras = null;
+                }
+            }
+            if (error.getSuppressed().length > previousErrors) throw new IOException("导入失败，部分设置未能恢复，请检查存储空间", error);
             throw error;
         } finally { if (oldExtras != null) oldExtras.close(); }
     }
@@ -180,8 +190,20 @@ final class SettingsBackup {
         else if (value instanceof Integer number) editor.putInt(key, number); else if (value instanceof Long number) editor.putLong(key, number);
         else if (value instanceof Float number) editor.putFloat(key, number);
     }
-    private static void restore(SharedPreferences prefs, Map<String, ?> old) {
-        var editor = prefs.edit().clear(); for (var entry : old.entrySet()) put(editor, entry.getKey(), entry.getValue()); editor.commit();
+    static void restore(SharedPreferences prefs, Map<String, ?> old, Exception failure) {
+        try {
+            var editor = prefs.edit().clear();
+            for (var entry : old.entrySet()) {
+                if (entry.getValue() instanceof Set<?> set) {
+                    Set<String> copy = new HashSet<>();
+                    for (Object item : set) copy.add((String) item);
+                    editor.putStringSet(entry.getKey(), copy);
+                } else put(editor, entry.getKey(), entry.getValue());
+            }
+            if (!editor.commit()) failure.addSuppressed(new IOException("无法写入原设置"));
+        } catch (RuntimeException error) {
+            failure.addSuppressed(error);
+        }
     }
     static boolean needsGrant(Context context, DirectoryPlaces.Entry entry) {
         String key = entry.key(); int depth = 0;

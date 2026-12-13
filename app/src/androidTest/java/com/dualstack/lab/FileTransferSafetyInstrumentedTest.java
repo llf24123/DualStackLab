@@ -83,6 +83,25 @@ public class FileTransferSafetyInstrumentedTest {
         });
     }
 
+    @Test public void localAndDocumentPathsRejectDescendantsInBothDirections() throws Exception {
+        File home = android.os.Environment.getExternalStorageDirectory();
+        File parent = new File(home, "Download/路径 A");
+        File child = new File(parent, "sub");
+        Uri tree = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:Download");
+        FileStore.Node docParent = docDir(tree, "primary:Download/路径 A");
+        FileStore.Node docChild = docDir(tree, "primary:Download/路径 A/sub");
+        FileStore.Node localParent = FileStore.directory(parent, false);
+        assertThrows(IOException.class, () -> store.validateCopy(localParent, docChild));
+        assertThrows(IOException.class, () -> store.validateCopy(docParent, FileStore.directory(child, false)));
+        assertThrows(IOException.class, () -> store.validateCopy(docParent, localParent));
+        store.validateCopy(docParent, FileStore.directory(new File(home, "Download/路径 AB"), false));
+        assertEquals(parent, FileStore.storagePath(docParent));
+        assertEquals(new File("/storage/DEAD-BEEF/测试.txt"), FileStore.storagePath(docDir(tree, "DEAD-BEEF:测试.txt")));
+        assertNull(FileStore.storagePath(docDir(tree, "primary:../other")));
+    }
+    private static FileStore.Node docDir(Uri tree, String id) {
+        return new FileStore.Node("node", null, DocumentsContract.buildDocumentUriUsingTree(tree, id), true, false, 0, 0);
+    }
     @Test public void localRollbackPreservesModifiedTargetAndRemovesUnchangedTarget() throws Exception {
         Path modified = Files.createFile(work.resolve("modified.txt"));
         Path unchanged = Files.createFile(work.resolve("unchanged.txt"));

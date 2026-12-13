@@ -55,7 +55,15 @@ final class FileProperties {
             if (nodes.stream().anyMatch(n -> !parent(n).equals(parent(first)))) directory = "多个目录";
             TextView location = row(activity, body, "目录", directory);
             location.setMinHeight(dp(activity,48)); location.setMaxLines(2); location.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            location.setOnClickListener(v -> message(activity, "完整路径", nodes.stream().map(n -> n.uri != null && !RemoteMount.owns(n.uri) ? n.uri.toString() : n.path()).collect(java.util.stream.Collectors.joining("\n"))));
+            View.OnLongClickListener copyPaths = v -> {
+                String paths = nodes.stream().map(FileProperties::fullPath).collect(java.util.stream.Collectors.joining("\n"));
+                copy(activity, "完整路径", paths);
+                return true;
+            };
+            for (TextView value : List.of(name, location)) {
+                value.setOnLongClickListener(copyPaths);
+                ((View) value.getParent()).setOnLongClickListener(copyPaths);
+            }
             if (single) row(activity, body, "类型", first.directory ? "文件夹" : first.container != null ? "归档内文件" : "文件");
             size = row(activity, body, single ? "大小" : "总大小", "正在计算…"); size.setContentDescription("属性大小");
             if (!single || first.directory) {
@@ -136,7 +144,7 @@ final class FileProperties {
                         errors.setVisibility(calculated.errors().isEmpty() ? View.GONE : View.VISIBLE);
                     });
                 } catch (Exception error) { activity.runOnUiThread(() -> {
-                    if (visible(current)) { size.setText("未知"); status.setText("统计失败：" + error.getMessage()); stop.setVisibility(View.GONE); }
+                    if (visible(current)) { size.setText("未知"); status.setText(activity.getString(R.string.statistics_failed, error.getMessage())); stop.setVisibility(View.GONE); }
                 }); }
             });
             }
@@ -154,9 +162,9 @@ final class FileProperties {
                     activity.runOnUiThread(() -> {
                         if (!visible(current)) return;
                         state = read; modified.setText(date(read.modified()));
-                        permissions.setText((read.link() ? "l" : first.directory ? "d" : "-")
-                                + FilePermissions.symbolic(read.mode()) + " (" + FilePermissions.octal(read.mode()) + ")");
-                        owner.setText("UID " + read.uid()); group.setText("GID " + read.gid());
+                        permissions.setText(activity.getString(R.string.file_permissions, read.link() ? "l" : first.directory ? "d" : "-",
+                                FilePermissions.symbolic(read.mode()), FilePermissions.octal(read.mode())));
+                        owner.setText(activity.getString(R.string.file_uid, read.uid())); group.setText(activity.getString(R.string.file_gid, read.gid()));
                         if (!first.directory) dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(!read.link());
                         if (read.link()) {
                             permissions.setEnabled(false); owner.setEnabled(false); group.setEnabled(false); modified.setEnabled(false);
@@ -178,9 +186,9 @@ final class FileProperties {
         }
         void render(FileStatistics.Snapshot value) {
             String prefix = value.complete() ? "" : value.finished() ? "已统计 " : "计算中 ";
-            size.setText(prefix + exactSize(value.bytes()));
-            if (files != null) files.setText(Long.toString(value.files()));
-            if (folders != null) folders.setText(Long.toString(Math.max(0, value.directories() - (single && first.directory ? 1 : 0))));
+            size.setText(activity.getString(R.string.file_size_progress, prefix, exactSize(value.bytes())));
+            if (files != null) files.setText(activity.getString(R.string.file_count, value.files()));
+            if (folders != null) folders.setText(activity.getString(R.string.file_count, Math.max(0, value.directories() - (single && first.directory ? 1 : 0))));
             List<String> notes = new ArrayList<>();
             if (value.cancelled()) notes.add("已停止，以上为部分结果");
             else if (!value.finished()) notes.add("正在统计…");
@@ -386,13 +394,13 @@ final class FileProperties {
             job[0] = Tasks.INTEGRITY.submit(() -> {
                 try {
                     PropertyChecksums.Values calculated = scan.calculate(new FileStore(activity.getApplicationContext()), node,
-                            bytes -> activity.runOnUiThread(() -> { if (dialog.isShowing() && alive(activity)) progress.setText("已读取 " + exactSize(bytes)); }));
+                            bytes -> activity.runOnUiThread(() -> { if (dialog.isShowing() && alive(activity)) progress.setText(activity.getString(R.string.checksum_bytes, exactSize(bytes))); }));
                     activity.runOnUiThread(() -> {
                         if (!dialog.isShowing() || !alive(activity)) return;
-                        values[0] = calculated; progress.setText("计算完成 · " + exactSize(calculated.bytes())); render.run();
+                        values[0] = calculated; progress.setText(activity.getString(R.string.checksum_complete, exactSize(calculated.bytes()))); render.run();
                     });
                 } catch (Exception error) { activity.runOnUiThread(() -> {
-                    if (dialog.isShowing() && alive(activity)) { hashes.setText("校验失败：" + error.getMessage()); progress.setText(""); }
+                    if (dialog.isShowing() && alive(activity)) { hashes.setText(activity.getString(R.string.verification_failed, error.getMessage())); progress.setText(""); }
                 }); }
             });
         }); showDialog(dialog); return dialog;
@@ -423,6 +431,13 @@ final class FileProperties {
         String text = input.getText().toString().trim(); if (text.isEmpty()) return null;
         try { long value = Long.parseLong(text); if (value < 0 || value > Integer.MAX_VALUE) throw new NumberFormatException(); return value; }
         catch (NumberFormatException error) { throw new IOException("UID/GID 必须为 0–2147483647 的整数"); }
+    }
+    private static String fullPath(FileStore.Node node) {
+        if (node.container != null) return fullPath(node.container) + "!/" + node.entry;
+        java.io.File file = FileStore.storagePath(node);
+        if (file != null) return file.getAbsolutePath();
+        if (RemoteMount.owns(node.uri)) return node.path();
+        return node.uri.toString();
     }
     private static String parent(FileStore.Node node) {
         if(RemoteMount.owns(node.uri)){var parent=RemoteMount.parent(node);return parent==null?node.path():parent.path();}

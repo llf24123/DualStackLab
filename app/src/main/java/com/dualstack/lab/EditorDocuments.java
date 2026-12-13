@@ -23,24 +23,84 @@ final class EditorDocuments {
     }
     static EditorDrafts.State state(String id){synchronized(histories){History history=histories.get(id);return history==null?null:history.state;}}
     static UndoManager undo(String id,String baseline){synchronized(histories){History history=histories.get(id);return history!=null&&Objects.equals(history.baseline,baseline)?history.undo:null;}}
-    static void show(Activity activity,Runnable beforeOpen){
-        List<Entry> values=list(activity);ListView list=new ListView(activity);List<String> labels=new ArrayList<>();
-        Runnable names=()->{labels.clear();for(Entry e:values)labels.add((e.pinned?"★ ":"")+e.name);};names.run();ArrayAdapter<String> adapter=new ArrayAdapter<>(activity,android.R.layout.simple_list_item_1,labels);list.setAdapter(adapter);
-        AlertDialog dialog=MaterialDialogs.builder(activity).setTitle("保留的文件").setView(list).setNegativeButton("关闭",null).create();
-        list.setOnItemClickListener((p,v,pos,id)->{try{Intent intent=Intent.parseUri(values.get(pos).intent,0);intent.setClass(activity,EditorActivity.class);beforeOpen.run();dialog.dismiss();activity.startActivity(intent);if(activity instanceof EditorActivity)activity.finish();}catch(Exception e){Tasks.showError(activity,e);}});
-        DragOrder.install(list,(from,to)->{values.add(to,values.remove((int)from));names.run();adapter.notifyDataSetChanged();save(activity,values);});
-        float[] down=new float[2];list.setOnTouchListener((v,event)->{
-            if(event.getActionMasked()==MotionEvent.ACTION_DOWN){down[0]=event.getX();down[1]=event.getY();}
-            if(event.getActionMasked()==MotionEvent.ACTION_UP&&event.getX()-down[0]>Ui.dp(activity,64)&&Math.abs(event.getY()-down[1])<Ui.dp(activity,32)){
-                int pos=list.pointToPosition((int)down[0],(int)down[1]);if(pos<0)return false;Entry entry=values.get(pos);
-                MaterialDialogs.builder(activity).setTitle(entry.name).setItems(new String[]{entry.pinned?"取消置顶":"置顶","关闭文件"},(d,n)->{
-                    if(n==0){values.remove(entry);Entry changed=new Entry(entry.id,entry.document,entry.name,entry.intent,!entry.pinned);if(changed.pinned)values.add(0,changed);else values.add(changed);}
-                    else{values.remove(entry);synchronized(histories){histories.remove(entry.id);}if(activity instanceof EditorActivity editor)editor.releaseRetention(entry.document);}
-                    save(activity,values);names.run();adapter.notifyDataSetChanged();
-                }).show();MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);list.onTouchEvent(cancel);cancel.recycle();return true;
-            }return false;
-        });dialog.show();
-        if(values.isEmpty())Tasks.toast(activity,"在文本编辑器点击“保留文件”后会显示在这里");
+    static void show(Activity activity, Runnable beforeOpen) {
+        List<Entry> values = list(activity);
+        class DocumentsAdapter extends BaseAdapter {
+            public int getCount() { return values.size(); }
+            public Entry getItem(int position) { return values.get(position); }
+            public long getItemId(int position) { return position; }
+            public View getView(int position, View convert, ViewGroup parent) {
+                LinearLayout row = convert instanceof LinearLayout layout ? layout : Ui.row(activity);
+                if (convert == null) {
+                    TextView name = Ui.single(activity, "", 16, Ui.TEXT);
+                    name.setPaddingRelative(Ui.dp(activity, 16), 0, Ui.dp(activity, 8), 0);
+                    row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                    View more = Ui.icon(activity, R.drawable.ic_more, "文件操作", Ui.TEXT, () -> showActions((Entry) row.getTag()));
+                    more.setFocusable(false);
+                    row.addView(more, Ui.dp(activity, 48), Ui.dp(activity, 48));
+                }
+                Entry item = getItem(position);
+                row.setTag(item);
+                ((TextView)row.getChildAt(0)).setText(item.pinned ? activity.getString(R.string.document_pinned, item.name) : item.name);
+                row.getChildAt(1).setContentDescription(activity.getString(R.string.document_actions, item.name));
+                return row;
+            }
+            void showActions(Entry entry) {
+                MaterialDialogs.builder(activity).setTitle(entry.name)
+                        .setItems(new String[]{entry.pinned ? "取消置顶" : "置顶", "关闭文件"}, (d, n) -> {
+                            if (!values.remove(entry)) return;
+                            if (n == 0) {
+                                Entry changed = new Entry(entry.id, entry.document, entry.name, entry.intent, !entry.pinned);
+                                values.add(changed.pinned ? 0 : values.size(), changed);
+                            } else {
+                                synchronized (histories) { histories.remove(entry.id); }
+                                if (activity instanceof EditorActivity editor) editor.releaseRetention(entry.document);
+                            }
+                            save(activity, values);
+                            notifyDataSetChanged();
+                        }).show();
+            }
+        }
+        DocumentsAdapter adapter = new DocumentsAdapter();
+        ListView list = new ListView(activity) {
+            private float x, y;
+            private Entry target;
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    x = event.getX(); y = event.getY();
+                    int pos = pointToPosition((int)x, (int)y);
+                    target = pos >= 0 && pos < values.size() ? values.get(pos) : null;
+                } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN
+                        || Math.abs(event.getY() - y) >= Ui.dp(activity, 32)) target = null;
+                if (action == MotionEvent.ACTION_UP && target != null && event.getX() - x > Ui.dp(activity, 64)) {
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+                    adapter.showActions(target);
+                    target = null;
+                    return true;
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        list.setAdapter(adapter);
+        AlertDialog dialog = MaterialDialogs.builder(activity).setTitle("保留的文件").setView(list).setNegativeButton("关闭", null).create();
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            try {
+                Intent intent = Intent.parseUri(values.get(pos).intent, 0);
+                intent.setClass(activity, EditorActivity.class);
+                beforeOpen.run(); dialog.dismiss(); activity.startActivity(intent);
+                if (activity instanceof EditorActivity) activity.finish();
+            } catch (Exception e) { Tasks.showError(activity, e); }
+        });
+        DragOrder.install(list, (from, to) -> {
+            values.add(to, values.remove((int) from));
+            adapter.notifyDataSetChanged();
+            save(activity, values);
+        });
+        dialog.show();
+        if (values.isEmpty()) Tasks.toast(activity, "在文本编辑器点击“保留文件”后会显示在这里");
     }
     private EditorDocuments(){}
 }

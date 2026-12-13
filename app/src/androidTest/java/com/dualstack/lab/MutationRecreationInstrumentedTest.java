@@ -93,11 +93,48 @@ public class MutationRecreationInstrumentedTest {
             try {
                 Field field = MainActivity.class.getDeclaredField("right"); field.setAccessible(true);
                 Object pane = field.get(activity); Field highlights = pane.getClass().getDeclaredField("resultHighlights"); highlights.setAccessible(true);
-                assertTrue("Completed output should be selected for a short highlight", ((java.util.Set<?>)highlights.get(pane)).contains(FileStore.local(output).key()));
+                assertTrue("Completed output should be selected for a short highlight", ((java.util.Map<?, ?>)highlights.get(pane)).containsKey(FileStore.local(output).key()));
             } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
         });
         UiObject2 row = device.wait(Until.findObject(By.text(output.getName())), 5000); assertNotNull(row);
         assertFalse(device.hasObject(By.desc("文件操作进度")));
+    }
+
+    @Test public void extractionFailureListSurvivesRecreation() throws Exception {
+        List<FileStore.Node> inputs = new java.util.ArrayList<>();
+        for (String name : List.of("one.zip", "broken.zip", "two.zip")) {
+            File archive = new File(left, name);
+            if ("broken.zip".equals(name)) Files.write(archive.toPath(), new byte[]{1, 2, 3});
+            else try (var zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(archive.toPath()))) {
+                zip.putNextEntry(new java.util.zip.ZipEntry("content.txt"));
+                zip.write(11);
+                zip.closeEntry();
+            }
+            inputs.add(FileStore.local(archive));
+        }
+        CountDownLatch entered = new CountDownLatch(1);
+        release = new CountDownLatch(1);
+        Tasks.Job<FileStore.BatchExtraction> job = () -> {
+            entered.countDown();
+            if (!release.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("test gate timed out");
+            return new FileStore(context).extractSelection(inputs, FileStore.local(right), "auto", true, false);
+        };
+        scenario.onActivity(activity -> {
+            try {
+                Method mutate = MainActivity.class.getDeclaredMethod("mutate", Tasks.Job.class, Tasks.Done.class);
+                mutate.setAccessible(true);
+                mutate.invoke(activity, job, (Tasks.Done<FileStore.BatchExtraction>) result -> fail("Stale callback"));
+            } catch (Exception error) { throw new AssertionError(error); }
+        });
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        scenario.recreate();
+        release.countDown();
+        assertNotNull(device.wait(Until.findObject(By.text("已解压 2 / 3 项")), 10000));
+        assertNotNull(device.wait(Until.findObject(By.textContains("broken.zip")), 3000));
+        assertTrue(new File(right, "one/content.txt").isFile());
+        assertTrue(new File(right, "two/content.txt").isFile());
+        assertTrue(new File(left, "broken.zip").isFile());
+        assertNull(Tasks.activeMutation());
     }
 
     @Test public void partialTransferAfterRecreationKeepsRetryAndOriginalDestination() throws Exception {

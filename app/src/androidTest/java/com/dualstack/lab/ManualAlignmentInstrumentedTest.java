@@ -162,7 +162,7 @@ public class ManualAlignmentInstrumentedTest {
         screen.onActivity(a->invoke(a,"synchronizeOtherPane"));ready(false,work.getPath());
         screen.onActivity(a->{
             assertSame(pane(a,true),field(a,"active"));assertEquals(inside.key(),((FileStore.Node)field(pane(a,true),"location")).key());
-            assertTrue(((Set<?>)field(pane(a,false),"resultHighlights")).contains(zip.getPath()));
+            assertTrue(((Map<?, ?>)field(pane(a,false),"resultHighlights")).containsKey(zip.getPath()));
             assertEquals(1,((Deque<?>)field(pane(a,false),"backHistory")).size());
         });capture("archive-sync");
         screen.onActivity(a->invoke(a,"synchronizeOtherPane"));ready(false,work.getPath());
@@ -175,14 +175,14 @@ public class ManualAlignmentInstrumentedTest {
         navigate(true,FileStore.archiveNode(source,"nested/",true,0,0));
         screen.onActivity(a->invoke(a,"synchronizeOtherPane"));
         FileStore.Node parent=FileStore.archiveNode(FileStore.local(outer),"sub/",true,0,0);ready(false,parent.key());
-        screen.onActivity(a->{assertEquals("inner.zip",entries(a,false).get(0).name);assertTrue(((Set<?>)field(pane(a,false),"resultHighlights")).contains(source.key()));});
+        screen.onActivity(a->{assertEquals("inner.zip",entries(a,false).get(0).name);assertTrue(((Map<?, ?>)field(pane(a,false),"resultHighlights")).containsKey(source.key()));});
     }
     @Test public void fileLongPressCanCreateBookmarkAndClickLocatesWithoutOpeningEditor() {
         launch();object(By.text("2.txt")).longClick();object(By.desc("文件操作 添加书签")).click();
         await(a->new DirectoryPlaces(context).entries(true).size()==1);
         DirectoryPlaces.Entry entry=new DirectoryPlaces(context).entries(true).get(0);assertFalse(entry.directory());assertEquals(left.getPath(),entry.parentKey());
         navigate(true,FileStore.local(right));openBookmark("2.txt",false);ready(true,left.getPath());
-        screen.onActivity(a->assertTrue(((Set<?>)field(pane(a,true),"resultHighlights")).contains(new File(left,"2.txt").getPath())));
+        screen.onActivity(a->assertTrue(((Map<?, ?>)field(pane(a,true),"resultHighlights")).containsKey(new File(left,"2.txt").getPath())));
         capture("file-bookmark");assertEquals(context.getPackageName(),device.getCurrentPackageName());
     }
     @Test public void hiddenAndMissingFileBookmarksKeepPaneUsable() throws Exception {
@@ -190,7 +190,7 @@ public class ManualAlignmentInstrumentedTest {
         File hidden=new File(left,".secret.txt");Files.write(hidden.toPath(),new byte[]{1});
         DirectoryPlaces places=new DirectoryPlaces(context);places.bookmark(DirectoryPlaces.Entry.from(FileStore.local(hidden),FileStore.local(left)));
         launch();openBookmark(hidden.getName(),false);await(a->entries(a,true).stream().anyMatch(n->n.name.equals(hidden.getName())));
-        screen.onActivity(a->assertTrue(((Set<?>)field(pane(a,true),"resultHighlights")).contains(hidden.getPath())));
+        screen.onActivity(a->assertTrue(((Map<?, ?>)field(pane(a,true),"resultHighlights")).containsKey(hidden.getPath())));
         Files.delete(hidden.toPath());openBookmark(hidden.getName(),false);count(4);ready(true,left.getPath());
         screen.onActivity(a->{assertTrue(((View)field(pane(a,true),"list")).isEnabled());invoke(pane(a,true),"up");});ready(true,work.getPath());
     }
@@ -198,7 +198,7 @@ public class ManualAlignmentInstrumentedTest {
         File zip=zip(work,"bookmarked.zip","folder/readme.txt",new byte[]{5});
         FileStore.Node parent=FileStore.archiveNode(FileStore.local(zip),"folder/",true,0,0), file=FileStore.archiveNode(FileStore.local(zip),"folder/readme.txt",false,1,0);
         new DirectoryPlaces(context).bookmark(DirectoryPlaces.Entry.from(file,parent));launch();openBookmark(file.name,false);ready(true,parent.key());
-        screen.onActivity(a->{assertEquals(file.name,entries(a,true).get(0).name);assertTrue(((Set<?>)field(pane(a,true),"resultHighlights")).contains(file.key()));});
+        screen.onActivity(a->{assertEquals(file.name,entries(a,true).get(0).name);assertTrue(((Map<?, ?>)field(pane(a,true),"resultHighlights")).containsKey(file.key()));});
     }
     @Test public void fileBookmarkBackupRetainsTypeParentAndCustomNameAlongsideLegacyDirectories() throws Exception {
         DirectoryPlaces places=new DirectoryPlaces(context);File file=new File(left,"2.txt");

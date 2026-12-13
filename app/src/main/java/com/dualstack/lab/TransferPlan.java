@@ -18,6 +18,7 @@ final class TransferPlan {
     final List<Item> items = new ArrayList<>();
     final Map<String, Set<String>> directoryNames = new HashMap<>();
     final List<FileStore.Node> merged = new ArrayList<>();
+    final Map<FileStore.Node, String> mergedTargets = new LinkedHashMap<>();
     final Set<String> skipped = new HashSet<>();
     final Map<String, FileStore.Node> published = new LinkedHashMap<>();
     final Map<String, FileStore.OutputVersion> versions = new HashMap<>();
@@ -42,9 +43,9 @@ final class TransferPlan {
         final TransferPlan plan = new TransferPlan(); final Deque<Pending> pending = new ArrayDeque<>();
         final Set<String> visited = new HashSet<>();
         final Map<String, Map<String, FileStore.Node>> reserved = new HashMap<>();
-        FileStore.ConflictPolicy allFiles, allDirectories;
+        final ConflictRules rules = new ConflictRules();
         final boolean move;
-        boolean mergeAll, cancelled;
+        boolean cancelled;
         Resolver(Activity activity, FileStore store, boolean move, Consumer<TransferPlan> ready) {
             this.activity = activity; this.store = store; this.move = move; this.ready = ready;
         }
@@ -60,37 +61,42 @@ final class TransferPlan {
         void next() {
             if (cancelled || activity.isFinishing() || activity.isDestroyed()) return;
             while (!pending.isEmpty()) {
-                Pending p = pending.peek();
+                Pending p = pending.removeFirst();
                 FileStore.Node prior = reserved.getOrDefault(p.parent.key(), Collections.emptyMap()).get(p.source.name);
-                if (prior != null) {
-                    pending.removeFirst();
-                    FileStore.ConflictPolicy all = p.source.directory || prior.directory ? allDirectories : allFiles;
-                    if (all == FileStore.ConflictPolicy.SKIP) { plan.skipped.add(p.source.key()); continue; }
-                    if (all == FileStore.ConflictPolicy.KEEP_BOTH) {
-                        plan.items.add(new Item(p.source, p.parent, all, null, null));
-                        continue;
-                    }
-                    showIncoming(p, prior);
-                    return;
+                FileStore.Node other = prior != null ? prior : p.existing;
+                if (other == null) {
+                    add(p, FileStore.ConflictPolicy.KEEP_BOTH, null);
+                    continue;
                 }
-                if (p.existing == null) { pending.removeFirst(); add(p, FileStore.ConflictPolicy.KEEP_BOTH, null); }
-                else if ((p.source.directory || p.existing.directory ? allDirectories : allFiles) == FileStore.ConflictPolicy.SKIP
-                        && !(p.source.directory && p.existing.directory && mergeAll)) {
-                    pending.removeFirst(); plan.skipped.add(p.source.key());
-                } else break;
+                switch (rules.next(p.source.directory, other.directory, prior != null)) {
+                    case SKIP -> plan.skipped.add(p.source.key());
+                    case KEEP_BOTH -> {
+                        if (prior == null) add(p, FileStore.ConflictPolicy.KEEP_BOTH, null);
+                        else plan.items.add(new Item(p.source, p.parent, FileStore.ConflictPolicy.KEEP_BOTH, null, null));
+                    }
+                    case MERGE -> { merge(p); return; }
+                    case OVERWRITE -> { confirmOverwrite(p); return; }
+                    case ASK -> {
+                        if (prior != null) showIncoming(p, prior);
+                        else askExisting(p);
+                        return;
+                    }
+                }
             }
-            if (pending.isEmpty()) { ready.accept(plan); return; }
-            Pending p = pending.removeFirst();
+            ready.accept(plan);
+        }
+        private void askExisting(Pending p) {
             boolean dirs = p.source.directory && p.existing.directory;
-            FileStore.ConflictPolicy all = p.source.directory || p.existing.directory ? allDirectories : allFiles;
-            if (dirs && mergeAll) { merge(p); return; }
-            if (all != null && (all != FileStore.ConflictPolicy.OVERWRITE || !p.source.directory && !p.existing.directory)) { choose(p, all); return; }
-            Tasks.run(activity, Tasks.BROWSE, () -> store.identity(p.existing), expected -> show(p, expected, dirs), this::failed);
+            Tasks.run(activity, Tasks.BROWSE, () -> {
+                boolean resumable = dirs && !move && RemoteMount.owns(p.existing.uri)
+                        && RemoteMount.get(p.existing.uri).canResume(p.source, p.existing);
+                String version = !dirs && !p.source.directory && !p.existing.directory && !RemoteMount.owns(p.existing.uri)
+                        ? store.transferTargetVersion(p.existing, move) : null;
+                return new Existing(version, resumable);
+            }, info -> conflictDialog(p, p.existing, false, info.identity(), dirs, info.resumable()), this::failed);
         }
-        void show(Pending p, String expected, boolean dirs) {
-            conflictDialog(p, p.existing, false, expected, dirs);
-        }
-        private void conflictDialog(Pending p, FileStore.Node other, boolean incoming, String expected, boolean dirs) {
+        private record Existing(String identity, boolean resumable) {}
+        private void conflictDialog(Pending p, FileStore.Node other, boolean incoming, String expected, boolean dirs, boolean resumable) {
             String verb = move ? "移动" : "复制";
             boolean folder = p.source.directory || other.directory;
             String title = incoming ? "本批次有同名项目" : dirs ? "目录已存在" : folder ? "同名项目已存在" : "文件已存在";
@@ -109,28 +115,40 @@ final class TransferPlan {
             RadioButton replace = null;
             if (!incoming && (dirs || !p.source.directory && !other.directory))
                 replace = option(choices, dirs ? "合并目录" : verb + "并替换", dirs ? "合并" : "覆盖");
+            RadioButton resume = resumable ? option(choices, "继续未完成的上传", "继续上传") : null;
             RadioButton skip = option(choices, p.source.directory ? "跳过该目录" : "跳过该文件", "跳过");
             RadioButton keep = option(choices, verb + (folder ? "但保留两项" : "但保留两个文件"), "另存");
-            choices.check(replace != null ? replace.getId() : keep.getId());
+            choices.check(resume != null ? resume.getId() : replace != null ? replace.getId() : keep.getId());
             CheckBox all = new CheckBox(c);
             styleChoice(all, "为后续冲突执行相同操作"); body.addView(all);
+            if (resume != null) {
+                all.setEnabled(choices.getCheckedRadioButtonId() != resume.getId());
+                choices.setOnCheckedChangeListener((group, selected) -> all.setEnabled(selected != resume.getId()));
+            }
             ScrollView scroll = new ScrollView(c); scroll.addView(body);
             builder.setView(scroll)
                     .setNegativeButton("取消", (d,w) -> cancelled = true).setOnCancelListener(d -> cancelled = true)
                     .setPositiveButton("确定", (d,w) -> {
                         int checked = choices.getCheckedRadioButtonId();
+                        if (resume != null && checked == resume.getId()) {
+                            add(p, FileStore.ConflictPolicy.RESUME_UPLOAD, p.existing.key()); next(); return;
+                        }
                         if (dirs && checked != skip.getId() && checked != keep.getId()) {
-                            if (all.isChecked()) { mergeAll = true; allDirectories = null; }
+                            if (all.isChecked()) rules.remember(ConflictRules.Decision.MERGE);
                             merge(p); return;
                         }
                         var policy = checked == skip.getId() ? FileStore.ConflictPolicy.SKIP
                                 : checked == keep.getId() ? FileStore.ConflictPolicy.KEEP_BOTH : FileStore.ConflictPolicy.OVERWRITE;
-                        if (all.isChecked()) {
-                            if (folder) { allDirectories = policy; mergeAll = false; } else allFiles = policy;
-                        }
+                        if (all.isChecked()) rules.remember(switch (policy) {
+                            case SKIP -> ConflictRules.Decision.SKIP;
+                            case KEEP_BOTH -> ConflictRules.Decision.KEEP_BOTH;
+                            case OVERWRITE -> ConflictRules.Decision.OVERWRITE;
+                            case RESUME_UPLOAD -> throw new IllegalStateException("Resume must be explicit");
+                        });
                         if (policy == FileStore.ConflictPolicy.SKIP) plan.skipped.add(p.source.key());
                         else if (incoming) plan.items.add(new Item(p.source, p.parent, policy, null, null));
-                        else add(p, policy, expected);
+                        else if (policy == FileStore.ConflictPolicy.OVERWRITE && expected == null) { confirmOverwrite(p); return; }
+                        else add(p, policy, policy == FileStore.ConflictPolicy.OVERWRITE ? expected : null);
                         next();
                     });
             boolean preview = ConflictPreview.supports(p.source, other);
@@ -178,21 +196,24 @@ final class TransferPlan {
             while (size >= 1024 && unit + 1 < units.length) { size /= 1024; unit++; }
             return date + " · " + String.format(Locale.getDefault(), "%.2f %s", size, units[unit]);
         }
-        void choose(Pending p, FileStore.ConflictPolicy policy) {
-            if (policy == FileStore.ConflictPolicy.SKIP) { plan.skipped.add(p.source.key()); next(); return; }
-            Tasks.run(activity, Tasks.BROWSE, () -> store.identity(p.existing), expected -> { add(p, policy, expected); next(); }, this::failed);
+        void confirmOverwrite(Pending p) {
+            Tasks.run(activity, Tasks.BROWSE, () -> store.transferTargetVersion(p.existing, move), expected -> {
+                add(p, FileStore.ConflictPolicy.OVERWRITE, expected); next();
+            }, this::failed);
         }
         void add(Pending p, FileStore.ConflictPolicy policy, String expected) {
-            plan.items.add(new Item(p.source, p.parent, policy, p.existing, expected));
-            if (p.existing == null || policy == FileStore.ConflictPolicy.OVERWRITE)
+            plan.items.add(new Item(p.source, p.parent, policy,
+                    policy == FileStore.ConflictPolicy.KEEP_BOTH ? null : p.existing, expected));
+            if (p.existing == null || policy == FileStore.ConflictPolicy.OVERWRITE || policy == FileStore.ConflictPolicy.RESUME_UPLOAD)
                 reserved.computeIfAbsent(p.parent.key(), k -> new HashMap<>()).put(p.source.name, p.source);
         }
         void showIncoming(Pending p, FileStore.Node prior) {
-            conflictDialog(p, prior, true, null, false);
+            conflictDialog(p, prior, true, null, false, false);
         }
         void merge(Pending p) {
             Tasks.run(activity, Tasks.BROWSE, () -> {
-                if (!visited.add(p.source.key())) throw new IOException("检测到重复合并目录");
+                if (!visited.add(p.source.key() + "\n" + p.existing.key())) throw new IOException("检测到重复合并目录");
+                plan.mergedTargets.put(p.existing, store.transferDirectoryIdentity(p.existing));
                 if (p.source.file != null && java.nio.file.Files.isSymbolicLink(p.source.file.toPath())) throw new IOException("符号链接目录不能合并");
                 store.validateCopy(p.source, p.existing);
                 return collect(store.list(p.source), p.existing, p.depth + 1);

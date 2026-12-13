@@ -25,10 +25,8 @@ final class FrostLensDrawable extends Drawable {
     private static final int[] NIGHT_RIM = {0x6a9ab0c0, 0x70657684, 0x7a768694, 0x98c6d8e6,
             0xc4eef7fc, 0xccffffff, 0xaef6fcff, 0x72bdd0de, 0x6a9ab0c0};
     private static final int[] DAY_HEADER = {0xe2ffffff, 0xc4f8fcff, 0xa2ebf3f8, 0xaee3ecf2, 0xc4f7fbff};
-    private static final int[] DAY_DOCK = {0xe8ffffff, 0xcaf7fbfe, 0xa6e7eff4, 0xb4dfe9f0, 0xcef5fafe};
     private static final int[] DAY_BUTTON = {0xf0ffffff, 0xd8ffffff, 0xb8eff5f9, 0xc6e4edf2, 0xe0f7fbfe};
     private static final int[] NIGHT_HEADER = {0xd846525e, 0xb22a333d, 0xa41f262e, 0xb01e242b, 0xba343e48};
-    private static final int[] NIGHT_DOCK = {0xd64e5a66, 0xc0323b45, 0xb220272f, 0xbc1f252c, 0xc43b454f};
     private static final int[] NIGHT_BUTTON = {0xd85a6774, 0xc23b4550, 0xb82b333c, 0xc4262d35, 0xcc444f5a};
 
     private final Paint face = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
@@ -49,9 +47,10 @@ final class FrostLensDrawable extends Drawable {
         this.dark = dark;
         faceColors = switch (part) {
             case HEADER -> dark ? NIGHT_HEADER : DAY_HEADER;
-            case DOCK -> dark ? NIGHT_DOCK : DAY_DOCK;
+            case DOCK -> null;
             case BUTTON -> dark ? NIGHT_BUTTON : DAY_BUTTON;
         };
+        if (part == Part.DOCK) face.setColor(ThemeMaterial.FROST.tones(dark).panel());
         float density = c.getResources().getDisplayMetrics().density;
         edgePx = Math.max(1f, density * (part == Part.DOCK ? 1.25f : 1.05f));
         bevelPx = Math.max(.75f, density * .85f);
@@ -72,7 +71,9 @@ final class FrostLensDrawable extends Drawable {
         innerRadius = radius - edge - lip * .5f;
         rim.setStrokeWidth(edge);
         bevel.setStrokeWidth(lip);
-        face.setShader(new LinearGradient(0f, panel.top, 0f, panel.bottom, faceColors, FACE_STOPS, Shader.TileMode.CLAMP));
+        if (faceColors != null) {
+            face.setShader(new LinearGradient(0f, panel.top, 0f, panel.bottom, faceColors, FACE_STOPS, Shader.TileMode.CLAMP));
+        }
         rim.setShader(new SweepGradient(panel.centerX(), panel.centerY(), dark ? NIGHT_RIM : DAY_RIM, RIM_STOPS));
         bevel.setShader(new LinearGradient(0f, panel.top, 0f, panel.bottom,
                 dark ? 0x48ffffff : 0xc8ffffff, dark ? 0x2a000000 : 0x264c5a66, Shader.TileMode.CLAMP));

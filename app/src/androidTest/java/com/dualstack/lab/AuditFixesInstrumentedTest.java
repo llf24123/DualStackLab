@@ -182,7 +182,20 @@ public class AuditFixesInstrumentedTest {
         preview.onActivity(a -> call(a,"showPicture",int.class,2)); awaitPicture(2); idle();
         preview.onActivity(a -> {
             Bitmap updated = ((BitmapDrawable)oldView[0].getDrawable()).getBitmap(); assertNotSame(oldBitmap[0],updated);
-            assertTrue(oldBitmap[0].isRecycled()); assertTrue(Color.blue(updated.getPixel(10,10)) > 200);
+            // pagePreview() may still be drawing the old pixels during a swipe. Check
+            // eviction from the cache and the replacement pixels, not eager recycle().
+            Map<?, ?> cache = (Map<?, ?>) field(a, "thumbnailCache");
+            boolean bound = false;
+            for (Object entry : cache.values()) {
+                assertNotSame("Stale thumbnail retained", oldBitmap[0], field(entry, "bitmap"));
+                if (field(entry, "view") == oldView[0]) {
+                    assertSame(updated, field(entry, "bitmap"));
+                    bound = true;
+                }
+            }
+            assertTrue("Updated view must remain in the thumbnail cache", bound);
+            assertFalse(updated.isRecycled());
+            assertTrue("New pixels must be blue", Color.blue(updated.getPixel(10, 10)) > 200);
             call(a,"showPicture",int.class,7);
         });
         awaitPicture(7); idle();

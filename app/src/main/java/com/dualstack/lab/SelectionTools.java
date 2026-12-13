@@ -104,7 +104,7 @@ final class SelectionTools {
         Runnable update = () -> {
             String value = input.getText().toString();
             dialog.getButton(-1).setEnabled(!value.isEmpty());
-            preview.setText("匹配 " + matching(visible, keywordRule(value, sensitive.isChecked(), filesOnly)).size() + " 项");
+            preview.setText(activity.getString(R.string.selection_matches, matching(visible, keywordRule(value, sensitive.isChecked(), filesOnly)).size()));
         };
         MainActivity.watch(input, () -> { if (dialog.isShowing()) update.run(); });
         sensitive.setOnCheckedChangeListener((button, checked) -> { if (dialog.isShowing()) update.run(); });

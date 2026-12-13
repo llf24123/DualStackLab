@@ -1,7 +1,13 @@
 package com.dualstack.lab;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.Keyframe;
+import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.os.Build;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -9,9 +15,14 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 
+import java.util.function.Consumer;
+
 /** Keeps pointer coordinates and the refresh edge fixed while only the list surface moves. */
+@android.annotation.SuppressLint("ViewConstructor") // Requires a concrete list surface and refresh callback.
 final class ElasticRefreshLayout extends FrameLayout {
     private static final android.view.animation.LinearInterpolator CLOCK = new android.view.animation.LinearInterpolator();
+    private static final int REFRESH_OPACITY = 216;
+    private static final int WALLPAPER_REFRESH_OPACITY = 58;
     private final View surface, list;
     final PullEdgeView edge;
     private final Runnable refresh;
@@ -19,28 +30,40 @@ final class ElasticRefreshLayout extends FrameLayout {
     private final float maxTravel, normalThreshold;
     private float limit, trigger;
     private final Runnable showBusy = () -> showBusy(true);
-    private Runnable onOffsetChanged;
+    private Consumer<Boolean> onPullMotion;
     private float downX, downY, startingDistance;
     private float touchFocus, velocity;
     private long lastMove;
     private boolean eligible, dragging, moved, thresholdTicked, refreshing;
     private boolean canRequestOnRelease;
     private ValueAnimator spring;
+    private final Paint flashPaint = new Paint();
+    private ValueAnimator flashFade;
 
     ElasticRefreshLayout(Context context, View surface, View list, Runnable refresh) {
         super(context);
         this.surface = surface;
         this.list = list;
         this.refresh = refresh;
+        flashPaint.setAlpha(0);
         limit = maxTravel = Ui.dp(context, 112);
         trigger = normalThreshold = Ui.dp(context, 56);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         addView(surface, new LayoutParams(-1, -1));
-        edge = new PullEdgeView(context, trigger);
+        edge = new PullEdgeView(context);
         addView(edge, new LayoutParams(-1, (int) limit));
+        androidx.core.view.ViewCompat.addAccessibilityAction(this, context.getString(R.string.refresh_directory),
+                (view, args) -> performClick());
     }
 
-    void setOnOffsetChanged(Runnable listener) { onOffsetChanged = listener; }
+    @Override public boolean performClick() {
+        if (!isEnabled() || !list.isEnabled() || refreshing) return false;
+        super.performClick();
+        refresh.run();
+        return true;
+    }
+
+    void setOnPullMotion(Consumer<Boolean> listener) { onPullMotion = listener; }
     void setEdgeInset(int top) {
         LayoutParams p = (LayoutParams) edge.getLayoutParams();
         if (p.topMargin != top) { p.topMargin = top; edge.setLayoutParams(p); }
@@ -69,6 +92,46 @@ final class ElasticRefreshLayout extends FrameLayout {
         if (value) postDelayed(showBusy, 180);
         else showBusy(false);
     }
+    void flashRefresh() {
+        cancelRefreshFlash();
+        if (!isShown() || !Ui.motionEnabled()) return;
+        // Soften the rows with the pane's own colour and keep custom backgrounds visible.
+        flashPaint.setColor(Ui.SURFACE & 0x00ffffff);
+        int peakAlpha = Ui.wallpaper() ? WALLPAPER_REFRESH_OPACITY : REFRESH_OPACITY;
+        Keyframe peak = Keyframe.ofInt(.25f, peakAlpha);
+        Keyframe clear = Keyframe.ofInt(1f, 0);
+        clear.setInterpolator(Ui.EASING);
+        flashFade = ValueAnimator.ofPropertyValuesHolder(PropertyValuesHolder.ofKeyframe(
+                "alpha", Keyframe.ofInt(0f, 0), peak, clear));
+        flashFade.setDuration(Ui.MOTION_PANEL);
+        flashFade.setInterpolator(CLOCK);
+        flashFade.addUpdateListener(animation -> setFlashAlpha((int) animation.getAnimatedValue()));
+        flashFade.start();
+    }
+
+    void cancelRefreshFlash() {
+        if (flashFade != null) {
+            flashFade.cancel();
+            flashFade = null;
+        }
+        setFlashAlpha(0);
+    }
+
+    private void setFlashAlpha(int alpha) {
+        if (flashPaint.getAlpha() == alpha) return;
+        flashPaint.setAlpha(alpha);
+        invalidate();
+    }
+
+    @Override protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        if (flashPaint.getAlpha() == 0) return;
+        // The chrome insets exclude controls overlaid on the list by the glass theme.
+        int top = edge.getTop();
+        int bottom = getHeight() - list.getPaddingBottom();
+        if (top < bottom) canvas.drawRect(0, top, getWidth(), bottom, flashPaint);
+    }
+
     private void showBusy(boolean value) {
         edge.setBusy(value);
         if (Build.VERSION.SDK_INT >= 30) setStateDescription(value ? "加载中" : null);
@@ -78,7 +141,10 @@ final class ElasticRefreshLayout extends FrameLayout {
         if (value == surface.getTranslationY()) return;
         surface.setTranslationY(value);
         edge.setDepth(value);
-        if (onOffsetChanged != null) onOffsetChanged.run();
+    }
+
+    private void notifyPullMotion(boolean moving) {
+        if (onPullMotion != null) onPullMotion.accept(moving);
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -96,6 +162,7 @@ final class ElasticRefreshLayout extends FrameLayout {
             lastMove = event.getEventTime();
             if (dragging) {
                 cancelSpring();
+                notifyPullMotion(true);
                 // Invert the drag resistance so catching a returning list starts at exactly this position.
                 startingDistance = limit * held / Math.max(1f, limit - held);
             }
@@ -119,6 +186,7 @@ final class ElasticRefreshLayout extends FrameLayout {
         if (!eligible || dy <= slop || dy < dx * 1.2f || list.canScrollVertically(-1)) return false;
         cancelSpring();
         dragging = true;
+        notifyPullMotion(true);
         downY += slop;
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
         return true;
@@ -160,7 +228,7 @@ final class ElasticRefreshLayout extends FrameLayout {
             case MotionEvent.ACTION_UP:
                 if (dragging) {
                     drag(event);
-                    release(true);
+                    if (release(true)) performClick();
                 }
                 break;
             case MotionEvent.ACTION_CANCEL:
@@ -170,14 +238,16 @@ final class ElasticRefreshLayout extends FrameLayout {
         return true;
     }
 
-    private void release(boolean confirmed) {
+    private boolean release(boolean confirmed) {
         float held = surface.getTranslationY();
         boolean request = confirmed && canRequestOnRelease && moved && held >= trigger && !refreshing;
         dragging = false;
         eligible = false;
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
-        if (held < .5f || !Ui.motionEnabled()) offset(0f);
-        else {
+        if (held < .5f || !Ui.motionEnabled()) {
+            offset(0f);
+            notifyPullMotion(false);
+        } else {
             long duration = 375 + Math.round(130 * held / limit);
             float speed = confirmed && android.os.SystemClock.uptimeMillis() - lastMove < 80 ? velocity : 0f;
             float launch = Math.max(-3f, Math.min(3f, speed * duration / held));
@@ -192,12 +262,21 @@ final class ElasticRefreshLayout extends FrameLayout {
                 offset(t >= 1f ? 0f : Math.min(limit, held * (float) height));
                 edge.setRelease(t >= 1f ? 0f : held, t);
             });
+            spring.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (spring != animation) return;
+                    spring = null;
+                    notifyPullMotion(false);
+                }
+            });
             spring.start();
         }
-        if (request) refresh.run();
+        return request;
     }
     private void cancelSpring() {
-        if (spring != null) { spring.cancel(); spring = null; }
+        ValueAnimator previous = spring;
+        spring = null;
+        if (previous != null) previous.cancel();
         edge.setRelease(0f, 0f);
     }
     void resetPull() {
@@ -206,12 +285,17 @@ final class ElasticRefreshLayout extends FrameLayout {
         dragging = false;
         eligible = false;
         offset(0f);
+        notifyPullMotion(false);
     }
     @Override public void setEnabled(boolean enabled) {
         super.setEnabled(enabled);
-        if (!enabled && surface != null) resetPull();
+        if (!enabled && surface != null) {
+            resetPull();
+            cancelRefreshFlash();
+        }
     }
     @Override protected void onDetachedFromWindow() {
+        cancelRefreshFlash();
         resetPull();
         setRefreshing(false);
         super.onDetachedFromWindow();

@@ -114,7 +114,7 @@ public class PreviewActivity extends LabActivity {
         }, result -> {
             if (result == null) return;
             document(kind);
-        }, error -> status.setText("无法预览：" + error.getMessage()));
+        }, error -> status.setText(getString(R.string.preview_failed, error.getMessage())));
     }
     private record Source(FileStore.Node node, File file) {}
     private record MediaSource(Uri uri, String historyKey) {}
@@ -277,7 +277,7 @@ public class PreviewActivity extends LabActivity {
         Tasks.run(this, () -> restored == null ? store.fromIntent(getIntent()) : store.fromKey(restored), selected -> {
             pictures.add(selected); showPicture(0);
             loadGallery(selected);
-        }, error -> status.setText("无法预览：" + error.getMessage()));
+        }, error -> status.setText(getString(R.string.preview_failed, error.getMessage())));
     }
     private void loadGallery(FileStore.Node selected) {
         Tasks.run(this, Tasks.BROWSE, () -> {
@@ -308,7 +308,7 @@ public class PreviewActivity extends LabActivity {
             for (int i = 0; i < pictures.size(); i++) if (pictures.get(i).key().equals(selectedKey)) index = i;
             pictureIndex = index; updateNavigation();
             String message = status.getText().toString();
-            if (message.startsWith(oldPosition)) status.setText(position() + message.substring(oldPosition.length()));
+            if (message.startsWith(oldPosition)) status.setText(getString(R.string.preview_position, position(), message.substring(oldPosition.length())));
             if (displayedPicture != null) { prefetchPictures(pictureGeneration, index); loadThumbnails(pictureGeneration); }
         }, error -> { galleryLoading = false; updateNavigation(); });
     }
@@ -382,7 +382,7 @@ public class PreviewActivity extends LabActivity {
         for (Future<?> pending : backgroundPictures) pending.cancel(true);
         backgroundPictures.clear();
         if (pictureWorker instanceof ThreadPoolExecutor pool) pool.purge();
-        title.setText(source.name); status.setText(position() + " · 读取中…"); updateNavigation();
+        title.setText(source.name); status.setText(getString(R.string.preview_reading, position())); updateNavigation();
         imageView.waitForPage(direction, direction == 0 ? null : pagePreview(source));
         FileStore.Node selected = source;
         pictureJob = pictureWorker.submit(() -> {
@@ -439,7 +439,7 @@ public class PreviewActivity extends LabActivity {
                     if (oldAnimationFile != null) Tasks.IO.execute(() -> release(oldAnimationSource, oldAnimationFile));
                     String dimensions = result.dimensions;
                     if (dimensions.isEmpty() && result.bitmap != null) dimensions = result.bitmap.getWidth() + " × " + result.bitmap.getHeight();
-                    status.setText(position() + " · " + dimensions + " · " + FileStore.size(result.bytes));
+                    status.setText(getString(R.string.preview_image, position(), dimensions, FileStore.size(result.bytes)));
                     prefetchPictures(token, pictureIndex);
                     loadThumbnails(token);
                 });
@@ -453,7 +453,7 @@ public class PreviewActivity extends LabActivity {
                     animationFile = null; animationSource = null;
                     if (oldAnimation != null) Tasks.IO.execute(() -> release(oldSource, oldAnimation));
                     imageView.presentPage(0, false, null);
-                    status.setText(position() + " · 无法预览：" + error.getMessage());
+                    status.setText(getString(R.string.preview_image_error, position(), error.getMessage()));
                     loadThumbnails(token);
                 } });
             } finally { if (content != null) release(selected, content); }
@@ -491,6 +491,12 @@ public class PreviewActivity extends LabActivity {
             } finally {
                 if (decoded != null && !decoded.isRecycled()) decoded.recycle();
                 if (content != null) release(selected, content);
+                runOnUiThread(() -> {
+                    if (!currentPicture(token) || source == null || !source.key().equals(selected.key())) return;
+                    if (displayedPicture != null && displayedPicture.reduced) detailGeneration = -1;
+                    prefetchPictures(token, pictureIndex);
+                    loadThumbnails(token);
+                });
             }
         });
     }
@@ -730,6 +736,7 @@ public class PreviewActivity extends LabActivity {
     private void loadThumbnails(int token) {
         if (thumbnailItems == null) return;
         if (!thumbnails || pictureIndex < 0 || destroyed) return;
+        backgroundPictures.removeIf(Future::isDone);
         int start = Math.max(0, pictureIndex - 3), end = Math.min(pictures.size() - 1, pictureIndex + 3);
         Set<String> visible = new HashSet<>();
         for (int i = start; i <= end; i++) visible.add(pictures.get(i).key());
@@ -810,7 +817,7 @@ public class PreviewActivity extends LabActivity {
                 String encoded = android.util.Base64.encodeToString(text.getBytes(java.nio.charset.StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
                 web.loadData("<html><body style='margin:0'><img style='width:100%;height:90vh;object-fit:contain' src='data:image/svg+xml;base64," + encoded + "'></body></html>", "text/html", "UTF-8");
             } else web.loadDataWithBaseURL(null, text, "text/html", "UTF-8", null);
-        }, error -> status.setText("无法预览：" + error.getMessage()));
+        }, error -> status.setText(getString(R.string.preview_failed, error.getMessage())));
     }
     private void media(boolean audio, Uri uri) {
         FrameLayout stage = new FrameLayout(this); stage.setBackgroundColor(Color.BLACK);
@@ -855,7 +862,7 @@ public class PreviewActivity extends LabActivity {
                 videoControls.failed();
             }
             status.setVisibility(View.VISIBLE);
-            status.setText("系统无法解码此媒体（" + what + ", " + extra + "）"); return true;
+            status.setText(getString(R.string.preview_decode_error, what, extra)); return true;
         });
         player.setVideoURI(uri);
     }

@@ -235,9 +235,9 @@ public class ArchiveActivity extends LabActivity {
         File staging = Files.createTempDirectory(destination.getParentFile().toPath(), "source-").toFile();
         File staged = new File(staging,destination.getName());
         try {
-            String before = ArchiveCopies.copy(store,source,staged,()->false);
-            if (validate && !rawDex) ArchiveOps.list(staged, current);
-            if (!before.equals(store.fingerprint(source))) throw revisionConflict();
+            String before = ArchiveCopies.copy(store, source, staged, () -> false, () -> {
+                if (validate && !rawDex) ArchiveOps.list(staged, current);
+            });
             if(ArchiveOps.isSplitZip(staged))try(net.lingala.zip4j.ZipFile zip=new net.lingala.zip4j.ZipFile(staged)) {
                 for(File part:zip.getSplitZipFiles())if(!part.equals(staged))FileStore.replace(part,new File(destination.getParentFile(),part.getName()));
             }
@@ -279,7 +279,7 @@ public class ArchiveActivity extends LabActivity {
             displayedArchive=new FileStore.Node(archive.getName(),archive,null,false,false,0,0);
             displayedArchive.identity=sourceRevision;
             items.clear(); items.addAll(found); adapter.notifyDataSetChanged();
-            path.setText("/" + prefix); summary.setText(items.size() + " 项 · " + FileStore.size(archive.length()));
+            path.setText(getString(R.string.archive_path, prefix)); summary.setText(getString(R.string.archive_size, items.size(), FileStore.size(archive.length())));
         }, error -> { if (token == reloadGeneration) { refresh.setRefreshing(false); Tasks.showError(this, error); } });
     }
     private void refreshChangedSource() {
@@ -658,7 +658,7 @@ public class ArchiveActivity extends LabActivity {
         }
     }
     private void disassemble(String entry) {
-        busy = true; summary.setText("DEX 反汇编中…");
+        busy = true; summary.setText(R.string.archive_disassembly);
         runWorkspace(() -> {
             try {
                 synchronized (workspaceLock) {
@@ -741,7 +741,7 @@ public class ArchiveActivity extends LabActivity {
     }
     private void cloneDialog() {
         runWorkspace(() -> ApkTools.packageName(archive), old -> {
-            EditText input = Ui.input(this, "新包名"); input.setText(old + ".clone");
+            EditText input = Ui.input(this, "新包名"); input.setText(getString(R.string.clone_default, old));
             MaterialDialogs.builder(this).setTitle("制作共存 APK").setView(input).setNegativeButton("取消", null)
                     .setPositiveButton("制作并签名", (d, w) -> outputApk(true, true, input.getText().toString())).show();
         });

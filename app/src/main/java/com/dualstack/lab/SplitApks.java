@@ -199,6 +199,8 @@ final class SplitApks {
                 Integer version = manifest.getVersionCode();
                 if (root == null || pkg == null || pkg.isBlank() || version == null)
                     throw new IOException("APK 清单缺少应用标识或版本号");
+                // Read a manifest attribute from the APK even when this phone predates API 28.
+                @android.annotation.SuppressLint("InlinedApi")
                 var major = root.searchAttributeByResourceId(android.R.attr.versionCodeMajor);
                 if (major != null && !major.getValueType().isInteger()) throw new IOException("APK 主版本号无效");
                 String split = manifest.getSplit();

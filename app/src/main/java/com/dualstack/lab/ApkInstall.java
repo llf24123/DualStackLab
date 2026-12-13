@@ -25,9 +25,12 @@ final class ApkInstall {
         file.delete();session.delete(); // Interrupted work is swept by cleanExpiredShares.
     }
     static File stageShared(Context context, FileStore.Node node, String suffix) throws IOException {
+        return stageShared(context, node, suffix, true);
+    }
+    static File stageShared(Context context, FileStore.Node node, String suffix, boolean sweep) throws IOException {
         File folder = new File(context.getCacheDir(), "shared");
         if (!folder.isDirectory() && !folder.mkdirs() && !folder.isDirectory()) throw new IOException("无法创建安装缓存");
-        cleanExpiredShares(folder, System.currentTimeMillis());
+        if (sweep) cleanExpiredShares(folder, System.currentTimeMillis());
         String name = node.name;
         if (name == null || name.isBlank() || name.equals(".") || name.equals("..")
                 || name.contains("/") || name.contains("\\") || name.indexOf('\0') >= 0)

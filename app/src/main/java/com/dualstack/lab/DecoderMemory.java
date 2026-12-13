@@ -78,7 +78,9 @@ final class DecoderMemory {
         private void require(long bytes) {
             if (closed) throw new IllegalStateException("XZ 解码器已关闭");
             long free = available();
-            if (bytes > free && bytes >= 128 * MIB) {
+            // A recently closed dictionary may still be pending collection. Retry only
+            // on actual pressure, never relax the heap or system headroom limits.
+            if (bytes > free && bytes >= 16 * MIB) {
                 Runtime.getRuntime().gc();
                 free = available();
             }

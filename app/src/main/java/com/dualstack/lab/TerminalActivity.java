@@ -226,6 +226,11 @@ public class TerminalActivity extends LabActivity {
                     }).show();
         });
     }
+    private void runPreparedOrPrepare() {
+        if (preparing || running()) return;
+        if (prepared == null && !getIntent().getBooleanExtra("interactive", false)) prepare();
+        else runFile();
+    }
     private void runFile() {
         if (getIntent().getBooleanExtra("interactive", false)) { if (!running()) startSession("exec /system/bin/sh -i", ""); return; }
         if (preparing || running() || prepared == null) return;
@@ -259,7 +264,7 @@ public class TerminalActivity extends LabActivity {
             terminal.attachSession(session);
             loading.setVisibility(View.GONE); terminal.requestFocus();
         } catch (Exception error) {
-            loading.setText("无法启动终端：" + error.getMessage()); loading.setVisibility(View.VISIBLE);
+            loading.setText(getString(R.string.terminal_start_error, error.getMessage())); loading.setVisibility(View.VISIBLE);
         }
     }
     private boolean running() { return session != null && session.isRunning(); }
@@ -336,8 +341,7 @@ public class TerminalActivity extends LabActivity {
                         case 0 -> settings();
                         case 1 -> {
                             if (running()) Tasks.toast(this, "请先停止当前进程");
-                            else if (prepared == null&&!getIntent().getBooleanExtra("interactive",false)) prepare();
-                            else runFile();
+                            else runPreparedOrPrepare();
                         }
                         case 2 -> stopSession();
                         case 3 -> { if (running() && !pipe) session.writeCodePoint(false, 4); }
@@ -382,7 +386,7 @@ public class TerminalActivity extends LabActivity {
         LinearLayout body = Ui.column(this); body.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         EditText args = Ui.input(this, "执行参数"); args.setText(arguments.trim());
         EditText location = Ui.input(this, "工作目录"); location.setText(cwd);
-        CheckBox root = new CheckBox(this); root.setText("使用 ROOT 执行"); root.setChecked(useRoot);
+        CheckBox root = new CheckBox(this); root.setText(R.string.root_run); root.setChecked(useRoot);
         body.addView(args); body.addView(location); body.addView(root);
         AlertDialog dialog = MaterialDialogs.builder(this).setTitle("执行设置").setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("执行", null).create();
@@ -391,7 +395,7 @@ public class TerminalActivity extends LabActivity {
             if (!new File(path).isAbsolute()) { location.setError("请输入绝对路径"); return; }
             cwd = path; arguments = args.getText().toString().trim();
             if (!arguments.isEmpty()) arguments = " " + arguments;
-            useRoot = root.isChecked(); dialog.dismiss(); runFile();
+            useRoot = root.isChecked(); dialog.dismiss(); runPreparedOrPrepare();
         }));
         dialog.show();
     }

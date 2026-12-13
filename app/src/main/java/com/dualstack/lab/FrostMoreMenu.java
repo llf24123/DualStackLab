@@ -21,30 +21,28 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.util.function.IntConsumer;
+import java.util.List;
 
 /** An anchored window: the compositor blurs the files underneath its surface only. */
 final class FrostMoreMenu {
-    private static final int[][] SECTIONS={
-            {0,1,2,4,5,6,7,8,13,9,10}, {3,14,15,16,17,18}, {11,12}
-    };
     private static final int[][] STATES={{android.R.attr.state_pressed},{android.R.attr.state_focused},
             {android.R.attr.state_hovered},{}};
 
-    static Dialog show(Activity a,View anchor,String[] names,int[] icons,IntConsumer action) {
+    static Dialog show(Activity a, View anchor, List<MenuSurfaces.Group> groups) {
         Dialog dialog=GlassWindow.dialog(a);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setCanceledOnTouchOutside(true);
         LinearLayout menu=Ui.column(a);int inset=Ui.dp(a,6);menu.setPadding(inset,inset,inset,inset);
-        for(int section=0;section<SECTIONS.length;section++){
-            if(section>0){
+        for (MenuSurfaces.Group group : groups) {
+            if (menu.getChildCount() > 0) {
                 View divider=new View(a);divider.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 divider.setBackgroundColor(Ui.dark?0x35ffffff:0x31263642);
                 LinearLayout.LayoutParams rule=new LinearLayout.LayoutParams(-1,Math.max(1,Ui.dp(a,1)));
                 rule.setMargins(Ui.dp(a,16),Ui.dp(a,4),Ui.dp(a,16),Ui.dp(a,4));menu.addView(divider,rule);
             }
-            for(int which:SECTIONS[section])if(which<names.length){
-                View item=item(a,names[which],icons[which]);menu.addView(item);
-                item.setOnClickListener(v->{dialog.dismiss();action.accept(which);});
+            for (MenuSurfaces.Command command : group.commands()) {
+                View item = item(a, command.title(), command.icon());
+                menu.addView(item);
+                item.setOnClickListener(v -> { dialog.dismiss(); command.action().run(); });
             }
         }
         ScrollView scroll=new ScrollView(a);scroll.setFillViewport(false);scroll.setClipToPadding(false);

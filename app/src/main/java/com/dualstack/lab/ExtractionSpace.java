@@ -16,7 +16,9 @@ final class ExtractionSpace {
         File volume = directory.getAbsoluteFile();
         while (volume != null && !volume.isDirectory()) volume = volume.getParentFile();
         if (volume == null) throw new IOException("无法确定解压目标所在卷");
-        long usable = volume.getUsableSpace();
+        StorageNavigation.Capacity capacity = StorageNavigation.Capacity.read(volume);
+        if (capacity.total() == 0) throw new IOException("无法读取解压目标的可用空间");
+        long usable = capacity.available();
         total = usable - Math.min(64L << 20, usable / 16);
         String type = "";
         try (BufferedReader mounts = new BufferedReader(new FileReader("/proc/self/mountinfo"))) {

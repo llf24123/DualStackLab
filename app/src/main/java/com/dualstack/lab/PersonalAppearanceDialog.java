@@ -62,7 +62,7 @@ public final class PersonalAppearanceDialog extends DialogFragment {
             amount=Ui.text(a,value+"%",15,Ui.TEXT);body.addView(amount);
             SeekBar slider=new SeekBar(a); slider.setMax(100);slider.setProgress(value);slider.setContentDescription(HAZE);
             body.addView(slider,new LinearLayout.LayoutParams(-1,Ui.dp(a,48)));
-            listen(slider,n->{value=n;amount.setText(n+"%");if(preview!=null){preview.removeCallbacks(paintPreview);preview.postDelayed(paintPreview,90);}});
+            listen(slider,n->{value=n;amount.setText(a.getString(R.string.haze_percent, n));if(preview!=null){preview.removeCallbacks(paintPreview);preview.postDelayed(paintPreview,90);}});
             return builder.setPositiveButton("应用",(d,n)->prefs.edit().putInt(PersonalWallpaper.HAZE,value).apply()).create();
         }
         value=state==null?prefs.getInt(PersonalWallpaper.INK,Ui.material.tones(false).text()):state.getInt("value");

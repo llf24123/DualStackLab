@@ -145,7 +145,7 @@ public class SplitInstallActivity extends LabActivity {
             case COUNTRY_SET -> "地区组";
             case COUNTRY_CODE -> "安装地区代码";
         };
-        status.setText("安装包需要指定" + label);
+        status.setText(getString(R.string.apk_required, label));
         AlertDialog.Builder choices = MaterialDialogs.builder(this).setTitle(label)
                 .setNegativeButton("取消", (d, w) -> finish()).setOnCancelListener(d -> finish());
         if (required.dimension == ApksTargeting.Dimension.COUNTRY_CODE || required.dimension == ApksTargeting.Dimension.GROUP) {
@@ -177,12 +177,19 @@ public class SplitInstallActivity extends LabActivity {
         }).show();
     }
     private void showSelection(SplitApks.Prepared prepared) {
-        String message = prepared.label + "\n" + prepared.packageName + "\n" + prepared.selection
-                + "\n选中 " + prepared.parts.size() + " 个 APK · " + FileStore.size(prepared.bytes) + "\n未选中 " + prepared.excluded.size() + " 个";
+        boolean compact = getResources().getConfiguration().screenHeightDp < 500;
+        if (compact) {
+            int x = Ui.dp(this, 16), y = Ui.dp(this, 6);
+            status.setPadding(x, y, x, y);
+            status.setTextSize(14);
+        }
+        String message = compact ? prepared.label + " · " + FileStore.size(prepared.bytes)
+                : prepared.label + "\n" + prepared.packageName + "\n" + prepared.selection
+                + "\n可用 " + prepared.parts.size() + " 个 APK · " + FileStore.size(prepared.bytes) + "\n未选中 " + prepared.excluded.size() + " 个";
         java.util.Set<SplitApks.Part> selection = new java.util.LinkedHashSet<>(prepared.parts);
         var optional = prepared.parts.stream().filter(SplitApks::optional).toList();
         for (SplitApks.Part part : optional) if (excludedLanguages.contains(languageId(part))) selection.remove(part);
-        status.setText(message + "\n本次将安装 " + selection.size() + " 个 APK");
+        status.setText(getString(R.string.apk_count, message, selection.size()));
         java.util.List<String> lines = new java.util.ArrayList<>();
         for (SplitApks.Part part : prepared.parts) lines.add(partLabel(part, selection.contains(part)));
         for (String name : prepared.excluded) lines.add("未选择 · " + name);
@@ -190,8 +197,8 @@ public class SplitInstallActivity extends LabActivity {
         body.removeView(status); list.addHeaderView(status, null, false);
         list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, lines));
         body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        Button options = new Button(this);
         if (!optional.isEmpty()) {
-            Button options = new Button(this);
             options.setText("选择语言分包");
             options.setMinHeight(Ui.dp(this, 48));
             options.setOnClickListener(v -> {
@@ -220,17 +227,18 @@ public class SplitInstallActivity extends LabActivity {
                                 lines.set(i, partLabel(part, selection.contains(part)));
                             }
                             ((ArrayAdapter<?>) ((HeaderViewListAdapter) list.getAdapter()).getWrappedAdapter()).notifyDataSetChanged();
-                            status.setText(message + "\n本次将安装 " + selection.size() + " 个 APK");
+                            status.setText(getString(R.string.apk_count, message, selection.size()));
                         }).show();
             });
             body.addView(options);
         }
-        Button install = new Button(this); install.setText("确认安装所选 APK"); install.setMinHeight(Ui.dp(this, 48)); body.addView(install);
+        Button install = new Button(this); install.setText(R.string.apk_confirm); install.setMinHeight(Ui.dp(this, 48)); body.addView(install);
         install.setOnClickListener(v -> {
             try { SplitApks.retainSelection(prepared, selection); }
             catch (IOException error) { error(error.getMessage()); return; }
-            install.setEnabled(false); preview = null; status.setText(message + (rootInstall
-                    ? "\n正在通过 ROOT 静默安装所选分包…" : "\n正在交给系统安装器…"));
+            options.setEnabled(false);
+            install.setEnabled(false); preview = null; status.setText(getString(R.string.apk_install_status, message,
+                    getString(rootInstall ? R.string.apk_root : R.string.apk_system)));
             writeAndCommit(prepared);
         });
     }

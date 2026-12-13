@@ -73,6 +73,11 @@ final class RootMutations {
         if (!StorageNavigation.appManagedStorage(parent.file)) throw new IOException("目标不是应用可写的共享存储");
         return node(RootFileOps.createShared(RootFileOps.Request.create(sharedDirectorySpec(parent), name, directory)));
     }
+    /** Same UID only. The bytes were already counted while streaming into the staging file. */
+    static FileStore.Node publishLocal(FileStore.Node stage, FileStore.Node parent, String name) throws IOException {
+        RootFileOps.Result result = RootFileOps.publishLocal(RootFileOps.Request.rename(spec(stage), directorySpec(parent), name, true));
+        return result == null ? null : FileStore.local(new File(result.path));
+    }
     static FileStore.Node moveLocal(FileStore.Node source, FileStore.Node parent, String name) throws IOException {
         RootFileOps.Result result = RootFileOps.moveShared(RootFileOps.Request.rename(spec(source), directorySpec(parent), name, true));
         return result == null ? null : FileStore.local(new File(result.path));

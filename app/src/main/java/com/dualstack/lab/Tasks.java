@@ -40,13 +40,17 @@ final class Tasks {
         boolean showProgress;
         Mutation(Activity owner) { this.owner = new java.lang.ref.WeakReference<>(owner); }
     }
-    private static volatile Mutation activeMutation;
-    static Mutation activeMutation() { return activeMutation; }
-    static Mutation beginMutation(Activity owner) { Mutation value = new Mutation(owner); activeMutation = value; return value; }
+    private static final java.util.concurrent.atomic.AtomicReference<Mutation> ACTIVE =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    static Mutation activeMutation() { return ACTIVE.get(); }
+    static Mutation beginMutation(Activity owner) {
+        Mutation next = new Mutation(owner);
+        return ACTIVE.compareAndSet(null, next) ? next : null;
+    }
     static void finishMutation(Mutation value, Object result, Exception error) {
         value.result = result; value.error = error; value.finished = true;
     }
-    static void clearMutation(Mutation value) { if (activeMutation == value) activeMutation = null; }
+    static boolean clearMutation(Mutation value) { return ACTIVE.compareAndSet(value, null); }
     interface Job<T> { T run() throws Exception; }
     interface Done<T> { void accept(T value); }
     static <T> void run(Activity a, Job<T> work, Done<T> done) {

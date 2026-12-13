@@ -50,7 +50,7 @@ public class LogReaderActivity extends LabActivity {
             String rev=RemoteMount.owns(node.uri)?RemoteMount.get(node.uri).logRevision(node):store.identity(node);
             Page next=old!=null&&rev.equals(old.revision)&&(end<0?old.end==old.size:Math.min(end,old.size)==old.end)?old:readWindow(store,node,end,rev);
             runOnUiThread(()->{if(ticket!=generation||!visible)return;if(page!=next){page=next;display();}if(live)handler.postDelayed(poll,1000);});
-        }catch(Exception e){runOnUiThread(()->{if(ticket==generation&&visible){status.setText("读取失败："+Objects.toString(e.getMessage(),"来源不可用"));if(live)handler.postDelayed(poll,3000);}});}});
+        }catch(Exception e){runOnUiThread(()->{if(ticket==generation&&visible){status.setText(getString(R.string.read_error, Objects.toString(e.getMessage(),"来源不可用")));if(live)handler.postDelayed(poll,3000);}});}});
     }
     static Page readWindow(FileStore store,FileStore.Node node,long requested,String revision)throws IOException {
         if(RemoteMount.owns(node.uri)){
@@ -104,7 +104,7 @@ public class LogReaderActivity extends LabActivity {
         ArrayList<Integer> indices=new ArrayList<>();ArrayList<String> rows=new ArrayList<>();
         for(int i=0;i<page.lines.size();i++){String line=page.lines.get(i);if(line.toLowerCase(Locale.ROOT).contains(q)){indices.add(i);rows.add(line.length()>500?line.substring(0,500)+"…":line);}}
         matches=indices;list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,rows));
-        status.setText(FileStore.size(page.start)+" — "+FileStore.size(page.end)+" / "+FileStore.size(page.size)+" · "+rows.size()+" 行");
+        status.setText(getString(R.string.log_page, FileStore.size(page.start), FileStore.size(page.end), FileStore.size(page.size), rows.size()));
         if(live&&!rows.isEmpty())list.setSelection(rows.size()-1);
     }
     private void context(int index){if(page==null||index>=matches.size())return;int line=matches.get(index);

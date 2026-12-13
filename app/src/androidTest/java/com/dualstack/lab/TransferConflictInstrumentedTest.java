@@ -257,6 +257,96 @@ public class TransferConflictInstrumentedTest {
         } finally { store.delete(FileStore.local(root)); }
     }
 
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 27)
+    public void guardedLocalOverwriteDoesNotReadTheOldPayload() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        FileStore store = new FileStore(context);
+        var work = Files.createTempDirectory(context.getCacheDir().toPath(), "overwrite-io-").toFile();
+        var left = new File(work, "left"); var right = new File(work, "right");
+        assertTrue(left.mkdir()); assertTrue(right.mkdir());
+        File source = new File(left, "same.txt"), target = new File(right, "same.txt");
+        try {
+            Files.write(source.toPath(), new byte[]{7, 9});
+            try (var file = new java.io.RandomAccessFile(target, "rw")) { file.setLength(16L * 1024 * 1024); }
+            FileStore.Node existing = FileStore.local(target), parent = FileStore.local(right);
+            String version = store.transferTargetVersion(existing, false);
+            org.junit.Assume.assumeTrue(version.startsWith("copy-stamp:"));
+            var plan = new TransferPlan();
+            plan.items.add(new TransferPlan.Item(FileStore.local(source), parent, FileStore.ConflictPolicy.OVERWRITE, existing, version));
+            long before = readChars();
+            assertEquals(1, store.executePlan(plan, false).size());
+            assertTrue("Unexpected read of the old target payload", readChars() - before < 1024 * 1024);
+            assertArrayEquals(new byte[]{7, 9}, Files.readAllBytes(target.toPath()));
+        } finally { store.delete(FileStore.local(work)); }
+    }
+    private static long readChars() throws Exception {
+        try (var input = new java.io.BufferedReader(new java.io.FileReader("/proc/thread-self/io"))) {
+            for (String line; (line = input.readLine()) != null;)
+                if (line.startsWith("rchar:")) return Long.parseLong(line.substring(6).trim());
+        }
+        throw new java.io.IOException("无法获取读取字节统计");
+    }
+    @Test public void keepBothForRemainingConflictsAlsoAppliesToDirectories() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        FileStore store = new FileStore(context);
+        File work = Files.createTempDirectory(context.getCacheDir().toPath(), "mixed-conflict-").toFile();
+        File left = new File(work, "left"), right = new File(work, "right");
+        assertTrue(new File(left, "folder").mkdirs()); assertTrue(new File(right, "folder").mkdirs());
+        File source = new File(left, "file.txt"), existing = new File(right, "file.txt");
+        byte[] newContent = {4}, oldContent = {9};
+        Files.write(source.toPath(), newContent); Files.write(existing.toPath(), oldContent);
+        try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+            var result = new java.util.concurrent.ArrayBlockingQueue<TransferPlan>(1);
+            var nodes = List.of(FileStore.local(source), FileStore.local(new File(left, "folder")));
+            scenario.onActivity(activity -> TransferPlan.resolve(activity, store, nodes, FileStore.local(right), false, result::add));
+            object(device, By.desc("同名处理 另存")).click();
+            object(device, By.text("为后续冲突执行相同操作")).click();
+            object(device, By.text("确定")).click();
+            TransferPlan plan = result.poll(8, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull("A compatible directory conflict should not prompt again", plan);
+            assertEquals(2, store.executePlan(plan, false).size());
+            assertArrayEquals(oldContent, Files.readAllBytes(existing.toPath()));
+            assertArrayEquals(newContent, Files.readAllBytes(new File(right, "file (1).txt").toPath()));
+            assertTrue(new File(right, "folder (1)").isDirectory());
+        } finally { store.delete(FileStore.local(work)); }
+    }
+    @Test public void mergeAllExpandsBothDirectoriesAndAppliesOverwriteToNestedFiles() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        FileStore store = new FileStore(context);
+        File work = Files.createTempDirectory(context.getCacheDir().toPath(), "merge-ui-").toFile();
+        File left = new File(work, "left"), right = new File(work, "right");
+        for (String name : List.of("A", "B")) {
+            File source = new File(left, name), target = new File(right, name);
+            assertTrue(source.mkdirs()); assertTrue(target.mkdirs());
+            Files.write(new File(source, "same.txt").toPath(), ("new " + name).getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(source, "added.txt").toPath(), ("added").getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(target, "same.txt").toPath(), ("old").getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(target, "keep.txt").toPath(), ("keep").getBytes(StandardCharsets.UTF_8));
+        }
+        try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+            var result = new java.util.concurrent.ArrayBlockingQueue<TransferPlan>(1);
+            var sources = List.of(FileStore.local(new File(left, "A")), FileStore.local(new File(left, "B")));
+            scenario.onActivity(activity -> TransferPlan.resolve(activity, store, sources, FileStore.local(right), false, result::add));
+            object(device, By.desc("同名处理 合并")).click();
+            object(device, By.text("为后续冲突执行相同操作")).click();
+            object(device, By.text("确定")).click();
+            object(device, By.desc("同名处理 覆盖")).click();
+            object(device, By.text("为后续冲突执行相同操作")).click();
+            object(device, By.text("确定")).click();
+            TransferPlan plan = result.poll(8, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(plan);
+            assertEquals(2, plan.mergedTargets.size());
+            assertEquals(4, store.executePlan(plan, false).size());
+            for (String name : List.of("A", "B")) {
+                File target = new File(right, name);
+                assertEquals("new " + name, read(new File(target, "same.txt")));
+                assertEquals("added", read(new File(target, "added.txt")));
+                assertEquals("keep", read(new File(target, "keep.txt")));
+            }
+        } finally { store.delete(FileStore.local(work)); }
+    }
     @Test public void transferDialogOffersKeepBothAndSkipForExistingNames() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());

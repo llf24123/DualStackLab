@@ -609,9 +609,10 @@ interface RemoteStorage extends AutoCloseable {
             if (original == null) throw new IOException("服务器上的来源文件已变化，请刷新目录");
             try { source.renameTo(target, false); }
             catch (SmbException error) {
-                // An SMB server can apply SET_INFO successfully, then report the old name
-                // as missing when closing its handle. Confirm the outcome with fresh handles.
+                // Some SMB servers commit SET_INFO, then lose the original handle on CLOSE.
+                // Do not replay the rename. Verify both paths using fresh handles.
                 if (error.getNtStatus() != NtStatus.NT_STATUS_OBJECT_NAME_NOT_FOUND
+                        && error.getNtStatus() != NtStatus.NT_STATUS_INVALID_HANDLE
                         && error.getNtStatus() != NtStatus.NT_STATUS_NO_SUCH_FILE) throw error;
                 try (SmbFile old = file(before, false)) {
                     if (!old.exists() && original.equals(version(after))) return;

@@ -243,17 +243,18 @@ final class Ui {
         return v;
     }
 
+    static final int MOTION_FOCUS = 90;
     static final int MOTION_SHORT = 190;
     static final int MOTION_PANEL = 210;
     static final android.view.animation.Interpolator EASING = new android.view.animation.PathInterpolator(.2f, 0f, 0f, 1f);
     static boolean motionEnabled() { return animations && android.animation.ValueAnimator.areAnimatorsEnabled(); }
     /** Cross-fades a solid background; a colour already showing, or a view not on screen, switches at once. */
-    static void fadeBackground(View view, int to) {
+    static void fadePaneIndicator(View view, int to) {
         Object running = view.getTag(R.id.motion_color);
         if (running instanceof android.animation.ValueAnimator animator) animator.cancel();
         int from = view.getBackground() instanceof android.graphics.drawable.ColorDrawable color ? color.getColor() : to;
         if (from == to || !view.isShown() || !motionEnabled()) { view.setBackgroundColor(to); return; }
-        android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofArgb(from, to).setDuration(MOTION_SHORT);
+        android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofArgb(from, to).setDuration(MOTION_FOCUS);
         animator.setInterpolator(EASING);
         android.graphics.drawable.ColorDrawable fill = (android.graphics.drawable.ColorDrawable) view.getBackground();
         animator.addUpdateListener(a -> fill.setColor((int) a.getAnimatedValue()));

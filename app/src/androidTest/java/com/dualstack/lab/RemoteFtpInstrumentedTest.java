@@ -58,6 +58,40 @@ public class RemoteFtpInstrumentedTest {
         }
     }
 
+    @Test public void interruptedFolderResumesMissingFilesAndPreservesChangedTargets() throws Exception {
+        String address = endpoint();
+        var app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var store = new FileStore(app);
+        var temp = java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(), "resume-dir-");
+        var root = RemoteMount.attach(RemoteStorage.connect(address, USER, PASSWORD, ""), "FTP", List.of());
+        try {
+            var source = FileStore.local(temp.toFile());
+            var mount = RemoteMount.get(root);
+            var parent = mount.stat(root);
+            var broken = temp.resolve("link");
+            java.nio.file.Files.createSymbolicLink(broken, temp.resolve("missing"));
+            assertThrows(IOException.class, () -> mount.upload(store, source, parent, source.name, null, null));
+            var partial = mount.stat(mount.uri(List.of(source.name)));
+            assertTrue(mount.canResume(source, partial));
+            java.nio.file.Files.delete(broken);
+            java.nio.file.Files.write(temp.resolve("same.txt"), new byte[]{1});
+            java.nio.file.Files.write(temp.resolve("new.txt"), new byte[]{2});
+            var same = List.of(source.name, "same.txt");
+            mount.client.upload(same, new ByteArrayInputStream(new byte[]{3}), 1);
+            assertThrows(IOException.class, () -> mount.resume(store, source, partial));
+            var received = new ByteArrayOutputStream(); mount.client.download(same, received);
+            assertArrayEquals(new byte[]{3}, received.toByteArray());
+            java.nio.file.Files.write(temp.resolve("same.txt"), new byte[]{3});
+            var plan = new TransferPlan();
+            plan.items.add(new TransferPlan.Item(source, parent, FileStore.ConflictPolicy.RESUME_UPLOAD, partial, store.identity(partial)));
+            assertEquals(1, store.executePlan(plan, false).size());
+            assertFalse(mount.canResume(source, partial));
+            var completed = mount.client.list(List.of(source.name));
+            assertEquals(2, completed.size());
+            received.reset(); mount.client.download(List.of(source.name, "new.txt"), received);
+            assertArrayEquals(new byte[]{2}, received.toByteArray());
+        } finally { RemoteMount.close(root.getAuthority()); store.delete(FileStore.local(temp.toFile())); }
+    }
     @Test public void passwordLoginPassiveTransfersAndFileMutations() throws Exception {
         String address = endpoint();
         try (RemoteStorage remote = RemoteStorage.connect(address, USER, PASSWORD, "")) {
@@ -144,6 +178,7 @@ public class RemoteFtpInstrumentedTest {
                 var ftp = device.wait(Until.findObject(By.text("FTP")), 5000);
                 assertNotNull(ftp);
                 ftp.click();
+                assertTrue(device.wait(Until.hasObject(By.text("协议 · FTP")), 5000));
                 scenario.onActivity(activity -> {
                     field(activity, "serverName", EditText.class).setText("本地 FTP 测试");
                     field(activity, "endpoint", EditText.class).setText(address.substring("ftp://".length()));
@@ -153,7 +188,7 @@ public class RemoteFtpInstrumentedTest {
                     field(activity, "password", EditText.class).setText(PASSWORD);
                     field(activity, "connect", Button.class).performClick();
                 });
-                assertTrue(device.wait(Until.hasObject(By.textStartsWith("fixture.txt")), 15000));
+                RemoteStorageInstrumentedTest.awaitFixtureRow(scenario, device);
                 scenario.onActivity(activity -> {
                     var preferences = activity.getPreferences(0);
                     assertEquals(address, preferences.getString("endpoint", ""));

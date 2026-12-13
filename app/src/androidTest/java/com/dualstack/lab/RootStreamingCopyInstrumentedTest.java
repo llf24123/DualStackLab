@@ -133,6 +133,35 @@ public class RootStreamingCopyInstrumentedTest {
         java.lang.reflect.Method abort = RootMutations.Session.class.getDeclaredMethod("abort"); abort.setAccessible(true); abort.invoke(session);
         writer.join(5000); assertFalse(writer.isAlive()); assertNotNull(failure.get()); assertFalse(session.isAlive());
     }
+    @Test public void movingToRootCreatedFileUsesTheAppWriterReceipt() throws Exception {
+        RootDirectoryReader.close();
+        var readerType = Class.forName("com.dualstack.lab.RootDirectoryReader$Session");
+        var constructor = readerType.getDeclaredConstructor(ProcessBuilder.class);
+        constructor.setAccessible(true);
+        var cachedReader = RootDirectoryReader.class.getDeclaredField("session");
+        cachedReader.setAccessible(true);
+        cachedReader.set(null, constructor.newInstance(new ProcessBuilder("/system/bin/sh")));
+        try {
+            var store = new FileStore(context);
+            byte[] payload = new byte[512 * 1024 + 17];
+            new Random(37).nextBytes(payload);
+            File input = new File(work, "libvulkan_freedreno.so");
+            Files.write(input.toPath(), payload);
+            FileStore.Node source = FileStore.local(input);
+            RootFileOps.Result created = create("destination.so");
+            FileStore.Node target = FileStore.local(new File(created.path), true);
+            FileStore.CopyLedger ledger = store.new CopyLedger();
+            ledger.record(target);
+            FileStore.MoveMembers members = store.new MoveMembers();
+            var copy = FileStore.class.getDeclaredMethod("copyContent", FileStore.Node.class, FileStore.Node.class,
+                    Set.class, FileStore.CopyLedger.class, java.security.MessageDigest.class, FileStore.MoveMembers.class, boolean.class);
+            copy.setAccessible(true);
+            copy.invoke(store, source, target, new HashSet<>(), ledger, null, members, false);
+            members.remove(null);
+            assertFalse(input.exists());
+            assertArrayEquals(payload, Files.readAllBytes(target.file.toPath()));
+        } finally { RootDirectoryReader.close(); }
+    }
     @Test public void fileStoreArchiveFallbackStreamsThroughTheExistingHelper() throws Exception {
         RootFileOps.Result created = create("fallback.bin");
         File archive = new File(work, "fallback.zip"); byte[] payload = new byte[32768]; new Random(7).nextBytes(payload);
@@ -148,11 +177,11 @@ public class RootStreamingCopyInstrumentedTest {
         cache.setAccessible(true); root.setAccessible(true); cache.set(null, session); root.set(null, true);
         FileStore store = new FileStore(context); FileStore.CopyLedger ledger = store.new CopyLedger(); ledger.record(target);
         java.lang.reflect.Method copy = FileStore.class.getDeclaredMethod("copyContent", FileStore.Node.class, FileStore.Node.class,
-                Set.class, FileStore.CopyLedger.class, java.security.MessageDigest.class, FileStore.MoveMembers.class);
+                Set.class, FileStore.CopyLedger.class, java.security.MessageDigest.class, FileStore.MoveMembers.class, boolean.class);
         copy.setAccessible(true);
         try {
             copy.invoke(store, FileStore.archiveNode(FileStore.local(archive), "payload.bin", false, payload.length, 0),
-                    target, new HashSet<String>(), ledger, null, null);
+                    target, new HashSet<String>(), ledger, null, null, false);
             assertArrayEquals(payload, Files.readAllBytes(new File(created.path).toPath()));
             assertEquals(created.identity, FileStore.local(new File(created.path)).identity);
             assertSame(session, cache.get(null));

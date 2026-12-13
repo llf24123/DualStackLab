@@ -40,6 +40,35 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class RemoteStorageInstrumentedTest {
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 37)
+    @Test public void lanDenialDoesNotSaveCredentialsOrDisableAnotherConnection() {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var context = instrumentation.getTargetContext();
+        Assume.assumeTrue("Requires a fresh local-network permission",
+                context.checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED);
+        UiDevice device = UiDevice.getInstance(instrumentation);
+        try (var scenario = ActivityScenario.launch(RemoteStorageActivity.class)) {
+            scenario.onActivity(activity -> {
+                field(activity, "endpoint", EditText.class).setText("sftp://nas.local");
+                field(activity, "account", EditText.class).setText("fixture");
+                field(activity, "password", EditText.class).setText("lan-test-value");
+                field(activity, "connect", Button.class).performClick();
+            });
+            var deny = device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile(
+                    ".*:id/permission_deny(_and_dont_ask_again)?_button"))), 6000);
+            // After repeated denials Android can return a denial without a dialog.
+            if (deny != null) deny.click();
+            assertTrue(device.wait(Until.hasObject(By.text("未获得局域网访问权限")), 8000));
+            device.pressBack();
+            scenario.onActivity(activity -> {
+                assertTrue(field(activity, "connect", Button.class).isEnabled());
+                assertNull(field(activity, "pendingLan", Object.class));
+                assertFalse(activity.getPreferences(0).getAll().toString().contains("lan-test-value"));
+            });
+        }
+    }
+
     @Test public void serverAddressSupportsSftpShorthandAndRejectsEmbeddedCredentials() throws Exception {
         assertEquals("sftp://server.example:2222/home/me", RemoteStorage.endpoint(" server.example:2222/home/me ").toString());
         assertEquals("example.com", RemoteStorage.endpoint("https://example.com/dav/").getHost());
@@ -212,7 +241,7 @@ public class RemoteStorageInstrumentedTest {
                 var confirm = device.wait(Until.findObject(By.text("指纹一致，连接")), 5000);
                 assertNotNull(confirm);
                 confirm.click();
-                assertTrue(device.wait(Until.hasObject(By.textStartsWith("fixture.txt")), 15000));
+                awaitFixtureRow(scenario, device);
                 scenario.onActivity(activity -> {
                     assertEquals(pin, activity.getPreferences(0).getString("fingerprint", ""));
                     assertEquals("sftp://127.0.0.1:" + port, activity.getPreferences(0).getString("endpoint", ""));
@@ -258,6 +287,7 @@ public class RemoteStorageInstrumentedTest {
             var privateKey = device.wait(Until.findObject(By.text("SSH 私钥")), 5000);
             assertNotNull(privateKey);
             privateKey.click();
+            assertTrue(device.wait(Until.hasObject(By.text("登录方式 · SSH 私钥")), 5000));
             scenario.onActivity(activity -> {
                 assertEquals(View.VISIBLE, field(activity, "key", Button.class).getVisibility());
                 assertEquals("私钥口令（可选）", field(activity, "password", EditText.class).getHint().toString());
@@ -356,6 +386,30 @@ public class RemoteStorageInstrumentedTest {
         field(activity, "account", EditText.class).setText("fixture");
         field(activity, "password", EditText.class).setText("test-secret-never-persist");
         assertTrue(field(activity, "save", Button.class).performClick());
+    }
+
+    static void awaitFixtureRow(ActivityScenario<RemoteStorageActivity> scenario, UiDevice device) {
+        // Each run leaves some empty directories in the isolated share. The fixture
+        // can legitimately sort below the first screen, where ListView has no row yet.
+        var found = new java.util.concurrent.atomic.AtomicBoolean();
+        long end = SystemClock.elapsedRealtime() + 15000;
+        do {
+            scenario.onActivity(activity -> {
+                var list = field(activity, "list", android.widget.ListView.class);
+                for (int i = 0; i < list.getCount(); i++) {
+                    if (list.getItemAtPosition(i) instanceof RemoteStorage.Entry item
+                            && "fixture.txt".equals(item.name()) && !item.directory()) {
+                        list.setSelection(i);
+                        found.set(true);
+                        break;
+                    }
+                }
+            });
+            if (found.get()) break;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < end);
+        assertTrue("Missing file in listing", found.get());
+        assertTrue(device.wait(Until.hasObject(By.textStartsWith("fixture.txt")), 5000));
     }
 
     private static <T> T field(RemoteStorageActivity activity, String name, Class<T> type) {

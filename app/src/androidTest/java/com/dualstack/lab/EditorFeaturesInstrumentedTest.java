@@ -3,7 +3,11 @@ package com.dualstack.lab;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -141,6 +145,120 @@ public class EditorFeaturesInstrumentedTest {
             assertTrue(symbols.getChildCount() > 20);
         });
     }
+    @Test public void sustainedSoftBackspaceAcceleratesAndTheNextTapResets() throws Exception {
+        String body = "long text for precise backwards deletion\n".repeat(3000) + "x".repeat(1000);
+        File file = new File(work, "long-delete.txt");
+        Files.write(file.toPath(), body.getBytes(StandardCharsets.UTF_8));
+        open(file);
+        int[] remaining = new int[1];
+
+        scenario.onActivity(activity -> {
+            CodeEditor editor = (CodeEditor) get(activity, "editor");
+            editor.setSelection(3000, 1000);
+            long start = SystemClock.uptimeMillis() - 3500;
+            int first = 0, growing = 0, fast = 0;
+            for (int i = 0; i <= 25; i++) {
+                int before = editor.getText().length();
+                // Some IMEs generate key repeats more slowly than the old 105 ms allowance.
+                softBackspace(editor, start + i * 125L);
+                int removed = before - editor.getText().length();
+                if (i < 5) assertEquals(1, removed);
+                if (i == 0) first = removed;
+                if (i == 9) growing = removed;
+                if (i == 25) fast = removed;
+            }
+            assertTrue(growing >= 12 && growing > first);
+            assertTrue(fast >= 96);
+            remaining[0] = editor.getText().length();
+        });
+        SystemClock.sleep(250);
+        scenario.onActivity(activity -> {
+            CodeEditor editor = (CodeEditor) get(activity, "editor");
+            assertEquals(remaining[0], editor.getText().length());
+            softBackspace(editor, SystemClock.uptimeMillis());
+            assertEquals(remaining[0] - 1, editor.getText().length());
+            editor.undo();
+            assertEquals(body, editor.getText().toString());
+        });
+    }
+
+    @Test public void keyboardDeletionApisShareAccelerationAndKeepSingleTapPrecise() throws Exception {
+        String body = "汉".repeat(1600) + "\uD83D\uDC69\u200D\uD83D\uDCBB";
+        File file = new File(work, "ime-delete.txt");
+        Files.writeString(file.toPath(), body);
+        open(file);
+
+        CodeEditor[] view = new CodeEditor[1];
+        InputConnection[] connection = new InputConnection[1];
+        int[] removed = new int[1];
+        scenario.onActivity(activity -> {
+            CodeEditor editor = (CodeEditor) get(activity, "editor");
+            view[0] = editor;
+            editor.setSelection(0, body.length());
+            connection[0] = editor.onCreateInputConnection(new EditorInfo());
+            assertNotNull(connection[0]);
+            assertTrue(connection[0].deleteSurroundingTextInCodePoints(1, 0));
+            assertEquals(1600, editor.getText().length());
+        });
+
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        for (int i = 0; i < 22; i++) {
+            SystemClock.sleep(65);
+            boolean useCodePoints = i % 2 == 0;
+            instrumentation.runOnMainSync(() -> {
+                int before = view[0].getText().length();
+                assertTrue(useCodePoints
+                        ? connection[0].deleteSurroundingTextInCodePoints(1, 0)
+                        : connection[0].deleteSurroundingText(1, 0));
+                removed[0] = Math.max(removed[0], before - view[0].getText().length());
+            });
+        }
+        assertTrue("Both keyboard APIs should count toward sustained deletion", removed[0] >= 12);
+        SystemClock.sleep(270);
+        scenario.onActivity(activity -> {
+            CodeEditor editor = (CodeEditor) get(activity, "editor");
+            int before = editor.getText().length();
+            assertTrue(connection[0].deleteSurroundingTextInCodePoints(1, 0));
+            assertEquals(before - 1, editor.getText().length());
+        });
+    }
+
+    @Test public void heldBackspaceKeepsEmojiCrLfAndSelectionBoundaries() throws Exception {
+        String body = "head\r\nkeep\uD83D\uDE42\r\n\uD83D\uDC69\u200D\uD83D\uDCBBz";
+        File file = new File(work, "delete-boundaries.txt");
+        Files.write(file.toPath(), body.getBytes(StandardCharsets.UTF_8));
+        open(file);
+
+        scenario.onActivity(activity -> {
+            CodeEditor editor = (CodeEditor) get(activity, "editor");
+            long time = SystemClock.uptimeMillis();
+            long down = time - ViewConfiguration.getKeyRepeatTimeout() - 600;
+            KeyEvent repeat = new KeyEvent(down, time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 25);
+            editor.setSelection(2, editor.getText().getColumnCount(2));
+            assertTrue(editor.onKeyDown(KeyEvent.KEYCODE_DEL, repeat));
+            assertEquals("head\r\nkeep", editor.getText().toString());
+            editor.undo();
+            assertEquals(body, editor.getText().toString());
+
+            editor.setSelection(0, 0);
+            editor.onKeyDown(KeyEvent.KEYCODE_DEL, repeat);
+            assertEquals(body, editor.getText().toString());
+            editor.setSelectionRegion(1, 0, 1, 4);
+            editor.onKeyDown(KeyEvent.KEYCODE_DEL, repeat);
+            assertEquals(body.replace("keep", ""), editor.getText().toString());
+        });
+    }
+
+    private static void softBackspace(CodeEditor editor, long time) {
+        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
+        editor.onKeyDown(KeyEvent.KEYCODE_DEL,
+                new KeyEvent(time, time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0,
+                        0, -1, 0, flags));
+        editor.onKeyUp(KeyEvent.KEYCODE_DEL,
+                new KeyEvent(time, time, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0,
+                        0, -1, 0, flags));
+    }
+
     @Test public void inlineSearchCountsNavigatesReplacesAndClosesOnBack() throws Exception {
         File file = new File(work, "search.txt");
         Files.write(file.toPath(), "alpha beta\nalpha gamma\nALPHA\n".getBytes(StandardCharsets.UTF_8));

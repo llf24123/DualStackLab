@@ -24,9 +24,9 @@ final class PullEdgeView extends View {
     private LinearGradient face;
     private int cachedInk, cachedAccent, cachedEnd, lipColor;
 
-    PullEdgeView(Context context, float trigger) {
+    PullEdgeView(Context context) {
         super(context);
-        this.trigger = trigger;
+        trigger = Ui.dp(context, 56);
         density = getResources().getDisplayMetrics().density;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         setClickable(false);

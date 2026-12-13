@@ -70,9 +70,20 @@ public class CopyExperienceInstrumentedTest {
         UiObject2 packageName = find(By.desc("包名 " + context.getPackageName()));
         assertEquals(Ui.dp(context, 30), packageName.getVisibleBounds().height());
         UiObject2 path = find(By.descStartsWith("数据目录 1 "));
-        assertTrue(path.getVisibleBounds().height() >= Ui.dp(context, 48));
+        android.graphics.Rect first = path.getVisibleBounds();
+        android.graphics.Rect second = find(By.descStartsWith("数据目录 2 ")).getVisibleBounds();
+        UiObject2 apkPath = find(By.descStartsWith("APK 路径 "));
+        android.graphics.Rect apk = apkPath.getVisibleBounds();
+        assertEquals(packageName.getVisibleBounds().height(), first.height());
+        assertEquals(first.height(), second.height()); assertEquals(second.height(), apk.height());
+        assertEquals(first.bottom, second.top); assertEquals(second.bottom, apk.top);
         find(By.descStartsWith("UID "));
+        find(By.descStartsWith("签名状态 V"));
+        find(By.desc("加固状态 未检测到加固特征"));
         assertTrue(device.takeScreenshot(new File(context.getExternalFilesDir(null), "apk-info-0619.png")));
+        apkPath.longClick();
+        var clipboard = context.getSystemService(android.content.ClipboardManager.class);
+        assertEquals(context.getApplicationInfo().sourceDir, clipboard.getPrimaryClip().getItemAt(0).getText().toString());
         path.click();
         assertTrue(device.wait(Until.gone(By.desc("包名 " + context.getPackageName())), 5000));
     }

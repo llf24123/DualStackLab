@@ -16,7 +16,6 @@ final class FrostBackdrop extends View {
     private static final int FRAME_MS = 34, MIN_STEP = 8, MAX_AXIS = 512, MAX_PIXELS = 32768;
     private static final View[] NO_LENSES = {};
     private final View content;
-    private final boolean top;
     private final float density;
     private final int[] selfAt = new int[2], sourceAt = new int[2], lensAt = new int[2];
     private final Paint layer = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -43,9 +42,9 @@ final class FrostBackdrop extends View {
         }
     }
 
-    FrostBackdrop(Context c, View content, boolean top) {
+    FrostBackdrop(Context c, View content) {
         super(c);
-        this.content = content; this.top = top; density = getResources().getDisplayMetrics().density;
+        this.content = content; density = getResources().getDisplayMetrics().density;
         setFocusable(false); setClickable(false); setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -140,7 +139,7 @@ final class FrostBackdrop extends View {
         int sourceX = selfAt[0]-sourceAt[0], sourceY = selfAt[1]-sourceAt[1];
         // In a non-overlapping layout use the nearest edge of the real pane instead of traversing
         // empty screen space. In an overlay layout the exact visible source coordinates are used.
-        if (sourceY+sh <= 0 || sourceY >= content.getHeight()) sourceY = top ? 0 : Math.max(0,content.getHeight()-sh);
+        if (sourceY+sh <= 0 || sourceY >= content.getHeight()) sourceY = 0;
         sampler.drawColor(Ui.SURFACE);
         int saved = sampler.save();
         try {

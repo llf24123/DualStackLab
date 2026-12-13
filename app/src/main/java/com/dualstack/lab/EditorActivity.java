@@ -555,12 +555,20 @@ public class EditorActivity extends LabActivity {
         else navigate.run();
     }
     private void details() {
-        info.setText(charset.name() + (uncertainEncoding ? " · 推测" : "") + (controlCharacters ? (denseControls ? " · 控制字符·简化显示" : " · 控制字符") : "") + " · " + (paged ? "分段 " + FileStore.size(offset) + "/" + FileStore.size(length)
-                + (dirty ? " · 未保存" : "") + (readOnly ? " · 只读" : "") :
-                editor.getLineCount() + " 行" + (mode == null && entry == null && preview == null && length > 0 ? " · " + FileStore.size(length) : "")
-                + (dirty ? " · 未保存" : (readOnly || preview != null) && !classEdit() ? " · 只读" : ""))
-                + (blockedSave == null ? "" : " · 来源待核对")
-                + (session.drafts.error() == null ? "" : " · 草稿写入失败"));
+        java.util.List<String> fields = new java.util.ArrayList<>();
+        fields.add(charset.name());
+        if (uncertainEncoding) fields.add(getString(R.string.editor_guessed));
+        if (controlCharacters) fields.add(getString(denseControls ? R.string.editor_dense_controls : R.string.editor_controls));
+        if (paged) fields.add(getString(R.string.editor_segment, FileStore.size(offset), FileStore.size(length)));
+        else {
+            fields.add(getString(R.string.editor_lines, editor.getLineCount()));
+            if (mode == null && entry == null && preview == null && length > 0) fields.add(FileStore.size(length));
+        }
+        if (dirty) fields.add(getString(R.string.editor_unsaved));
+        if (paged ? readOnly : !dirty && (readOnly || preview != null) && !classEdit()) fields.add(getString(R.string.editor_readonly));
+        if (blockedSave != null) fields.add(getString(R.string.editor_review_source));
+        if (session.drafts.error() != null) fields.add(getString(R.string.editor_draft_failed));
+        info.setText(String.join(" · ", fields));
     }
     /**
      * Sora measures each control-character badge against its whole line, so dense binary pages cost
@@ -1170,7 +1178,7 @@ public class EditorActivity extends LabActivity {
         if(start==null){Tasks.toast(this,"当前语法没有配置注释");return;}
         int first=editor.getCursor().getLeftLine(),last=editor.getCursor().getRightLine();Content content=editor.getText();
         if(end!=null){int a=content.getCharIndex(first,0),b=content.getCharIndex(last,content.getColumnCount(last));String text=content.substring(a,b);String stripped=text.trim();
-            if(stripped.startsWith(start)&&stripped.endsWith(end)){int left=text.indexOf(start),right=text.lastIndexOf(end);content.replace(a,b,text.substring(0,left)+text.substring(left+start.length(),right)+text.substring(right+end.length()));}
+            if(stripped.length()>=start.length()+end.length()&&stripped.startsWith(start)&&stripped.endsWith(end)){int left=text.indexOf(start),right=text.lastIndexOf(end);content.replace(a,b,text.substring(0,left)+text.substring(left+start.length(),right)+text.substring(right+end.length()));}
             else content.replace(a,b,start+text+end);
         }else{boolean remove=true;for(int row=first;row<=last;row++)if(!content.getLineString(row).stripLeading().startsWith(start)){remove=false;break;}
             content.beginBatchEdit();try{for(int row=last;row>=first;row--){String text=content.getLineString(row);int indent=text.length()-text.stripLeading().length();if(remove){int endIndex=indent+start.length();if(endIndex<text.length()&&text.charAt(endIndex)==' ')endIndex++;content.delete(row,indent,row,endIndex);}else content.insert(row,indent,start+" ");}}finally{content.endBatchEdit();}}
@@ -1178,7 +1186,7 @@ public class EditorActivity extends LabActivity {
     private void formatJson(boolean pretty) {
         if (!canMutateBody()) return;String input=editor.getText().toString();long generation=session.contentRevision;
         if(paged){Tasks.toast(this,"分段内容不能作为完整 JSON 格式化");return;}
-        runEditor(()->{JSONTokener tokener=new JSONTokener(input);Object value=tokener.nextValue();if(tokener.nextClean()!=0)throw new IOException("JSON 结尾有多余内容，未修改文件");if(value instanceof JSONObject object)return pretty?object.toString(2):object.toString();if(value instanceof JSONArray array)return pretty?array.toString(2):array.toString();throw new IOException("内容不是 JSON 对象或数组");},output->{
+        runEditor(() -> JsonLayout.format(input, pretty), output -> {
             if(!canMutateBody()||generation!=session.contentRevision){Tasks.toast(this,"内容已改变，请重新格式化");return;}editor.getText().replace(0,editor.getText().length(),output);
         },error->Tasks.showError(this,error));
     }

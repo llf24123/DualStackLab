@@ -10,6 +10,29 @@ import java.nio.file.NotDirectoryException;
 import java.nio.file.attribute.BasicFileAttributes;
 
 final class StorageNavigation {
+    // Accept historical user-entered aliases. Always resolve them against this Android user.
+    @android.annotation.SuppressLint("SdCardPath")
+    private static final String[] PRIMARY_ALIASES = {"/sdcard", "/storage/self/primary", "/mnt/sdcard"};
+
+    static String primaryPath(File file) {
+        String path = normalized(file);
+        for (String alias : PRIMARY_ALIASES) {
+            if (path.equals(alias) || path.startsWith(alias + "/"))
+                return Environment.getExternalStorageDirectory().getAbsolutePath() + path.substring(alias.length());
+        }
+        return path;
+    }
+
+    /** Actual free blocks on the destination, without assuming Android can evict other apps' caches. */
+    record Capacity(long available, long total) {
+        static Capacity read(File file) {
+            if (file != null) try {
+                android.os.StatFs stat = new android.os.StatFs(file.getAbsolutePath());
+                return new Capacity(stat.getAvailableBytes(), stat.getTotalBytes());
+            } catch (IllegalArgumentException | SecurityException inaccessible) { }
+            return new Capacity(0, 0);
+        }
+    }
     /** Resolves typed paths before changing the pane, falling back through missing parents. */
     static FileStore.Node jump(File input) throws IOException {
         File path = input.toPath().toAbsolutePath().normalize().toFile();
@@ -40,8 +63,7 @@ final class StorageNavigation {
 
     static FileStore.Node location(FileStore.Node node) {
         if (node == null || node.file == null) return node;
-        String path = normalized(node.file);
-        if (storageHome(path))
+        if (primaryPath(node.file).equals(normalized(Environment.getExternalStorageDirectory())))
             return FileStore.directory(Environment.getExternalStorageDirectory(), node.root);
         return node;
     }
@@ -52,9 +74,8 @@ final class StorageNavigation {
 
     /** Paths whose metadata the media provider owns; writes must run with the app's own identity there. */
     static boolean ordinaryStorage(File path) {
-        String value = normalized(path);
-        return value.startsWith("/storage/")
-                || value.startsWith("/mnt/user/") || value.equals("/sdcard") || value.startsWith("/sdcard/");
+        String value = primaryPath(path);
+        return value.startsWith("/storage/") || value.startsWith("/mnt/user/");
     }
 
     /** The app owns normal shared-storage writes; virtual ownership is supplied by the mounted filesystem. */
@@ -92,11 +113,6 @@ final class StorageNavigation {
     static FileStore.Node knownStorageChild(File path) {
         return FileStore.directory(normalized(path).equals("/storage")
                 ? new File("/storage/emulated") : Environment.getExternalStorageDirectory(), false);
-    }
-
-    private static boolean storageHome(String path) {
-        return path.equals(normalized(Environment.getExternalStorageDirectory()))
-                || path.equals("/sdcard") || path.equals("/storage/self/primary");
     }
 
     private static String normalized(File file) {

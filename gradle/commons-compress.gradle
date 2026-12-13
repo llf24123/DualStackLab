@@ -1,0 +1,38 @@
+// Replace one decoder in Commons Compress 1.28.0. See third_party/commons-compress.
+def original = configurations.create("compressOriginal") {
+    canBeConsumed = false
+    transitive = false
+}
+def xz = configurations.create("compressXz") {
+    canBeConsumed = false
+    transitive = false
+}
+def compilePatch = tasks.register("compileCompressPatch", JavaCompile) {
+    source rootProject.fileTree("third_party/commons-compress") { include "**/*.java" }
+    classpath = original + xz
+    destinationDirectory = layout.buildDirectory.dir("commons-compress/compiled")
+    options.release = 17
+    options.encoding = "UTF-8"
+}
+def patchedJar = tasks.register("patchedCompress", Jar) {
+    archiveFileName = "commons-compress-1.28.0-dualstack.jar"
+    destinationDirectory = layout.buildDirectory.dir("commons-compress")
+    from(compilePatch.flatMap { it.destinationDirectory }) { include "**/*.class" }
+    from(zipTree(original.elements.map { entries -> entries.iterator().next().asFile })) {
+        exclude "org/apache/commons/compress/archivers/sevenz/LZMA2Decoder.class"
+        exclude "META-INF/MANIFEST.MF"
+    }
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+dependencies {
+    def xzLibrary = "org.tukaani:xz:1.12"
+    add(original.name, "org.apache.commons:commons-compress:1.28.0")
+    add(xz.name, xzLibrary)
+    implementation xzLibrary
+    implementation files(patchedJar)
+    // Non-optional compile dependencies of commons-compress 1.28.0.
+    implementation "commons-codec:commons-codec:1.19.0"
+    implementation "commons-io:commons-io:2.20.0"
+    implementation "org.apache.commons:commons-lang3:3.18.0"
+}

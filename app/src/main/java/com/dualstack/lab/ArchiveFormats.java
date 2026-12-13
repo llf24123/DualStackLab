@@ -59,7 +59,7 @@ final class ArchiveFormats {
         return true;
     }
     static boolean encryptedSevenZ(File file) {
-        try (var reader = openSevenZ(file, ArchiveOps.password(file), DecoderMemory.MAX)) {
+        try (var reader = openSevenZ(file, true, DecoderMemory.MAX)) {
             SevenZFile archive = reader.value;
             // Plain headers can describe encrypted payloads. Probe the first stream without reading its contents.
             SevenZArchiveEntry entry;
@@ -67,8 +67,8 @@ final class ArchiveFormats {
                 if (entry.hasStream()) return encryptedSevenZEntry(entry);
             }
             return false;
-        } catch (ArchiveOps.PasswordRequired required) { return true; }
-        catch (IOException | RuntimeException error) { return false; }
+        } catch (ArchiveOps.PasswordRequired | PasswordRequiredException required) { return true; }
+        catch (IOException | RuntimeException | OutOfMemoryError error) { return false; }
     }
     private static boolean encryptedSevenZEntry(SevenZArchiveEntry entry) {
         if (entry.getContentMethods() == null) return false;
@@ -77,11 +77,11 @@ final class ArchiveFormats {
         }
         return false;
     }
-    private static DecoderMemory.Reader<SevenZFile> openSevenZ(File file, char[] value, long requested) throws IOException {
+    private static DecoderMemory.Reader<SevenZFile> openSevenZ(File file, boolean usePassword, long requested) throws IOException {
         DecoderMemory.Lease lease = DecoderMemory.acquire(requested);
         var builder = SevenZFile.builder().setMaxMemoryLimitKiB(lease.kib());
         java.nio.channels.SeekableByteChannel channel = null;
-        char[] password = value == null ? null : value.clone();
+        char[] password = usePassword ? ArchiveOps.password(file) : null;
         try {
             if (splitSevenZ(file)) {
                 String name = file.getName(), base = name.substring(0, name.lastIndexOf('.') + 1);
@@ -307,7 +307,7 @@ final class ArchiveFormats {
     private static List<ArchiveOps.Item> listSevenZ(File file, String prefix, long requestedMemory) throws IOException {
         String parent = selection(prefix);
         Map<String, ArchiveOps.Item> items = new LinkedHashMap<>();
-        try (var reader = openSevenZ(file, ArchiveOps.password(file), requestedMemory)) {
+        try (var reader = openSevenZ(file, true, requestedMemory)) {
             SevenZFile archive = reader.value;
             for (SevenZArchiveEntry entry : archive.getEntries()) {
                 String path = sevenPath(entry);
@@ -342,7 +342,7 @@ final class ArchiveFormats {
         }
     }
     private static InputStream openSevenZEntry(File file, String requested, long requestedMemory) throws IOException {
-        var reader = openSevenZ(file, ArchiveOps.password(file), requestedMemory);
+        var reader = openSevenZ(file, true, requestedMemory);
         SevenZFile archive = reader.value;
         try {
             for (SevenZArchiveEntry item : archive.getEntries()) {
@@ -381,7 +381,7 @@ final class ArchiveFormats {
         long total = 0;
         try {
             directories(output.toPath(), created);
-            try (var reader = openSevenZ(file, ArchiveOps.password(file), DecoderMemory.MAX)) {
+            try (var reader = openSevenZ(file, true, DecoderMemory.MAX)) {
                 SevenZFile archive = reader.value;
                 long expected = 0;
                 for (SevenZArchiveEntry header : archive.getEntries()) {
@@ -430,7 +430,7 @@ final class ArchiveFormats {
     static void rebuildSevenZWithout(File source, File destination, Set<String> removals) throws IOException {
         // The writer cannot preserve encrypted headers. Open without a password so write-back
         // stops on *any* encrypted stream, including one after an unencrypted first entry.
-        try (var reader = openSevenZ(source, null, DecoderMemory.MAX);
+        try (var reader = openSevenZ(source, false, DecoderMemory.MAX);
              SevenZOutputFile output = new SevenZOutputFile(destination)) {
             SevenZFile input = reader.value;
             var options = new org.tukaani.xz.LZMA2Options(1);

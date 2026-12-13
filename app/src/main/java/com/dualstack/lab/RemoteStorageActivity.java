@@ -23,6 +23,8 @@ import java.util.concurrent.Future;
 /** Connection profiles and file operations for one remote share. */
 public final class RemoteStorageActivity extends LabActivity {
     private static final int UPLOAD = 1, DOWNLOAD = 2, KEY = 3;
+    private static final int REQUEST_LAN = 104;
+    private Connection pendingLan;
     private static final int MAX_KEY_BYTES = 1024 * 1024;
     private static final List<String> SCHEMES = List.of("ftp", "sftp", "https", "smb");
     private static final List<String> PROTOCOLS = List.of("FTP", "SSH（SFTP）", "HTTPS WebDAV", "SMB");
@@ -298,7 +300,7 @@ public final class RemoteStorageActivity extends LabActivity {
             }
         }
         selectedScheme = chosen;
-        endpoint.setText(chosen + "://" + rest);
+        endpoint.setText(getString(R.string.server_address, chosen, rest));
         endpoint.setSelection(endpoint.length());
     }
 
@@ -330,9 +332,8 @@ public final class RemoteStorageActivity extends LabActivity {
         downloadNotice.setVisibility(waiting ? View.VISIBLE : View.GONE);
         cancelDownload.setVisibility(waiting ? View.VISIBLE : View.GONE);
         cancelDownload.setEnabled(!busy);
-        if (uploadWaiting) downloadNotice.setText("待上传 " + pendingUpload.documents().size() + " 项 · /"
-                + String.join("/", pendingUpload.folder()) + "\n重新登录原服务器后继续上传");
-        else if (waiting) downloadNotice.setText("待下载 · " + pendingDownload.file().entry().name() + "\n重新登录原服务器后继续保存");
+        if (uploadWaiting) downloadNotice.setText(getString(R.string.remote_upload_pending, pendingUpload.documents().size(), String.join("/", pendingUpload.folder())));
+        else if (waiting) downloadNotice.setText(getString(R.string.remote_download_pending, pendingDownload.file().entry().name()));
         connect.setText(getIntent().hasExtra("bookmarkProfile")?"连接并恢复双窗":waiting ? "连接并继续" : "连接");
         formScroll.setVisibility(connected ? View.GONE : View.VISIBLE);
         formActions.setVisibility(connected ? View.GONE : View.VISIBLE);
@@ -343,7 +344,8 @@ public final class RemoteStorageActivity extends LabActivity {
         disconnect.setText(!busy ? "断开" : connected ? "停止并断开" : "取消连接");
         if (connected) {
             String folder = "/" + String.join("/", path);
-            location.setText(activeProfile.name() + "\n" + folder + (busy ? " · " + phase : entries.isEmpty() ? " · 空目录" : ""));
+            location.setText(getString(R.string.remote_location, activeProfile.name(), folder,
+                    busy ? getString(R.string.remote_phase, phase) : entries.isEmpty() ? getString(R.string.remote_empty) : ""));
         } else location.setText(phase);
         parent.setEnabled(connected && !busy && !path.isEmpty());
         upload.setEnabled(connected && !busy);
@@ -491,6 +493,19 @@ public final class RemoteStorageActivity extends LabActivity {
             RemoteStorage connected = null;
             byte[] keyBytes = null;
             try {
+                if (android.os.Build.VERSION.SDK_INT >= 37 && getApplicationInfo().targetSdkVersion >= 37
+                        && checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        && NetworkScope.requiresLan(RemoteStorage.endpoint(login.profile().address()).getHost())) {
+                    runOnUiThread(() -> {
+                        if (!current(attempt)) return;
+                        pendingLan = login;
+                        phase = "等待局域网访问授权…";
+                        refresh();
+                        try { requestPermissions(new String[]{android.Manifest.permission.ACCESS_LOCAL_NETWORK}, REQUEST_LAN); }
+                        catch (RuntimeException error) { pendingLan = null; failed(attempt, error); }
+                    });
+                    return;
+                }
                 if (login.key() != null) {
                     try (InputStream input = getContentResolver().openInputStream(login.key())) {
                         if (input == null) throw new IOException("无法读取 SSH 私钥");
@@ -529,6 +544,24 @@ public final class RemoteStorageActivity extends LabActivity {
                 runOnUiThread(() -> failed(attempt, error));
             } finally { if (keyBytes != null) Arrays.fill(keyBytes, (byte) 0); }
         });
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(code, permissions, grants);
+        if (code != REQUEST_LAN) return;
+        Connection resume = pendingLan;
+        if (resume == null || isFinishing() || isDestroyed()) return;
+        pendingLan = null;
+        finishWork(); refresh();
+        if (grants.length != 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            connect(resume);
+        } else {
+            MaterialDialogs.builder(this).setTitle("未获得局域网访问权限")
+                    .setMessage("连接本地 NAS 或其他局域网设备需要此权限。公网服务器仍可正常连接。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("打开设置", (dialog, which) -> startActivity(new Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
+                    .show();
+        }
     }
     private boolean current(int attempt) { return attempt == generation && !isFinishing() && !isDestroyed(); }
     private void confirmFingerprint(int attempt, Connection login, String observed) {
@@ -891,6 +924,7 @@ public final class RemoteStorageActivity extends LabActivity {
 
     private void disconnect() {
         generation++;
+        pendingLan = null;
         if (transfer != null) {
             Tasks.Progress meter = transfer;
             if (meter.cancelled.compareAndSet(false, true)) Tasks.CONTROL.execute(meter::abortActive);

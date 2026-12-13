@@ -40,7 +40,7 @@ public class DeviceInfoActivity extends LabActivity {
                 }
                 DeviceInfo.Field field = visible.get(position);
                 TextView title = (TextView) row.getChildAt(0), value = (TextView) row.getChildAt(1);
-                title.setText(field.section() + " · " + field.name()); title.setTextColor(Ui.ACCENT);
+                title.setText(getString(R.string.device_field, field.section(), field.name())); title.setTextColor(Ui.ACCENT);
                 value.setText(field.value()); value.setMaxLines(6); value.setEllipsize(android.text.TextUtils.TruncateAt.END); value.setTextColor(Ui.TEXT);
                 row.setBackground(Ui.ripple(Ui.SURFACE)); row.setContentDescription(field.name() + "：" + field.value());
                 return row;
@@ -62,12 +62,12 @@ public class DeviceInfoActivity extends LabActivity {
         Context application = getApplicationContext();
         Tasks.run(this, () -> DeviceInfo.basic(application), fields -> {
             if (token != generation) return;
-            all.addAll(fields); apply(); status.setText("已读取 " + all.size() + " 项，正在检查 ROOT…");
+            all.addAll(fields); apply(); status.setText(getString(R.string.device_root_read, all.size()));
             Tasks.run(this, DeviceInfo::privileged, extra -> {
                 if (token != generation) return;
                 loading = false; all.addAll(extra); apply();
-            }, error -> { loading = false; status.setText("ROOT 信息读取失败：" + error.getMessage()); });
-        }, error -> { loading = false; status.setText("读取失败：" + error.getMessage()); });
+            }, error -> { loading = false; status.setText(getString(R.string.device_root_error, error.getMessage())); });
+        }, error -> { loading = false; status.setText(getString(R.string.read_error, error.getMessage())); });
     }
     private void apply() {
         if (filter == null || adapter == null) return;
@@ -75,7 +75,7 @@ public class DeviceInfoActivity extends LabActivity {
         visible.clear(); for (DeviceInfo.Field field : all)
             if ((field.section() + field.name() + field.value()).toLowerCase(Locale.ROOT).contains(query)) visible.add(field);
         adapter.notifyDataSetChanged();
-        if (!loading) status.setText("显示 " + visible.size() + " / " + all.size() + " 项 · 点按展开并复制 · 仅保留在本机");
+        if (!loading) status.setText(getString(R.string.device_result, visible.size(), all.size()));
     }
     private void copyAll() {
         StringBuilder text = new StringBuilder();

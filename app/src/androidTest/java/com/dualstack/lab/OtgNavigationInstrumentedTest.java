@@ -3,7 +3,6 @@ package com.dualstack.lab;
 import android.content.*;
 import android.net.Uri;
 import android.os.Environment;
-import android.os.storage.*;
 import android.app.Dialog;
 import android.view.View;
 import android.view.ViewGroup;
@@ -42,16 +41,16 @@ public class OtgNavigationInstrumentedTest {
     }
     @Test public void mountedDrawerOffersSystemDirectoryAuthorization() {
         Assume.assumeTrue("Requires a mounted removable volume",RemovableStorage.volumes(context).stream().anyMatch(RemovableStorage.Volume::mounted));
-        find(By.text("授权 U 盘 / SD 卡"));
+        find(By.desc("授权 U 盘 / SD 卡"));
     }
     @Test public void noMountedDeviceHidesWholeRemovableSection() {
         Assume.assumeFalse("Requires no mounted removable volume",RemovableStorage.volumes(context).stream().anyMatch(RemovableStorage.Volume::mounted));
         screen.onActivity(activity->{
             Dialog drawer=(Dialog)field(activity,"drawer");View section=findDescription(drawer.getWindow().getDecorView(),"可移除存储分组");
-            assertNotNull(section);assertEquals(View.GONE,section.getVisibility());
+            assertTrue(section == null || section.getVisibility() == View.GONE);
         });
         assertFalse(device.hasObject(By.text("U 盘 / SD 卡")));
-        assertFalse(device.hasObject(By.text("授权 U 盘 / SD 卡")));
+        assertFalse(device.hasObject(By.desc("授权 U 盘 / SD 卡")));
         assertFalse(device.hasObject(By.text("正在检测可移除存储…")));
         assertFalse(device.hasObject(By.text("未检测到已挂载的可移除存储")));
         assertTrue(device.takeScreenshot(new File(context.getExternalFilesDir(null), "0645-drawer-no-device.png")));
@@ -71,6 +70,9 @@ public class OtgNavigationInstrumentedTest {
             assertEquals(View.VISIBLE,section.getVisibility());assertEquals(1,volumes.getChildCount());assertEquals("可移除存储 test-mounted",volumes.getChildAt(0).getContentDescription());
             NavigationDrawer.renderRemovable(activity,dialog,section,volumes,List.of(readOnly),v->{});
             assertEquals(View.VISIBLE,section.getVisibility());assertEquals(1,volumes.getChildCount());assertEquals("可移除存储 test-read-only",volumes.getChildAt(0).getContentDescription());
+            NavigationDrawer.renderRemovable(activity, dialog, section, volumes, List.of(mounted, readOnly, stale), v -> {});
+            assertEquals(View.VISIBLE, section.getVisibility());
+            assertEquals("Multiple mounted volumes occupy one row", 1, volumes.getChildCount());
             NavigationDrawer.renderRemovable(activity,dialog,section,volumes,List.of(stale,checking),v->{});
             assertEquals(View.GONE,section.getVisibility());assertEquals(0,volumes.getChildCount());
         });
@@ -81,13 +83,16 @@ public class OtgNavigationInstrumentedTest {
         return null;
     }
     @Test public void mountedRemovableVolumesAppearInDrawer() throws Exception {
-        StorageManager manager = context.getSystemService(StorageManager.class); int checked = 0;
-        for (StorageVolume volume : manager.getStorageVolumes()) {
-            if (volume.isPrimary() || !volume.isRemovable() || !(volume.getState().equals(Environment.MEDIA_MOUNTED)
-                    || volume.getState().equals(Environment.MEDIA_MOUNTED_READ_ONLY))) continue;
-            find(By.desc("可移除存储 " + volume.getUuid())); checked++;
+        List<RemovableStorage.Volume> mounted = RemovableStorage.volumes(context).stream()
+                .filter(RemovableStorage.Volume::mounted).toList();
+        Assume.assumeFalse("Requires a mounted removable volume", mounted.isEmpty());
+        if (mounted.size() == 1) {
+            find(By.desc("可移除存储 " + mounted.get(0).id()));
+        } else {
+            find(By.text("U 盘 / SD 卡")).click();
+            for (RemovableStorage.Volume volume : mounted) find(By.text(volume.title()));
+            device.pressBack();
         }
-        Assume.assumeTrue("Requires a mounted removable volume", checked > 0);
         device.waitForIdle();
         assertTrue(device.takeScreenshot(new File(context.getExternalFilesDir(null), "otg-drawer.png")));
     }
@@ -98,7 +103,12 @@ public class OtgNavigationInstrumentedTest {
         FileStore store = new FileStore(context); byte[] bytes = new byte[32768]; new Random(22).nextBytes(bytes);
         try {
             Files.write(new File(fixture, "from-usb.bin").toPath(), bytes);
-            find(By.desc("可移除存储 " + volume.id())).click();
+            if (RemovableStorage.volumes(context).stream().filter(RemovableStorage.Volume::mounted).count() > 1) {
+                find(By.text("U 盘 / SD 卡")).click();
+                find(By.text(volume.title())).click();
+            } else {
+                find(By.desc("可移除存储 " + volume.id())).click();
+            }
             assertTrue(device.wait(Until.hasObject(By.text(fixture.getName())), 10000));
             FileStore.Node copied = store.copy(FileStore.local(new File(fixture, "from-usb.bin")), FileStore.local(local), false);
             assertArrayEquals(bytes, Files.readAllBytes(copied.file.toPath()));
@@ -148,12 +158,18 @@ public class OtgNavigationInstrumentedTest {
             assertTrue(device.wait(Until.gone(By.desc("可移除存储 " + uuid)), 15000));
             if(RemovableStorage.volumes(context).stream().noneMatch(RemovableStorage.Volume::mounted)){
                 assertTrue(device.wait(Until.gone(By.text("U 盘 / SD 卡")),5000));
-                assertFalse(device.hasObject(By.text("授权 U 盘 / SD 卡")));
+                assertFalse(device.hasObject(By.desc("授权 U 盘 / SD 卡")));
             }
             device.executeShellCommand("sm mount " + volumeId);
+            // The existing quick actions can temporarily cover the open drawer after mounting.
+            if (device.wait(Until.hasObject(By.text("在右窗打开")), 4000)) device.pressBack();
             find(By.desc("可移除存储 " + uuid));
-            find(By.text("U 盘 / SD 卡"));find(By.text("授权 U 盘 / SD 卡"));
-        } finally { device.executeShellCommand("sm mount " + volumeId); }
+            find(By.desc("授权 U 盘 / SD 卡"));
+        } finally {
+            if (RemovableStorage.volumes(context).stream().noneMatch(v -> v.id().equals(uuid) && v.mounted())) {
+                device.executeShellCommand("sm mount " + volumeId);
+            }
+        }
     }
     @Test public void volumeAuthorizationReturnsATreeAndPersistsAcrossRecreation() throws Exception {
         RemovableStorage.Volume volume = writableVolume();

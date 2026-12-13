@@ -71,6 +71,19 @@ public class RootInstrumentedTest {
         Thread.sleep(1300); assertFalse("Cancelled ROOT child survived", orphan.exists());
     }
 
+    @Test public void rootCrossVolumeMoveKeepsExactBytesAndRemovesSourceAfterVerification() throws Exception {
+        File targetDir = Files.createTempDirectory(context.getExternalFilesDir(null).toPath(), "root-move-").toFile();
+        try {
+            File source = new File(work, "libvulkan_freedreno.so");
+            byte[] payload = new byte[2 * 1024 * 1024 + 31];
+            new java.util.Random(109).nextBytes(payload);
+            Files.write(source.toPath(), payload);
+            Assume.assumeTrue(android.system.Os.stat(source.getPath()).st_dev != android.system.Os.stat(targetDir.getPath()).st_dev);
+            var output = store.copy(FileStore.local(source, true), FileStore.directory(targetDir, true), true);
+            assertFalse(source.exists());
+            assertArrayEquals(payload, Files.readAllBytes(output.file.toPath()));
+        } finally { store.delete(FileStore.directory(targetDir, true)); }
+    }
     @Test public void rootFileStoreReadsWritesRenamesTransfersAndDeletes() throws Exception {
         File protectedFolder = new File(work, "protected");
         FileStore.shell("mkdir " + FileStore.quote(protectedFolder.getAbsolutePath()) + "; chmod 700 "

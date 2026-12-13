@@ -53,7 +53,7 @@ public class ShellActivity extends LabActivity {
         String cwd = getIntent().getStringExtra("cwd");
         directory.setText(cwd == null ? getFilesDir().getAbsolutePath() : cwd);
         location.addView(directory, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
-        rootMode = new CheckBox(this); rootMode.setText("ROOT");
+        rootMode = new CheckBox(this); rootMode.setText(R.string.shell_root);
         rootMode.setTextSize(14);
         rootMode.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 8), 0);
         rootMode.setChecked(getIntent().getBooleanExtra("executionRoot", getIntent().getBooleanExtra("root", false)));
@@ -63,12 +63,12 @@ public class ShellActivity extends LabActivity {
             if (!current.startsWith(generatedCommand)) return;
             String suffix = current.substring(generatedCommand.length());
             generatedCommand = script.command(checked, pipeMode);
-            command.setText(generatedCommand + suffix);
+            command.setText(getString(R.string.shell_command, generatedCommand, suffix));
         });
         location.addView(rootMode, lp(88, 48)); body.addView(location);
         command = Ui.input(this, "Shell 命令"); command.setSingleLine(false); command.setMaxLines(4);
         command.setContentDescription("Shell 命令");
-        command.setTypeface(Typeface.MONOSPACE); command.setText("pwd");
+        command.setTypeface(Typeface.MONOSPACE); command.setText(R.string.shell_default);
         command.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         body.addView(command, lp(-1, -2));
@@ -126,8 +126,8 @@ public class ShellActivity extends LabActivity {
             preparing = false;
             if (file.elf() != null) pipeMode = false;
             generatedCommand = file.command(rootMode.isChecked(), pipeMode);
-            command.setText(generatedCommand + restoredArguments);
-            status.setText(file.status() + (pipeMode ? " · 管道执行" : "")); updateControls();
+            command.setText(getString(R.string.shell_command, generatedCommand, restoredArguments));
+            status.setText(getString(R.string.shell_status, file.status(), pipeMode ? getString(R.string.shell_pipe) : "")); updateControls();
             if (autoRun) { autoRun = false; execute(); }
         }, error -> {
             preparing = false; prepareFailed = true; command.setText(""); updateControls();
@@ -201,7 +201,7 @@ public class ShellActivity extends LabActivity {
         output.append(text);
         if (output.length() > max || dropped > 0) {
             CharSequence tail = output.getText().subSequence(Math.max(0, output.length() - max), output.length());
-            output.setText("[显示最近输出，完整内容已保存至日志]\n" + tail);
+            output.setText(getString(R.string.shell_recent, tail));
         }
         if (bottom) scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     }

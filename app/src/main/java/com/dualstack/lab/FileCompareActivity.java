@@ -93,12 +93,12 @@ public class FileCompareActivity extends LabActivity {
             comparison=new FileComparison(this,store.fromKey(getIntent().getStringExtra("left")),store.fromKey(getIntent().getStringExtra("right")),cancelled::get);
             comparison.load(mode);
             if(mode.equals("text")){leftText=comparison.leftText;rightText=comparison.rightText;rows=TextDiff.compare(leftText,rightText,spaces,caseInsensitive,cancelled::get);}
-        },()->{names.setText(comparison.sources.get(0).name+"  ↔  "+comparison.sources.get(1).name);show();});
+        },()->{names.setText(getString(R.string.compare_names, comparison.sources.get(0).name, comparison.sources.get(1).name));show();});
     }
     private void show(){
         if(leftText!=null){visible=onlyChanges?rows.stream().filter(r->r.kind()!=TextDiff.Kind.SAME).toList():rows;adapter=new TextAdapter();list.setAdapter(adapter);
             long changed=rows.stream().filter(r->r.kind()!=TextDiff.Kind.SAME).count();status.setText(changed==0?"内容一致":"差异 "+changed+" 行"+(mode.equals("text")?" · 点按差异块可合并":" · 左侧为原文件，右侧为新文件"));}
-        else{list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,comparison.differences.stream().map(r->r.label()+"  "+r.name()).toArray(String[]::new)));status.setText("已比较 "+comparison.compared+" 项 · 差异 "+comparison.differences.size()+" 项");}
+        else{list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,comparison.differences.stream().map(r->r.label()+"  "+r.name()).toArray(String[]::new)));status.setText(getString(R.string.compare_file_result, comparison.compared, comparison.differences.size()));}
         Ui.fadeIn(list);
     }
     private void openDetail(FileComparison.Difference item){
@@ -111,7 +111,7 @@ public class FileCompareActivity extends LabActivity {
     }
     private void swap(){
         if(busy)return;
-        if(detailName!=null){String old=leftText;leftText=rightText;rightText=old;detailSwapped=!detailSwapped;names.setText(detailName+(detailSwapped?" · 左右已交换":""));recompare();return;}
+        if(detailName!=null){String old=leftText;leftText=rightText;rightText=old;detailSwapped=!detailSwapped;names.setText(getString(R.string.compare_swapped, detailName, detailSwapped ? getString(R.string.compare_swap_note) : ""));recompare();return;}
         String old=getIntent().getStringExtra("left");getIntent().putExtra("left",getIntent().getStringExtra("right")).putExtra("right",old);load();
     }
     private void recompare(){run(()->rows=TextDiff.compare(leftText,rightText,spaces,caseInsensitive,cancelled::get),this::show);}
@@ -254,7 +254,7 @@ public class FileCompareActivity extends LabActivity {
         if (text.length() > 1800) return text.substring(0, 1800) + "…";
         return lines.size() > 18 ? text + "\n…" : text.isEmpty() ? "（空）" : text;
     }
-    private void back(){if(publishing){Tasks.toast(this,"正在保存，请稍候");return;}if(detailName!=null&&!busy){detailName=null;detailSwapped=false;leftText=null;rightText=null;names.setText(comparison.sources.get(0).name+"  ↔  "+comparison.sources.get(1).name);show();}else finish();}
+    private void back(){if(publishing){Tasks.toast(this,"正在保存，请稍候");return;}if(detailName!=null&&!busy){detailName=null;detailSwapped=false;leftText=null;rightText=null;names.setText(getString(R.string.compare_names, comparison.sources.get(0).name, comparison.sources.get(1).name));show();}else finish();}
     @Override protected void handleBack(){back();}
     @Override public Object onRetainCustomNonConfigurationInstance(){return undoState;}
     @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putBoolean("spaces",spaces);state.putBoolean("case",caseInsensitive);state.putBoolean("changes",onlyChanges);}
