@@ -264,6 +264,35 @@ public class OperationOptimizationInstrumentedTest {
         assertEquals("member bytes", entry(outer, "payload.txt"));
     }
 
+    @Test public void nestedMovesCommitBothSidesTogether() throws Exception {
+        File inner = zip("inner.zip", Map.of("keep.txt", "kept"));
+        File note = file(work, "note.txt", "move");
+        File outer = new File(work, "nested-move.zip");
+        ArchiveOps.pack(store, List.of(FileStore.local(inner), FileStore.local(note)), outer);
+        var root = FileStore.local(outer);
+        var nested = FileStore.archiveNode(member(root, "inner.zip"), "", true, 0, 0);
+        byte[] untouched = Files.readAllBytes(outer.toPath());
+        AtomicInteger count = new AtomicInteger();
+        ArchiveOps.testRewriteBoundary = f -> {
+            if (count.incrementAndGet() == 2) throw new IOException("outer rebuild failed");
+        };
+        assertThrows(IOException.class, () -> store.copyAll(List.of(member(root, "note.txt")), nested, true));
+        assertEquals(2, count.get());
+        assertArrayEquals(untouched, Files.readAllBytes(outer.toPath()));
+        ArchiveOps.testRewriteBoundary = null;
+        var outputs = store.copyAll(List.of(member(root, "note.txt")), nested, true);
+        assertEquals(List.of("inner.zip"), ArchiveOps.entryNames(outer));
+        try (var in = store.read(outputs.get(0))) {
+            assertEquals("move", new String(FileStore.readBytes(in, 100), StandardCharsets.UTF_8));
+        }
+        var updated = FileStore.local(outer);
+        store.copyAll(List.of(member(member(updated, "inner.zip"), "note.txt")),
+                FileStore.archiveNode(updated, "", true, 0, 0), true);
+        assertEquals("move", entry(outer, "note.txt"));
+        var dir = FileStore.archiveNode(member(FileStore.local(outer), "inner.zip"), "", true, 0, 0);
+        assertEquals(Set.of("keep.txt"), new HashSet<>(store.listNames(dir)));
+    }
+
     @Test public void targetArchiveCopiesManyFilesWithOneRebuildAndKeepsCollision() throws Exception {
         File archive = zip("target.zip", Map.of("item.txt", "existing", "keep.txt", "keep"));
         File input = directory("input");

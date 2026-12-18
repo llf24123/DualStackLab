@@ -7,6 +7,63 @@ import java.util.*;
 
 /** Builds privately, checks all destination names, then publishes the final ZIP volume last. */
 final class ArchiveCreation {
+    record Options(String name, String format, int level, long splitSize, boolean separately,
+                   boolean removeSources, boolean otherPane) {
+        String outputName(FileStore.Node source) {
+            return separately ? source.name + (level == ArchiveOps.APK_MODE ? ".apk" : "." + format) : name;
+        }
+    }
+
+    /** Preflight the whole selection before a verified result may remove even the first source. */
+    static List<FileStore.Node> run(FileStore store, List<FileStore.Node> sources, FileStore.Node destination,
+            Options options, char[] password, java.util.function.Consumer<FileStore.Node> retained) throws IOException {
+        try {
+            if (destination == null || !destination.directory) throw new IOException("请选择可写入的目标目录");
+            if (!options.separately()) return List.of(create(store.context(), store, sources, destination, options.name(),
+                    options.format(), password, options.level(), options.splitSize(), options.removeSources(), retained));
+            if (sources.isEmpty()) throw new IOException("没有选中文件");
+            Set<String> occupied = new HashSet<>();
+            for (String old : store.listNames(destination)) {
+                String lower = old.toLowerCase(Locale.ROOT);
+                occupied.add(lower);
+                if (options.splitSize() <= 0) continue;
+                int dot = lower.lastIndexOf('.');
+                if (dot < 0) continue;
+                String suffix = lower.substring(dot + 1);
+                if (suffix.matches("z[0-9]{2,}")) occupied.add(lower.substring(0, dot) + ".zip");
+                if (ArchiveFormats.splitSevenZ(new File(old))) occupied.add(lower.substring(0, dot));
+            }
+            for (FileStore.Node source : sources) {
+                Tasks.Progress.check();
+                String name = options.outputName(source);
+                FileStore.checkName(name);
+                String key = name.toLowerCase(Locale.ROOT);
+                if (!occupied.add(key))
+                    throw new IOException("同名文件或分卷已存在：" + name);
+                if (source.directory && ArchiveFormats.streamFormat(options.format()))
+                    throw new IOException("此格式不能压缩文件夹");
+                store.checkCopy(source, destination);
+                if (options.removeSources()) FileStore.checkRemoval(source);
+            }
+            List<FileStore.Node> outputs = new ArrayList<>();
+            for (FileStore.Node source : sources) {
+                Tasks.Progress.check();
+                try {
+                    outputs.add(create(store.context(), store, List.of(source), destination, options.outputName(source),
+                            options.format(), password, options.level(), options.splitSize(), options.removeSources(), retained));
+                } catch (Tasks.CancelledException e) {
+                    throw e;
+                } catch (IOException e) {
+                    throw new IOException(source.name + " 压缩未完成（此前已完成 " + outputs.size() + "/" + sources.size()
+                            + "）：" + e.getMessage(), e);
+                }
+            }
+            return outputs;
+        } finally {
+            Arrays.fill(password, '\0');
+        }
+    }
+
     static FileStore.Node create(Context context,FileStore store,List<FileStore.Node> sources,FileStore.Node destination,
             String name,String format,char[] password,int level,long splitSize,boolean removeSources)throws IOException {
         return create(context,store,sources,destination,name,format,password,level,splitSize,removeSources,null);
@@ -17,7 +74,9 @@ final class ArchiveCreation {
         FileStore.checkName(name);if(sources.isEmpty())throw new IOException("没有选中文件");
         if (splitSize > 0 && ((!format.equals("zip") && !format.equals("7z")) || destination.container != null))
             throw new IOException("ZIP / 7Z 分卷请保存到普通目录");
-        if(!name.toLowerCase(Locale.ROOT).endsWith("."+format))throw new IOException("文件名需以 ."+format+" 结尾");
+        if (!name.toLowerCase(Locale.ROOT).endsWith("." + format)
+                && !(level == ArchiveOps.APK_MODE && format.equals("zip") && name.toLowerCase(Locale.ROOT).endsWith(".apk")))
+            throw new IOException("文件名需以 ." + format + " 结尾");
         for(FileStore.Node source:sources)store.checkCopy(source,destination);
         Map<FileStore.Node,FileStore.OutputVersion> versions=new LinkedHashMap<>();
         FileStore.MoveMembers members=store.new MoveMembers();
@@ -58,8 +117,12 @@ final class ArchiveCreation {
                 parts = splitSevenZ(archive, splitSize);
                 main = parts.get(0);
             }
-            Set<String> existing=store.listNames(destination);
-            if (format.equals("7z") && splitSize > 0) {
+            // A single local file is published with exclusive create. Do not list a large directory
+            // again for every member of an individual compression job.
+            boolean splitSeven = format.equals("7z") && splitSize > 0;
+            Set<String> existing = parts.size() > 1 || splitSeven || destination.file == null
+                    ? store.listNames(destination) : Collections.emptySet();
+            if (splitSeven) {
                 String prefix = name + ".";
                 for (String existingName : existing)
                     if (existingName.startsWith(prefix) && existingName.substring(prefix.length()).matches("\\d{3,5}"))

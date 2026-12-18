@@ -161,11 +161,11 @@ public class FileManualUiInstrumentedTest {
     }
     @Test public void fileMenuReorderingKeepsActionsMappedCorrectly()throws Exception{
         File f=file("property-target.txt","content");context.getSharedPreferences("MainActivity",0).edit().putString("left",work.getPath()).putString("right",work.getPath()).commit();
-        FileManagerSettings.prefs(context).edit().putString("menu-order","[7,3,0,1]").commit();
+        FileManagerSettings.prefs(context).edit().putString("menu-order","[11,6,7,3,0,1]").commit();
         try(ActivityScenario<MainActivity> screen=ActivityScenario.launch(MainActivity.class)){
             waitFor(screen,a->textView((View)field(a,"left"),f.getName())!=null);
-            screen.onActivity(a->{Object pane=field(a,"left");((Set<String>)field(pane,"selected")).add(f.getPath());invoke(a,"selectionMenu");});
-            object(By.text("属性")).click();object(By.textContains("property-target.txt"));object(By.text("校验")).click();object(By.desc("文件摘要值，可长按复制"));
+            object(By.desc("左窗口文件列表")).findObject(By.text(f.getName())).longClick();
+            object(By.desc("文件操作 属性")).click();object(By.textContains("property-target.txt"));object(By.text("校验")).click();object(By.desc("文件摘要值，可长按复制"));
             assertTrue(f.exists());object(By.text("关闭")).click();
         }
     }

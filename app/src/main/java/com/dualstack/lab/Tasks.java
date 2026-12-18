@@ -32,18 +32,18 @@ final class Tasks {
     }
     static final class Mutation {
         final Progress progress = new Progress();
-        final java.lang.ref.WeakReference<Activity> owner;
+        java.lang.ref.WeakReference<MainActivity> owner;
         volatile boolean finished;
         volatile Object result;
         volatile Exception error;
         Transfer transfer;
         boolean showProgress;
-        Mutation(Activity owner) { this.owner = new java.lang.ref.WeakReference<>(owner); }
+        Mutation(MainActivity owner) { this.owner = new java.lang.ref.WeakReference<>(owner); }
     }
     private static final java.util.concurrent.atomic.AtomicReference<Mutation> ACTIVE =
             new java.util.concurrent.atomic.AtomicReference<>();
     static Mutation activeMutation() { return ACTIVE.get(); }
-    static Mutation beginMutation(Activity owner) {
+    static Mutation beginMutation(MainActivity owner) {
         Mutation next = new Mutation(owner);
         return ACTIVE.compareAndSet(null, next) ? next : null;
     }
@@ -69,13 +69,16 @@ final class Tasks {
             }
         });
     }
-    static void showError(Activity a, Exception e) {
+    static void showError(Activity a, Exception e) { showError(a, e, ""); }
+    static void showError(Activity a, Exception e, String logId) {
         SafRecovery.RecoveryException recovery = SafRecovery.findRecovery(e);
-        if (recovery != null && SafRecovery.enabled(a)) { SafRecovery.showRecovery(a, recovery); return; }
+        if (recovery != null && SafRecovery.enabled(a)) { SafRecovery.showRecovery(a, recovery, logId); return; }
         Throwable shown = recovery != null && recovery.getCause() != null ? recovery.getCause() : e;
-        MaterialDialogs.builder(a).setTitle("操作失败")
+        var dialog = MaterialDialogs.builder(a).setTitle("操作失败")
                 .setMessage(shown.getMessage() == null ? shown.getClass().getSimpleName() : shown.getMessage())
-                .setPositiveButton("确定", null).show();
+                .setPositiveButton("确定", null);
+        TransferLogActivity.addLink(a, dialog, logId);
+        dialog.show();
     }
     static void toast(Activity a, String text) { Toast.makeText(a, text, Toast.LENGTH_SHORT).show(); }
     /** Raised at an item boundary after the user stops a long operation. */
@@ -108,11 +111,14 @@ final class Tasks {
         final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         final java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger();
         final java.util.concurrent.atomic.AtomicLong transferred = new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicLong checked = new java.util.concurrent.atomic.AtomicLong();
+        private long checkingSize = -1;
         volatile String current = "";
+        volatile String logId = "";
         volatile String phase = "准备";
         volatile boolean finished;
         private final Object abortLock = new Object();
-        private Runnable abort;
+        private final java.util.Deque<Runnable> aborts = new java.util.ArrayDeque<>();
         private boolean planned, unknownSize;
         private final java.util.Set<String> pendingDirectories = new java.util.HashSet<>();
         private long expected, segmentStart, startedAt = android.os.SystemClock.elapsedRealtime();
@@ -145,6 +151,26 @@ final class Tasks {
         private static String directoryKey(FileStore.Node node) {
             return node.container == null && node.file != null ? node.file.getAbsolutePath() : node.key();
         }
+        static void noPayload(FileStore.Node source) {
+            Progress progress = CURRENT.get();
+            if (progress == null) return;
+            synchronized (progress) {
+                if (source.directory) progress.pendingDirectories.remove(directoryKey(source));
+                else if (source.size >= 0) progress.expected = Math.max(0, progress.expected - source.size);
+            }
+        }
+        static long transferredBytes() {
+            Progress progress = CURRENT.get();
+            return progress == null ? -1 : progress.transferred.get();
+        }
+        static void logId(String id) {
+            Progress progress = CURRENT.get();
+            if (progress != null) progress.logId = id;
+        }
+        static boolean stopping() {
+            Progress progress = CURRENT.get();
+            return progress != null && progress.cancelled.get();
+        }
         static void discovered(FileStore.Node source, java.util.List<FileStore.Node> children) {
             Progress progress = CURRENT.get();
             if (progress == null) return;
@@ -164,10 +190,11 @@ final class Tasks {
         }
         private void resetRate() {
             startedAt = sampleAt = lastByteAt = android.os.SystemClock.elapsedRealtime();
-            sampleBytes = Math.max(0, transferred.get() - segmentStart); rate = 0; samplePhase = phase;
+            sampleBytes = shownBytes(); rate = 0; samplePhase = phase;
         }
+        private long shownBytes() { return checkingSize >= 0 ? checked.get() : Math.max(0, transferred.get() - segmentStart); }
         synchronized Snapshot snapshot(long now) {
-            long bytes = Math.max(0, transferred.get() - segmentStart);
+            long bytes = shownBytes();
             long elapsed = Math.max(0, now - sampleAt);
             if (!java.util.Objects.equals(samplePhase, phase)) {
                 samplePhase = phase; startedAt = sampleAt = now; sampleBytes = bytes; lastByteAt = now; rate = 0; elapsed = 0;
@@ -183,8 +210,9 @@ final class Tasks {
             }
             boolean stalled = now - lastByteAt >= 2000;
             if (stalled) rate = 0;
-            boolean measuring = phase.contains("复制") || phase.contains("传输") || phase.contains("解压") || phase.contains("写入") || phase.equals("压缩文件");
-            long total = planned && !unknownSize && pendingDirectories.isEmpty() && measuring && bytes <= expected ? expected : -1;
+            boolean measuring = checkingSize >= 0 || phase.contains("移动文件") || phase.contains("复制") || phase.contains("传输") || phase.contains("解压") || phase.contains("写入") || phase.equals("压缩文件");
+            long total = checkingSize >= 0 ? checkingSize
+                    : planned && !unknownSize && pendingDirectories.isEmpty() && measuring && bytes <= expected ? expected : -1;
             int percent = total > 0 ? (int)Math.min(99, bytes * 100d / total) : -1;
             double speed = stalled || !measuring ? 0 : rate;
             long remaining = total > bytes && speed > 0 && now - startedAt >= 750 && !cancelled.get()
@@ -196,15 +224,18 @@ final class Tasks {
             Progress progress = CURRENT.get();
             if (progress != null) progress.phase = value;
         }
-        static Phase stage(String value) { return new Phase(value); }
+        static Phase stage(String value) { return new Phase(value, -1); }
+        static Phase checking(long bytes) { return new Phase("核对移动内容", bytes); }
         static final class Phase implements AutoCloseable {
             private final Progress progress = CURRENT.get();
             private final String previous;
             private final long previousExpected, previousStart, stageStart;
+            private final long previousChecking, previousChecked;
             private final boolean previousPlanned, previousUnknown;
             private final java.util.Set<String> previousDirectories;
-            private Phase(String value) {
+            private Phase(String value, long checking) {
                 if (progress == null) {
+                    previousChecking = -1; previousChecked = 0;
                     previous = ""; previousExpected = previousStart = stageStart = 0;
                     previousPlanned = previousUnknown = false; previousDirectories = java.util.Set.of(); return;
                 }
@@ -212,16 +243,20 @@ final class Tasks {
                     previous = progress.phase; previousExpected = progress.expected; previousStart = progress.segmentStart;
                     previousPlanned = progress.planned; previousUnknown = progress.unknownSize;
                     previousDirectories = new java.util.HashSet<>(progress.pendingDirectories);
+                    previousChecking = progress.checkingSize; previousChecked = progress.checked.getAndSet(0);
+                    progress.checkingSize = checking;
                     stageStart = progress.transferred.get();
                     progress.segmentStart = stageStart; progress.expected = 0; progress.planned = true;
                     progress.unknownSize = true; progress.pendingDirectories.clear(); progress.phase = value; progress.resetRate();
                 }
             }
+            void checked(int count) { if (progress != null) progress.checked.addAndGet(count); }
             public void close() {
                 if (progress == null) return;
                 synchronized (progress) {
                     // Preparation/rewrite bytes have a different denominator from the copied members.
                     progress.segmentStart = previousStart + Math.max(0, progress.transferred.get() - stageStart);
+                    progress.checkingSize = previousChecking; progress.checked.set(previousChecked);
                     progress.expected = previousExpected; progress.planned = previousPlanned; progress.unknownSize = previousUnknown;
                     progress.pendingDirectories.clear(); progress.pendingDirectories.addAll(previousDirectories);
                     progress.phase = previous; progress.resetRate();
@@ -249,17 +284,19 @@ final class Tasks {
         static AbortScope abortWith(Runnable action) {
             Progress progress = CURRENT.get();
             if (progress == null) return () -> {};
-            synchronized (progress.abortLock) { progress.abort = action; }
+            // A nested read may temporarily own cancellation (e.g. a socket under an archive).
+            // Remove just this registration, even if the two streams close out of order.
+            Runnable registered = action::run;
+            synchronized (progress.abortLock) { progress.aborts.addLast(registered); }
             return () -> {
-                synchronized (progress.abortLock) {
-                    if (progress.abort == action) progress.abort = null;
-                }
+                synchronized (progress.abortLock) { progress.aborts.removeLastOccurrence(registered); }
             };
         }
         void abortActive() {
-            synchronized (abortLock) {
-                if (cancelled.get() && abort != null) abort.run();
-            }
+            Runnable active;
+            synchronized (abortLock) { active = cancelled.get() ? aborts.pollLast() : null; }
+            // Closing a blocking stream can itself wait for the worker to exit its scope.
+            if (active != null) active.run();
         }
         static void step(String name) throws CancelledException {
             check();

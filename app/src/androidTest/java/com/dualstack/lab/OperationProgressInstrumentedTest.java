@@ -77,6 +77,24 @@ public class OperationProgressInstrumentedTest {
         assertEquals(modified, new File(target, file.getName()).lastModified());
     }
 
+    @Test public void verifyingSharedMovesHasItsOwnBudgetWithoutCountingPayloadTwice() throws Exception {
+        Tasks.Progress p = new Tasks.Progress();
+        p.run(() -> {
+            Tasks.Progress.budget("移动文件", 8192);
+            Tasks.Progress.bytes(4096);
+            try (var phase = Tasks.Progress.checking(4096)) {
+                phase.checked(1024);
+                assertEquals(25, p.snapshot().percent());
+                assertEquals(4096, p.snapshot().total());
+                assertEquals(4096, p.transferred.get());
+            }
+            assertEquals(50, p.snapshot().percent());
+            assertEquals(8192, p.snapshot().total());
+            assertEquals(4096, p.transferred.get());
+            return null;
+        });
+    }
+
     @Test public void knownBytesGiveStableEtaAndStallInvalidatesIt() throws Exception {
         Tasks.Progress progress = new Tasks.Progress();
         progress.run(() -> {

@@ -65,7 +65,7 @@ record DownloadMove(FileStore.Node output, String sourceVersion, String outputVe
                 if (!OsConstants.S_ISREG(start.st_mode) || start.st_size != 0) return null;
                 try (InputStream in = store.readMoveSource(source, before); var abort = FileStore.abortRead(in);
                      FileOutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(raw))) {
-                    FileStore.pump(in, out, source.size);
+                    if (!KernelTransfer.send(in, out, source.size, null)) FileStore.pump(in, out, source.size);
                 }
                 if (source.modified > 0 && FileManagerSettings.prefs(store.context()).getBoolean("preserve-time", true)) {
                     FileTimes.extracted(new File("/proc/self/fd/" + fd.getFd()), source.modified);

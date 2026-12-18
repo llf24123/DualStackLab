@@ -10,8 +10,12 @@ import java.util.*;
 
 final class DirectoryPlaces {
     static final int RECENT_LIMIT = 50;
+    static final int DEFAULT_HEIGHT = 50, MIN_HEIGHT = 25, MAX_HEIGHT = 85;
     record Destination(FileStore.Node directory, String focusKey, String focusName) { }
-    record Entry(String key, String label, String path, String uri, boolean root, boolean directory, String parentKey) {
+    record Entry(String key, String label, String path, String uri, boolean root, boolean directory, String parentKey, String group) {
+        Entry(String key, String label, String path, String uri, boolean root, boolean directory, String parentKey) {
+            this(key, label, path, uri, root, directory, parentKey, "");
+        }
         Entry(String key, String label, String path, String uri, boolean root) {
             this(key, label, path, uri, root, true, "");
         }
@@ -25,6 +29,7 @@ final class DirectoryPlaces {
                     node.directory, parent == null ? "" : parent.key());
         }
         String displayPath() { return uri.isEmpty() ? path : uri; }
+        Entry withGroup(String name) { return new Entry(key, label, path, uri, root, directory, parentKey, name); }
         FileStore.Node resolve(FileStore store) throws IOException {
             if (!directory) return store.fromKey(key);
             if (key.startsWith("zip:")) return store.fromKey(key);
@@ -70,18 +75,67 @@ final class DirectoryPlaces {
                 String key = item.optString("key"), path = item.optString("path");
                 if (key.isEmpty() || path.isEmpty()) continue;
                 entries.add(new Entry(key, item.optString("label", path), path,
-                        item.optString("uri"), item.optBoolean("root"), item.optBoolean("directory", true), item.optString("parent")));
+                        item.optString("uri"), item.optBoolean("root"), item.optBoolean("directory", true), item.optString("parent"),
+                        bookmarks ? item.optString("group") : ""));
             }
         } catch (JSONException ignored) { }
         return entries;
     }
     void visit(FileStore.Node node) {
-        if(RemoteMount.isRemote(node))return;
+        if (!recordsRecent() || RemoteMount.isRemote(node)) return;
         if (!node.directory) return;
         List<Entry> items = entries(false); items.removeIf(e -> e.key.equals(node.key()));
         items.add(0, Entry.from(node));
         if (items.size() > RECENT_LIMIT) items.subList(RECENT_LIMIT, items.size()).clear();
         save("recent", items);
+    }
+    boolean recordsRecent() { return preferences.getBoolean("record-recent", true); }
+    void recordsRecent(boolean enabled) { preferences.edit().putBoolean("record-recent", enabled).apply(); }
+    int height() { return clampHeight(preferences.getInt("sheet-height", DEFAULT_HEIGHT)); }
+    void height(int percent) { preferences.edit().putInt("sheet-height", clampHeight(percent)).apply(); }
+    static int clampHeight(int percent) { return Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, percent)); }
+    static boolean validGroup(String group) {
+        return !group.isBlank() && group.length() <= 64 && !group.equals("全部书签")
+                && !group.equals("未分组") && group.chars().noneMatch(Character::isISOControl);
+    }
+    List<String> groups() {
+        Set<String> names = new LinkedHashSet<>();
+        try {
+            JSONArray saved = new JSONArray(preferences.getString("bookmark-groups", "[]"));
+            for (int i = 0; i < saved.length(); i++) {
+                String name = saved.optString(i);
+                if (validGroup(name)) names.add(name);
+            }
+        } catch (JSONException ignored) { }
+        for (Entry entry : entries(true)) if (validGroup(entry.group)) names.add(entry.group);
+        return new ArrayList<>(names);
+    }
+    boolean addGroup(String name) {
+        List<String> groups = groups();
+        if (!validGroup(name) || groups.contains(name)) return false;
+        groups.add(name);
+        preferences.edit().putString("bookmark-groups", new JSONArray(groups).toString()).apply();
+        return true;
+    }
+    boolean changeGroup(String old, String name) {
+        List<String> groups = groups();
+        int index = groups.indexOf(old);
+        if (index < 0 || !name.isEmpty() && (!validGroup(name) || !old.equals(name) && groups.contains(name))) return false;
+        if (name.isEmpty()) groups.remove(index); else groups.set(index, name);
+        List<Entry> items = entries(true);
+        for (int i = 0; i < items.size(); i++) if (items.get(i).group.equals(old)) items.set(i, items.get(i).withGroup(name));
+        preferences.edit().putString("bookmark-groups", new JSONArray(groups).toString())
+                .putString("bookmarks", encode(items)).apply();
+        return true;
+    }
+    void assignGroup(String key, String group) {
+        if (!group.isEmpty() && !groups().contains(group)) return;
+        List<Entry> items = entries(true);
+        for (int i = 0; i < items.size(); i++) if (items.get(i).key.equals(key)) {
+            items.set(i, items.get(i).withGroup(group));
+            save("bookmarks", items);
+            return;
+        }
     }
     void bookmark(Entry entry) {
         if(entry.key().startsWith("netpane:"))return;
@@ -97,7 +151,7 @@ final class DirectoryPlaces {
         for (int i = 0; i < items.size(); i++) {
             Entry old = items.get(i);
             if (old.key.equals(key) && old.directory) {
-                items.set(i, new Entry(fresh.key, old.label, fresh.path, fresh.uri, fresh.root));
+                items.set(i, new Entry(fresh.key, old.label, fresh.path, fresh.uri, fresh.root, true, "", old.group));
                 save("bookmarks", items);
                 return;
             }
@@ -107,14 +161,17 @@ final class DirectoryPlaces {
         List<Entry> items = entries(true);
         for (int i = 0; i < items.size(); i++) {
             Entry old = items.get(i);
-            if (old.key.equals(key)) items.set(i, new Entry(old.key, label, old.path, old.uri, old.root, old.directory, old.parentKey));
+            if (old.key.equals(key)) items.set(i, new Entry(old.key, label, old.path, old.uri, old.root, old.directory, old.parentKey, old.group));
         }
         save("bookmarks", items);
     }
-    void move(String key, int direction) {
+    void move(String key, int direction) { move(key, direction, ""); }
+    void move(String key, int direction, String groupFilter) {
         List<Entry> items = entries(true);
         for (int i = 0; i < items.size(); i++) if (items.get(i).key.equals(key)) {
             int to = i + direction;
+            while (!groupFilter.isEmpty() && to >= 0 && to < items.size() && !groupFilter.equals(items.get(to).group))
+                to += direction;
             if (to >= 0 && to < items.size()) Collections.swap(items, i, to);
             break;
         }
@@ -126,14 +183,17 @@ final class DirectoryPlaces {
     }
     void clear(boolean bookmarks) { save(bookmarks ? "bookmarks" : "recent", Collections.emptyList()); }
     private void save(String key, List<Entry> items) {
+        preferences.edit().putString(key, encode(items)).apply();
+    }
+    static String encode(List<Entry> items) {
         JSONArray array = new JSONArray();
         for (Entry entry : items) {
             try {
                 array.put(new JSONObject().put("key", entry.key).put("label", entry.label)
                         .put("path", entry.path).put("uri", entry.uri).put("root", entry.root)
-                        .put("directory", entry.directory).put("parent", entry.parentKey));
+                        .put("directory", entry.directory).put("parent", entry.parentKey).put("group", entry.group));
             } catch (JSONException e) { throw new IllegalStateException(e); }
         }
-        preferences.edit().putString(key, array.toString()).apply();
+        return array.toString();
     }
 }

@@ -14,7 +14,11 @@ import java.util.*;
 /** Receives granted file data without interpreting sender extras as internal file or ROOT handles. */
 final class ExternalFiles {
     record Received(FileStore.Node node, File directory) {}
+    static boolean isRequest(Intent intent) {
+        return intent != null && (Intent.ACTION_VIEW.equals(intent.getAction()) || Intent.ACTION_SEND.equals(intent.getAction()));
+    }
     static Uri uri(Intent intent) {
+        if (intent == null) return null;
         if (Intent.ACTION_VIEW.equals(intent.getAction())) return intent.getData();
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);

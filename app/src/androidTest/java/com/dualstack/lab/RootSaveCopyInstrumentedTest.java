@@ -90,6 +90,32 @@ public class RootSaveCopyInstrumentedTest {
         for (byte value : sha.digest(data)) expected.append(String.format(Locale.ROOT, "%02x", value & 0xff));
         assertEquals(expected.toString(), digest);
     }
+    @Test public void guardedLargeCopyUsesDirectRootTransfer() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File source = new File(work, "large.bin");
+        File target = new File(guarded, source.getName());
+        byte[] data = new byte[5 * 1024 * 1024 + 19];
+        new Random(82).nextBytes(data);
+        Files.write(source.toPath(), data);
+        int mode = TransferLog.mode(context);
+        RootAccess.setAutomatic(true);
+        TransferLog.mode(context, TransferLog.ALL);
+        try {
+            var progress = new Tasks.Progress();
+            var result = progress.run(() -> store.copyAll(List.of(FileStore.local(source)),
+                    FileStore.directory(guarded, true), false));
+            assertEquals(target, result.get(0).file);
+            assertEquals(data.length, progress.transferred.get());
+            var row = TransferLog.IO.submit(() -> TransferLog.entries(context)).get(15, TimeUnit.SECONDS)
+                    .rows().stream().filter(e -> e.id().equals(progress.logId)).findFirst().orElseThrow();
+            assertTrue(row.routes(), row.routes().contains("ROOT 直接传输"));
+            assertEquals(FileStore.hexDigest(FileStore.sha256Digest().digest(data)), root("sha256sum " + q(target)).split("\\s+")[0]);
+            assertArrayEquals(data, Files.readAllBytes(source.toPath()));
+        } finally {
+            TransferLog.mode(context, mode);
+            RootAccess.setAutomatic(FileManagerSettings.prefs(context).getBoolean("root", true));
+        }
+    }
     @Test public void rootWriterRejectsSwappedTemporaryWithoutFollowingOrRemovingForeignLink() throws Exception {
         File target = new File(guarded, "original ' target.txt"), victim = new File(guarded, "victim.txt");
         File temporary = new File(guarded, ".dualstack ' pending"), saved = new File(guarded, "saved-payload");

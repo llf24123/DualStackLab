@@ -39,11 +39,15 @@ public class NewFeatureUiInstrumentedTest {
     void screenshot(String name) { assertTrue(device.takeScreenshot(new File(context.getExternalFilesDir(null), "0637-" + name + ".png"))); }
     void launch() { scenario = ActivityScenario.launch(MainActivity.class); object(By.desc("左窗口文件列表")); }
     void call(String name) { ((ActivityScenario<MainActivity>) scenario).onActivity(a -> { try { var method = MainActivity.class.getDeclaredMethod(name); method.setAccessible(true); method.invoke(a); } catch (Exception e) { throw new AssertionError(e); } }); }
-    @Test public void multipleSelectionShowsBatchRenamePreviewBeforeChangingFiles() throws Exception {
+    @Test public void legacyRenamePreviewStillRequiresConfirmation() throws Exception {
         write(left, "one.txt", "1"); write(left, "two.txt", "2"); launch();
-        object(By.desc("左窗口文件列表")).findObject(By.text("one.txt"));
-        object(By.desc("更多操作")).click(); object(By.text("全选")).click(); object(By.text("操作")).click();
-        object(By.desc("文件操作 批量重命名")).click();
+        object(By.text("one.txt"));
+        scenario.onActivity(a -> {
+            FileStore store = new FileStore(a);
+            BatchRename.show(a, store, FileStore.local(left), List.of(FileStore.local(new File(left, "one.txt")),
+                    FileStore.local(new File(left, "two.txt"))), plan -> Tasks.run(a, () -> BatchRename.execute(store, plan), result -> {}));
+        });
+        object(By.desc("批量改名模式")).click(); object(By.text("简单替换与编号")).click();
         object(By.text("在名称末尾追加序号")).click(); object(By.text("预览")).click();
         object(By.desc("批量重命名预览")); assertTrue(new File(left, "one.txt").exists()); screenshot("rename-preview");
         object(By.text("执行")).click();

@@ -53,8 +53,15 @@ public class BasketAndBookmarksInstrumentedTest {
     private void addFromMenu() {
         var selector = By.desc("文件操作 加入文件篮");
         UiObject2 scroll = item(By.desc("文件操作列表"));
-        for (int i = 0; i < 4 && !device.hasObject(selector); i++) scroll.scroll(Direction.DOWN, .7f);
+        for (int i = 0; i < 4; i++) {
+            UiObject2 row = device.findObject(selector);
+            if (row != null && row.getVisibleBounds().height() >= Math.round(40 * context.getResources().getDisplayMetrics().density)) break;
+            if (!scroll.scroll(Direction.DOWN, .34f, 460)) break;
+        }
+        // A fling still in progress consumes the first tap on short screens.
+        device.waitForIdle(2000);
         item(selector).click();
+        assertTrue(device.wait(Until.gone(By.desc("文件操作列表")), 4000));
     }
     @Test public void collectThenPasteAfterRecreationAndResolveBatchDuplicates() throws Exception {
         text(left, "note.txt", "普通来源");
@@ -66,6 +73,8 @@ public class BasketAndBookmarksInstrumentedTest {
         try (var screen = ActivityScenario.launch(MainActivity.class)) {
             item(By.text("note.txt")).longClick(); addFromMenu(); item(By.text("文件篮 · 1 项"));
             item(By.text("pack.zip")).click();
+            // Both locations contain note.txt. Wait for the previous listing to be replaced.
+            assertTrue(device.wait(Until.gone(By.text("pack.zip")), 8000));
             item(By.text("note.txt")).longClick(); addFromMenu(); item(By.text("文件篮 · 2 项"));
             screen.recreate(); item(By.text("文件篮 · 2 项")); item(By.text("destination")).click();
             item(By.text("粘贴到右窗")).click(); item(By.text("本批次有同名项目"));

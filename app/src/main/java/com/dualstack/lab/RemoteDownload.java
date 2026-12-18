@@ -20,6 +20,7 @@ final class RemoteDownload {
     static void receive(Context context, RemoteStorage client, List<String> path,
                         RemoteStorage.Entry entry, Uri destination) throws Exception {
         ContentResolver resolver = context.getContentResolver();
+        TransferLog.stage("检查下载位置");
         if (!DocumentsContract.isDocumentUri(context, destination)) throw new IOException("下载目标不是系统文档");
         File stage = null;
         boolean owned = false;
@@ -28,6 +29,7 @@ final class RemoteDownload {
             owned = true;
             Tasks.Progress.check();
             Tasks.Progress.budget("下载传输", entry.size());
+            TransferLog.stage("下载文件");
             Tasks.Progress.step(entry.name());
             stage = File.createTempFile("network-download-", ".tmp", context.getCacheDir());
             var digest = FileStore.sha256Digest();
@@ -37,8 +39,11 @@ final class RemoteDownload {
             }
             String expected = FileStore.hexDigest(digest.digest());
             long size = stage.length();
+            TransferLog.downloadReceived(size);
+            TransferLog.stage("核对下载长度");
             if (entry.size() >= 0 && size != entry.size()) throw new IOException("文件大小已变化，请刷新目录后再下载");
             Tasks.Progress.check();
+            TransferLog.stage("保存到设备");
             if (!empty(resolver, destination)) throw new IOException("下载目标已改变，请重新选择保存位置");
             try (var ignored = Tasks.Progress.stage("保存到设备");
                  InputStream in = Files.newInputStream(stage.toPath());
@@ -49,6 +54,7 @@ final class RemoteDownload {
                  })) {
                 FileStore.pump(in, out, size);
             }
+            TransferLog.stage("校验下载文件");
             try (var ignored = Tasks.Progress.stage("校验下载文件")) {
                 if (!expected.equals(read(resolver, destination, FileStore::digest))) throw new IOException("下载目标校验失败");
             }

@@ -133,12 +133,19 @@ public class DeletionInstrumentedTest {
                 .putString("left", external.getPath()).putString("right", external.getPath()).commit();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             assertNotNull(device.wait(Until.findObject(By.text("tiny0.ini")), 10000));
-            device.findObject(By.desc("更多操作")).click(); device.wait(Until.findObject(By.text("全选")), 5000).click();
+            var pane = device.findObject(By.desc("左窗口文件列表"));
+            var bounds = pane.getVisibleBounds();
+            int y = pane.findObject(By.text("tiny0.ini")).getVisibleBounds().centerY();
+            assertTrue(device.swipe(bounds.left + bounds.width()/4, y, bounds.right - bounds.width()/8, y, 20));
+            device.wait(Until.findObject(By.desc("全选")), 5000).click();
             UiObject2 operations = device.wait(Until.findObject(By.desc("操作")), 5000);
             assertNotNull("Selection actions did not appear", operations); operations.click();
             UiObject2 delete = device.wait(Until.findObject(By.desc("文件操作 删除")), 5000);
             assertNotNull("Delete action did not appear", delete); delete.click();
-            UiObject2 confirm = device.wait(Until.findObject(By.text("删除")), 5000);
+            assertNotNull(device.wait(Until.findObject(By.text("是否删除选中的 35 项？")), 5000));
+            assertNotNull(device.wait(Until.findObject(By.desc("删除统计 文件数").text("35")), 5000));
+            assertNotNull(device.wait(Until.findObject(By.desc("删除统计 大小").text("35 B")), 5000));
+            UiObject2 confirm = device.wait(Until.findObject(By.text("确定")), 5000);
             assertNotNull("Deletion confirmation did not appear", confirm); confirm.click();
             long deadline = SystemClock.uptimeMillis() + 15000;
             while (external.list().length != 0 && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(30);

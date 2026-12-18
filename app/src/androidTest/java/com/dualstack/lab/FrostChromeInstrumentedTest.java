@@ -113,6 +113,50 @@ public class FrostChromeInstrumentedTest {
         node(By.desc("双栈 Lab · "+last.getPath()));
     }
 
+    @Test public void returningFromBottomScrollsParentClearOfGlassBeforePullRefresh() {
+        node(By.desc("右窗口文件列表").hasDescendant(By.text("item-0")));
+        screen.onActivity(a -> {
+            for (String side : new String[]{"left", "right"}) {
+                Object pane = ManualAlignmentInstrumentedTest.field(a, side);
+                ListView list = (ListView) ManualAlignmentInstrumentedTest.field(pane, "list");
+                ElasticRefreshLayout refresh = (ElasticRefreshLayout) ManualAlignmentInstrumentedTest.field(pane, "refresh");
+                int page = (list.getHeight() - list.getListPaddingTop()) / 2;
+                assertTrue(page > 0);
+                for (int i = 0; i < list.getCount() && list.canScrollList(1); i++) list.scrollListBy(page);
+                assertEquals(list.getCount() - 1, list.getLastVisiblePosition());
+                for (int i = 0; i < list.getCount() && list.canScrollList(-1); i++) list.scrollListBy(-page);
+                assertEquals(0, list.getFirstVisiblePosition());
+                // Stop with the parent row underneath the floating path bar.
+                int inset = list.getListPaddingTop();
+                assertTrue(inset > 0);
+                list.scrollListBy(inset);
+                assertTrue(list.canScrollList(-1));
+                dragDown(refresh, false);
+                assertEquals(0, list.getFirstVisiblePosition());
+                View parent = list.getChildAt(0);
+                assertEquals(inset, parent.getTop());
+                assertNull(list.getItemAtPosition(0));
+                assertFalse(list.canScrollList(-1));
+                dragDown(refresh, true);
+            }
+        });
+    }
+
+    private void dragDown(ElasticRefreshLayout refresh, boolean expectRefresh) {
+        float x = refresh.getWidth() / 2f, y = refresh.getHeight() / 3f;
+        long start = SystemClock.uptimeMillis();
+        sendTouch(refresh, start, MotionEvent.ACTION_DOWN, x, y);
+        try {
+            for (int i = 0; i < 6; i++) {
+                y += Ui.dp(ctx, 20);
+                sendTouch(refresh, start, MotionEvent.ACTION_MOVE, x, y);
+            }
+            assertEquals("Pull refresh must wait for the full parent row", expectRefresh, refresh.isDragging());
+        } finally {
+            sendTouch(refresh, start, MotionEvent.ACTION_CANCEL, x, y);
+        }
+    }
+
     private void assertFloatingDock(MainActivity activity) {
         View dock = (View) ManualAlignmentInstrumentedTest.field(activity, "actions");
         Rect bar = bounds(dock);
@@ -177,7 +221,7 @@ public class FrostChromeInstrumentedTest {
             ViewGroup content=(ViewGroup)dialog.getWindow().findViewById(android.R.id.content);
             ArrayList<String> commands=new ArrayList<>();collectCommands(content,commands);
             Set<String> expected = Set.of("搜索", "反选当前列表", "过滤", "排序方式", "隐藏文件",
-                    "添加书签", "设为首页", "交换窗口", "按条件选择", "比较另一窗口", "目录占用排行", "重复文件查找");
+                    "添加书签", "设为首页", "交换窗口", "按条件选择", "比较另一窗口", "目录占用排行", "重复文件查找", "传输日志");
             assertEquals("Every local file action must be offered",expected,new HashSet<>(commands));
             assertEquals("Commands must not appear twice",expected.size(),commands.size());
         });

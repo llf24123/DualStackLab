@@ -71,16 +71,58 @@ public class TransferUiInstrumentedTest {
         }
         assertTrue(ready[0]);
     }
-    private long transfer(FileStore.Node node, boolean move, String output) {
+    @Test public void failureDetailsReturnToRetryAndSkipAlreadyCopiedItems() throws Exception {
+        var device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        int mode = TransferLog.mode(context);
+        TransferLog.mode(context, TransferLog.ALL);
+        try {
+            File first = new File(work, "first.bin"), missing = new File(work, "missing.bin");
+            Files.write(first.toPath(), payload);
+            open(work.getPath(), target.getPath());
+            startTransfer(List.of(FileStore.local(first), FileStore.local(missing)), false);
+            UiObject2 link = device.wait(Until.findObject(By.text("查看日志")), 10000);
+            assertNotNull(link);
+            assertArrayEquals(payload, Files.readAllBytes(new File(target, "first.bin").toPath()));
+            link.click();
+            UiObject2 detail = device.wait(Until.findObject(By.textContains("1 / 2")), 8000);
+            assertNotNull(detail);
+            assertTrue(detail.getText().contains("missing.bin"));
+            assertNotNull(device.findObject(By.text("复制详情")));
+            capture(device, "transfer-log-detail");
+            device.findObject(By.text("关闭")).click();
+            assertTrue(device.wait(Until.gone(By.text("复制详情")), 3000));
+            assertNotNull(device.wait(Until.findObject(By.desc("搜索传输日志")), 5000));
+            capture(device, "transfer-log-list");
+            device.pressBack();
+            UiObject2 retry = device.wait(Until.findObject(By.text("重试未完成项")), 5000);
+            assertNotNull(retry);
+            Files.write(missing.toPath(), payload);
+            retry.click();
+            assertTrue(device.wait(Until.hasObject(By.text("missing.bin")), 8000));
+            assertArrayEquals(payload, Files.readAllBytes(new File(target, "missing.bin").toPath()));
+            assertEquals(2, target.list().length);
+        } finally { TransferLog.mode(context, mode); }
+    }
+    private void capture(UiDevice device, String name) {
+        if ("true".equals(InstrumentationRegistry.getArguments().getString("captureTransfer"))) {
+            device.waitForIdle(1200);
+            device.takeScreenshot(new File(context.getCacheDir(), name + ".png"));
+        }
+    }
+    private long startTransfer(List<FileStore.Node> nodes, boolean move) {
         long[] start = {0};
         screen.onActivity(activity -> {
             try {
                 Object source = get(activity, "left"), destination = get(activity, "right");
                 Method method = MainActivity.class.getDeclaredMethod("transfer", List.class, source.getClass(), source.getClass(), boolean.class);
                 method.setAccessible(true); start[0] = SystemClock.uptimeMillis();
-                method.invoke(activity, List.of(node), source, destination, move);
+                method.invoke(activity, nodes, source, destination, move);
             } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
         });
+        return start[0];
+    }
+    private long transfer(FileStore.Node node, boolean move, String output) {
+        long start = startTransfer(List.of(node), move);
         if (!output.equals(node.name)) {
             UiObject2 keepBoth = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
                     .wait(Until.findObject(By.desc("同名处理 另存")), 5000);
@@ -94,7 +136,7 @@ public class TransferUiInstrumentedTest {
             if (!done[0]) SystemClock.sleep(10);
         }
         assertTrue("Target row must be displayed", done[0]);
-        long elapsed = SystemClock.uptimeMillis() - start[0];
+        long elapsed = SystemClock.uptimeMillis() - start;
         assertFalse(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).hasObject(By.text("正在处理")));
         return elapsed;
     }

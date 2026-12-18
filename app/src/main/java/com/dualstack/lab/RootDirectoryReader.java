@@ -56,6 +56,13 @@ final class RootDirectoryReader {
             if (!identity.matches("[0-9]+:[0-9]+")) throw new IOException("ROOT 身份快照无效");
         return identities;
     }
+    static String realPath(String path) throws IOException {
+        String data = query("/system/bin/toybox realpath -- " + FileStore.quote(path));
+        // The interactive channel adds its own newline after the command's output.
+        String resolved = data.endsWith("\n\n") ? data.substring(0, data.length() - 2) : data.stripTrailing();
+        if (!resolved.startsWith("/")) throw new IOException("ROOT 路径无效");
+        return resolved;
+    }
     static String readLink(String path) throws IOException {
         String output = query("/system/bin/toybox readlink -- " + FileStore.quote(path));
         return output.endsWith("\n") ? output.substring(0, output.length() - 1) : output;

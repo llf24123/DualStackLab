@@ -174,8 +174,12 @@ public class ManualFeaturesInstrumentedTest {
             List<FileStore.Node> raw = (List<FileStore.Node>) field(pane(a, true), "all");
             raw.clear(); raw.addAll(entries(a, true)); Collections.reverse(raw);
             invoke(pane(a, true), "selectAll");
+            var chosen = (List<FileStore.Node>) ManualAlignmentInstrumentedTest.invoke(pane(a, true), "chosen");
+            assertEquals(names, chosen.stream().map(n -> n.name).toList());
+            FileStore.Node parent = (FileStore.Node) field(pane(a, true), "location");
+            BatchRename.show(a, store, parent, chosen, plan ->
+                    Tasks.run(a, () -> BatchRename.execute(store, plan), result -> invoke(pane(a, true), "reload")));
         });
-        object(By.desc("操作")).click(); object(By.desc("文件操作 批量重命名")).click();
         object(By.desc("文件名表达式")).setText("item_{1}{S}"); object(By.text("预览")).click();
         object(By.desc("批量重命名预览")); object(By.text("执行")).click();
         await(a -> entries(a, true).size() == 3 && entries(a, true).stream().allMatch(n -> n.name.startsWith("item_")));
@@ -193,7 +197,7 @@ public class ManualFeaturesInstrumentedTest {
         OpenMethods.remember(context,"a.txt",new OpenMethods.Choice(-1,"not.installed/not.installed.Reader","text/plain","已卸载应用"));launch();object(By.text("1.txt")).click();object(By.desc("打开方式 编辑文本"));assertNull(OpenMethods.find(context,"a.txt"));
     }
     @Test public void externalPickerDefaultActuallyOpensFileAcrossApplicationUid()throws Exception{
-        launch();screen.onActivity(a->invoke(a,"openWith",FileStore.local(new File(left,"1.txt"))));object(By.text("类型")).click();object(By.text("文本")).click();
+        launch();screen.onActivity(a->invoke(a,"openWith",FileStore.local(new File(left,"1.txt"))));object(By.text("文本")).click();
         object(By.desc("外部打开方式 外部验证")).longClick();object(By.text("设为默认打开方式")).click();
         object(By.text("1.txt")).click();object(By.text("收到文件：one"));object(By.text("类型：text/plain"));screenshot("external-open");device.pressBack();
     }
@@ -202,5 +206,163 @@ public class ManualFeaturesInstrumentedTest {
         screen.onActivity(a->invoke(a,"openWith",FileStore.local(new File(left,"1.txt"))));
         assertTrue(object(By.desc("打开方式 查看图片")).getVisibleBounds().left<object(By.desc("打开方式 浏览压缩包")).getVisibleBounds().left);
         screenshot("open-grid");
+    }
+    @Test public void folderDeletePreviewExcludesParentAndCancelKeepsContents() throws Exception {
+        File movies = new File(right, "Movies");
+        File nested = new File(movies, "nested");
+        assertTrue(nested.mkdirs());
+        assertTrue(new File(movies, "empty").mkdir());
+        for (int i = 0; i < 6; i++) write(nested, "part" + i, "x");
+        Files.write(new File(movies, ".hidden").toPath(), new byte[409389]);
+        launch();
+        object(By.text("Movies")).longClick();
+        object(By.desc("文件操作 删除")).click();
+        object(By.text("是否删除文件夹 Movies？"));
+        object(By.desc("删除统计 大小").text("399.80K"));
+        object(By.desc("删除统计 文件数").text("7"));
+        object(By.desc("删除统计 文件夹数").text("2"));
+        screenshot("delete-preview");
+        object(By.text("取消").clazz(Button.class)).click();
+        assertTrue(device.wait(Until.gone(By.text("删除后将无法恢复文件")), 3000));
+        assertEquals(6, nested.list().length);
+        assertTrue(new File(movies, ".hidden").isFile());
+    }
+    @Test public void pickerFitsItsRowsAndShrinksForShortSearchResults() {
+        context.getSharedPreferences("appearance", 0).edit().putString("material", "frost").commit();
+        launch();
+        screen.onActivity(a -> invoke(a, "openWith", FileStore.local(new File(left, "1.txt"))));
+        object(By.desc("打开方式 编辑文本"));
+        screenshot("picker-compact");
+        int margin = Ui.dp(context, 14);
+        var grid = object(By.desc("打开方式分页")).getVisibleBounds();
+        if (device.getDisplayHeight() >= Ui.dp(context, 640) &&
+                context.getResources().getConfiguration().fontScale <= 1.05f) {
+            var last = object(By.desc("打开方式 选择文件")).getVisibleBounds();
+            assertTrue("No unused rows after the last tool", grid.bottom - last.bottom <= margin);
+            assertTrue("Last tool remains visible", last.height() >= Ui.dp(context, 64));
+        }
+        object(By.desc("搜索打开方式")).click();
+        object(By.desc("打开方式关键词")).setText("Hex");
+        object(By.desc("打开方式 Hex 编辑器"));
+        device.waitForIdle();
+        var filtered = object(By.desc("打开方式分页")).getVisibleBounds();
+        var result = object(By.desc("打开方式 Hex 编辑器")).getVisibleBounds();
+        assertTrue("Search results should only take one row", filtered.bottom - result.bottom <= margin);
+        assertTrue("Short result should fit inside original picker", filtered.height() <= grid.height());
+        object(By.desc("退出打开方式搜索")).click();
+        object(By.desc("打开方式 编辑文本"));
+        device.waitForIdle();
+        assertEquals(grid.height(), object(By.desc("打开方式分页")).getVisibleBounds().height(), Ui.dp(context, 2));
+        object(By.text("关闭")).click();
+        assertTrue(device.wait(Until.gone(By.desc("打开方式分页")), 3000));
+    }
+    @Test public void pickerSupportsSwipeSearchTabsAndHelp() {
+        context.getSharedPreferences("appearance", 0).edit().putString("material", "frost").putString("mode", "dark").commit();
+        launch();
+        object(By.text("1.txt")).longClick();
+        object(By.desc("文件操作 打开方式…")).click();
+        object(By.text("内置").selected(true));
+        object(By.desc("打开方式 编辑文本"));
+        screenshot("picker-dark");
+        var frame = object(By.desc("打开方式分页")).getVisibleBounds();
+        assertTrue(device.swipe(frame.right - frame.width()/5, frame.centerY(), frame.left + frame.width()/5, frame.centerY(), 22));
+        object(By.text("系统建议").selected(true));
+        object(By.desc("外部打开方式 外部验证"));
+        object(By.desc("搜索打开方式")).click();
+        object(By.desc("打开方式关键词")).setText("外部验证");
+        object(By.text("内置")).click();
+        object(By.text("没有匹配结果"));
+        object(By.desc("打开方式关键词")).setText("Hex");
+        object(By.desc("打开方式 Hex 编辑器"));
+        screenshot("picker-keyboard");
+        android.graphics.Rect visible = new android.graphics.Rect();
+        screen.onActivity(a -> a.getWindow().getDecorView().getWindowVisibleDisplayFrame(visible));
+        assertTrue("Close must remain above the keyboard", object(By.text("关闭")).getVisibleBounds().bottom <= visible.bottom);
+        assertFalse(device.hasObject(By.desc("打开方式 编辑文本")));
+        object(By.desc("退出打开方式搜索")).click();
+        object(By.desc("打开方式 编辑文本"));
+        for (String category : List.of("文本", "图片", "视频", "音频", "全部")) {
+            object(By.text(category)).click();
+            object(By.text(category).selected(true));
+        }
+        object(By.descStartsWith("外部打开方式 "));
+        screenshot("picker-all");
+        object(By.desc("搜索打开方式")).click();
+        object(By.desc("打开方式关键词")).setText("外部验证");
+        object(By.desc("外部打开方式 外部验证"));
+        object(By.desc("退出打开方式搜索")).click();
+        object(By.desc("打开方式帮助")).click();
+        object(By.text("管理默认方式"));
+        object(By.text("知道了")).click();
+        object(By.text("关闭")).click();
+        assertTrue(device.wait(Until.gone(By.desc("打开方式分页")), 3000));
+    }
+    @Test public void officeDocumentOpensOnSystemSuggestionsAndCanSwitchToBuiltin() throws Exception {
+        write(right, "report.docx", "example");
+        launch();
+        object(By.text("report.docx")).click();
+        object(By.text("系统建议").selected(true));
+        object(By.text("内置")).click();
+        object(By.desc("打开方式 编辑文本"));
+        screenshot("picker-light");
+        device.pressBack();
+        assertTrue(device.wait(Until.gone(By.desc("打开方式分页")), 3000));
+    }
+    @Test public void archiveDeletePreviewCountsEntriesWithoutChangingArchive() throws Exception {
+        File archive = new File(right, "preview.zip");
+        try (ZipOutputStream output = new ZipOutputStream(new FileOutputStream(archive))) {
+            for (String name : List.of("root/one", "root/nested/.two", "keep")) {
+                output.putNextEntry(new ZipEntry(name));
+                output.write(new byte[1024]);
+                output.closeEntry();
+            }
+        }
+        context.getSharedPreferences("appearance", 0).edit().putString("material", "aurora").putString("mode", "dark").commit();
+        launch();
+        object(By.text("preview.zip")).click();
+        object(By.text("root")).longClick();
+        object(By.desc("文件操作 删除")).click();
+        object(By.desc("删除统计 文件数").text("2"));
+        object(By.desc("删除统计 文件夹数").text("1"));
+        object(By.desc("删除统计 大小").text("2.00K"));
+        screenshot("delete-archive-night");
+        device.pressBack();
+        assertTrue(device.wait(Until.gone(By.text("删除后将无法恢复文件")), 3000));
+        try (ZipFile verify = new ZipFile(archive)) { assertEquals(3, verify.size()); }
+    }
+    @Test public void bothDialogsHonorCustomWallpaperAndKeepFilesOnBack() throws Exception {
+        File wallpaper = File.createTempFile("wall-dialog-", ".png", context.getNoBackupFilesDir());
+        try {
+            Bitmap bmp = Bitmap.createBitmap(160, 240, Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(bmp);
+            android.graphics.Paint paint = new android.graphics.Paint();
+            canvas.drawColor(0xff4783aa);
+            paint.setColor(0xffb089d4);
+            canvas.drawCircle(155, 155, 118, paint);
+            try (var out = new FileOutputStream(wallpaper)) {
+                assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, out));
+            } finally { bmp.recycle(); }
+            PersonalWallpaper.prefs(context).edit().putString("material", "frost")
+                    .putString(PersonalWallpaper.IMAGE, wallpaper.getName()).putBoolean(PersonalWallpaper.ENABLED, true)
+                    .putInt(PersonalWallpaper.INK, 0xff28335b).commit();
+            launch();
+            screen.onActivity(a -> {
+                assertTrue(Ui.wallpaper());
+                assertEquals(0xff28335b, Ui.interfaceInk(Ui.TEXT));
+                invoke(a, "openWith", FileStore.local(new File(left, "1.txt")));
+            });
+            object(By.desc("打开方式 编辑文本"));
+            PersonalWallpaper.WORKER.submit(() -> {}).get();
+            screenshot("picker-wallpaper");
+            device.pressBack();
+            assertTrue(device.wait(Until.gone(By.desc("打开方式分页")), 3000));
+            object(By.text("1.txt")).longClick();
+            object(By.desc("文件操作 删除")).click();
+            object(By.desc("删除统计 大小").text("3 B"));
+            screenshot("delete-wallpaper");
+            device.pressBack();
+            assertTrue(device.wait(Until.gone(By.text("删除后将无法恢复文件")), 3000));
+            assertEquals(3, new File(left, "1.txt").length());
+        } finally { Files.deleteIfExists(wallpaper.toPath()); }
     }
 }

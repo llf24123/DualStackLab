@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application>
+        <activity android:name="com.dualstack.lab.ExternalSenderActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <provider android:name="com.dualstack.lab.ExternalSenderActivity$PrivateProvider"
+            android:authorities="${applicationId}.sender" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name="com.dualstack.lab.OpenTargetActivity" android:label="外部验证" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

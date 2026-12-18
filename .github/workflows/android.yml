@@ -69,6 +69,10 @@ jobs:
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           pkg=$(jq -er '.applicationId' app/build/outputs/apk/debug/output-metadata.json)
           cases=(
+            "$pkg.TransferEngineInstrumentedTest#unpublishedBatchNameCannotBecomeAnImplicitOverwrite"
+            "$pkg.TransferLogInstrumentedTest#partialTransferIdentifiesFailureAndLinksRetryWithoutRewriting"
+            "$pkg.OperationOptimizationInstrumentedTest#nestedMovesCommitBothSidesTogether"
+            "$pkg.ExternalTreeMoveInstrumentedTest#requiresReadAndWriteOnBothPersistedTrees"
             "$pkg.StorageReliabilityInstrumentedTest#noReplacePublishRetainsConcurrentFile"
             "$pkg.StorageReliabilityInstrumentedTest#replacingAnEmptyTargetCannotTruncateTheNewObject"
             "$pkg.StorageReliabilityInstrumentedTest#mergedZipDirectoriesDisappearOnlyWhenEmpty"

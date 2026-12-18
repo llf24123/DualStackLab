@@ -92,7 +92,8 @@ public class FilePropertiesInstrumentedTest {
     private void exact(long bytes) {
         object(By.desc("属性大小"));
         await(() -> { UiObject2 value = device.findObject(By.desc("属性大小")); return value != null
-                && value.getText().endsWith("(" + bytes + " 字节)") && !value.getText().startsWith("计算中"); });
+                && (bytes < 1024 ? value.getText().equals(bytes + " B") : value.getText().endsWith("(" + bytes + ")"))
+                && !value.getText().startsWith("计算中"); });
     }
     private void await(BooleanSupplier condition) {
         long deadline = SystemClock.uptimeMillis() + 10000;
@@ -128,9 +129,79 @@ public class FilePropertiesInstrumentedTest {
         object(selector).setText(text); device.waitForIdle();
     }
     private void screenshot(String name) {
+        device.waitForIdle();
         assertTrue(device.takeScreenshot(new File(context.getExternalFilesDir(null), "0646-properties-" + name + ".png")));
     }
 
+    @Test public void longNamesAndBothChangeButtonsFitInTheOverview() throws Exception {
+        File downloads = directory(directory(left, "Tencent"), "QQfile_recv");
+        File file = file(downloads, "DualStackLab-0.7.7-debug.apk.1", 1);
+        try (java.io.RandomAccessFile out = new java.io.RandomAccessFile(file, "rw")) { out.setLength(23463136L); }
+        launch();
+        screen.onActivity(activity -> FileProperties.show(activity, List.of(FileStore.local(file)), () -> { }));
+        exact(23463136L);
+        assertEquals("22.38M (23463136)", object(By.desc("属性大小")).getText());
+        assertEquals(file.getName(), object(By.desc("属性名称")).getText());
+        assertTrue(object(By.desc("属性目录")).getText().endsWith("/Tencent/QQfile_recv/"));
+        assertFalse(device.hasObject(By.text("重新统计")));
+        screenshot("compact");
+        click(By.desc("更改权限")); object(By.desc("八进制权限")); click(By.text("取消"));
+        click(By.desc("更改所有者与用户组")); object(By.desc("所有者 UID")); object(By.desc("用户组 GID"));
+        click(By.text("取消")); click(By.text("校验")); object(By.desc("输入校验值"));
+    }
+    @Test public void separateSwitchRestoresTypedNameAndPublishesToOtherWindow() throws Exception {
+        File a = file(left, "one.txt", 16), b = file(left, "two.bin", 257);
+        launch();
+        screen.onActivity(activity -> ManualAlignmentInstrumentedTest.invoke(activity, "compress",
+                List.of(FileStore.local(a), FileStore.local(b))));
+        object(By.text("创建压缩文件"));
+        assertFalse(device.hasObject(By.textContains("常用密码")));
+        input(By.desc("压缩文件名称"), "自定名字.zip");
+        click(By.text("单独压缩每个文件/文件夹"));
+        assertEquals("文件/文件夹名.zip", object(By.desc("压缩文件名称")).getText());
+        assertFalse(object(By.desc("压缩文件名称")).isEnabled());
+        click(By.desc("压缩格式")); click(By.text("7z"));
+        assertEquals("文件/文件夹名.7z", object(By.desc("压缩文件名称")).getText());
+        click(By.text("单独压缩每个文件/文件夹"));
+        assertEquals("自定名字.7z", object(By.desc("压缩文件名称")).getText());
+        click(By.desc("压缩格式")); click(By.text("zip"));
+        click(By.text("单独压缩每个文件/文件夹"));
+        click(By.text("压缩到另一窗口路径"));
+        object(By.textStartsWith("保存到 "));
+        screenshot("other-pane");
+        click(By.text("确定"));
+        File first = new File(right, "one.txt.zip"), second = new File(right, "two.bin.zip");
+        await(() -> Tasks.activeMutation() == null && second.isFile());
+        assertArrayEquals(Files.readAllBytes(a.toPath()), ArchiveOps.bytes(first, a.getName(), 1024));
+        assertArrayEquals(Files.readAllBytes(b.toPath()), ArchiveOps.bytes(second, b.getName(), 1024));
+        assertFalse(new File(left, "one.txt.zip").exists());
+    }
+    @Test public void darkGlassCompressionDisablesSingleStreamFormatsAndOffersApkMode() throws Exception {
+        context.getSharedPreferences("appearance", 0).edit().putString("mode", "dark").putString("material", "frost").commit();
+        File source = directory(left, "Movies");
+        launch();
+        object(By.text("Movies")).longClick(); click(By.desc("文件操作 压缩"));
+        object(By.text("创建压缩文件"));
+        screenshot("compression-night");
+        click(By.desc("压缩格式"));
+        assertFalse(object(By.text("gzip")).isEnabled());
+        screenshot("formats-night");
+        device.pressBack();
+        click(By.desc("压缩级别"));
+        object(By.text("APK模式"));
+        screenshot("levels-night");
+        click(By.text("APK模式"));
+        assertEquals("Movies.apk", object(By.desc("压缩文件名称")).getText());
+        assertFalse(object(By.desc("分卷预设")).isEnabled());
+        assertFalse(object(By.desc("压缩密码")).isEnabled());
+        click(By.desc("压缩级别")); click(By.text("极速压缩"));
+        assertEquals("Movies.zip", object(By.desc("压缩文件名称")).getText());
+        click(By.desc("分卷预设")); click(By.text("自定义"));
+        assertTrue(object(By.desc("ZIP 分卷大小")).isEnabled());
+        input(By.desc("ZIP 分卷大小"), "0"); click(By.text("确定"));
+        assertTrue(device.hasObject(By.text("创建压缩文件")));
+        assertTrue(source.isDirectory());
+    }
     @Test public void singleFileShowsExactBytesAndDefersChecksumsUntilRequested() throws Exception {
         File selected = file(left, "single.bin", 4097); launch(); properties(selected); exact(4097);
         assertNotNull(device.findObject(By.desc("属性修改时间")));
@@ -193,7 +264,7 @@ public class FilePropertiesInstrumentedTest {
         screenshot("manifest-light");
         object(By.text("关闭")).click();
     }
-    @Test public void propertyLongPressRowsHaveFortyEightDpTouchHeight() throws Exception {
+    @Test public void compactRowsKeepPathAndEditTargetsAtFortyEightDp() throws Exception {
         File selected = file(left, "touch-targets.bin", 4); launch();
         android.app.AlertDialog[] shown = {null};
         screen.onActivity(activity -> shown[0] = FileProperties.show(activity, List.of(FileStore.local(selected)), () -> { }));
@@ -203,12 +274,19 @@ public class FilePropertiesInstrumentedTest {
             Deque<android.view.View> pending = new ArrayDeque<>(); pending.push(decor); int checked=0;
             while (!pending.isEmpty()) {
                 android.view.View view=pending.pop();
-                if (view.isLongClickable() && view.getContentDescription()!=null && view.getContentDescription().toString().startsWith("属性")) {
-                    assertTrue(view.getContentDescription().toString(),view.getHeight()>=Ui.dp(activity,48)); checked++;
+                if (view.getContentDescription() != null && List.of("属性名称","属性目录","更改权限","更改所有者与用户组")
+                        .contains(view.getContentDescription().toString())) {
+                    android.view.View target = view;
+                    while (!target.isLongClickable() && !target.isClickable() && target.getParent() instanceof android.view.View parent)
+                        target = parent;
+                    assertTrue(target.isLongClickable() || target.isClickable());
+                    assertTrue(view.getContentDescription().toString(),target.getHeight()>=Ui.dp(activity,48)); checked++;
                 }
+                if ("属性类型".contentEquals(String.valueOf(view.getContentDescription())))
+                    assertTrue(view.getHeight() < Ui.dp(activity, 40));
                 if (view instanceof android.view.ViewGroup group) for(int i=0;i<group.getChildCount();i++) pending.push(group.getChildAt(i));
             }
-            assertTrue(checked>=4);
+            assertEquals(4, checked);
         });
     }
     @Test public void directoryShowsRecursiveBytesAndExcludesSelectedRootFromFolderCount() throws Exception {

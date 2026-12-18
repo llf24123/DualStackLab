@@ -34,7 +34,7 @@ public class DirectorySheetLayoutInstrumentedTest {
         work = Files.createTempDirectory(context.getCacheDir().toPath(), "tablet-sheet-").toFile();
         context.getSharedPreferences("MainActivity", 0).edit().clear()
                 .putString("left", work.getPath()).putString("right", work.getPath()).commit();
-        DirectoryPlaces places = new DirectoryPlaces(context); places.clear(true);
+        DirectoryPlaces places = new DirectoryPlaces(context); places.clear(true); places.height(DirectoryPlaces.DEFAULT_HEIGHT);
         for (int i = 0; i < 28; i++) places.bookmark(DirectoryPlaces.Entry.from(
                 FileStore.directory(new File(work, String.format(Locale.ROOT, "bookmark-%02d", i)), false)));
         scenario = ActivityScenario.launch(MainActivity.class);
@@ -54,13 +54,93 @@ public class DirectorySheetLayoutInstrumentedTest {
             assertEquals(insets.left, bounds.left); assertTrue(bounds.top >= insets.top);
             assertEquals(size[0] - insets.right, bounds.right);
             assertEquals("Drawer must meet the screen edge, not stop above the navigation bar", size[1], bounds.bottom);
-            assertEquals(Math.max(400, Math.round((size[1] - insets.top - insets.bottom) * .54f)), bounds.height());
+            assertEquals(Math.max(400, Math.round((size[1] - insets.top - insets.bottom) * .50f)), bounds.height());
         }
         Rect keyboard = DirectorySheet.panelBounds(1920, 1200, new Rect(0, 60, 0, 650), 2f);
         assertEquals(1200, keyboard.bottom); assertTrue(keyboard.top >= 60); assertTrue(keyboard.height() <= 490);
         Rect phone = DirectorySheet.panelBounds(1080, 2400, new Rect(0, 72, 0, 100), 3f);
         assertEquals(1080, phone.width()); assertEquals(2400, phone.bottom);
     }
+
+    @Test public void heightPreviewFollowsSliderAndPersistsAfterReopening() {
+        open();
+        int before = panelHeight();
+        find(By.desc("最近与书签菜单")).click();
+        find(By.text("调整高度")).click();
+        Rect bounds = find(By.desc("书签面板高度")).getVisibleBounds();
+        device.click(bounds.left + bounds.width() * 4 / 5, bounds.centerY());
+        device.waitForIdle();
+        assertTrue(panelHeight() > before);
+        capture("bookmarks-height-preview.png");
+        find(By.text("关闭")).click();
+        assertTrue(new DirectoryPlaces(context).height() > DirectoryPlaces.DEFAULT_HEIGHT);
+        int resized = panelHeight();
+        find(By.desc("收起最近与书签")).click();
+        assertTrue(device.wait(Until.gone(By.desc("最近与书签面板")), 5000));
+        open();
+        assertEquals(resized, panelHeight());
+    }
+
+    @Test public void searchFiltersNamesAndFullPathsAndClosesWithoutDismissingSheet() {
+        open();
+        find(By.desc("搜索最近与书签")).click();
+        find(By.desc("搜索书签关键词")).setText("tablet-sheet bookmark-01");
+        find(By.text("bookmark-01"));
+        assertFalse(device.hasObject(By.text("bookmark-00")));
+        find(By.desc("搜索书签关键词")).setText("no-matching-bookmark");
+        find(By.text("没有匹配的记录"));
+        find(By.desc("关闭书签搜索")).click();
+        find(By.text("bookmark-00"));
+        assertNotNull(find(By.desc("最近与书签面板")));
+    }
+
+    @Test public void menuCreatesGroupAndLongPressMovesBookmarkIntoIt() {
+        open();
+        find(By.desc("最近与书签菜单")).click();
+        find(By.text("添加分组")).click();
+        find(By.clazz(android.widget.EditText.class)).setText("Travel");
+        find(By.text("保存")).click();
+        find(By.text("此分组还没有书签"));
+        find(By.desc("选择书签分组")).click();
+        find(By.text("全部书签")).click();
+        find(By.desc("目录快捷项 bookmark-00")).longClick();
+        find(By.text("移动到分组")).click();
+        find(By.text("Travel")).click();
+        find(By.desc("选择书签分组")).click();
+        find(By.text("Travel")).click();
+        find(By.text("bookmark-00"));
+        assertFalse(device.hasObject(By.text("bookmark-01")));
+    }
+
+    @Test public void bookmarkGroupsAndRecentSwitchSurviveBackupAndOldUnassignedEntries() throws Exception {
+        DirectoryPlaces places = new DirectoryPlaces(context);
+        assertTrue(places.addGroup("常用项目"));
+        assertTrue(places.addGroup("空分组"));
+        var unassigned = places.entries(true).get(0);
+        var assigned = places.entries(true).get(1);
+        places.assignGroup(assigned.key(), "常用项目");
+        places.rename(assigned.key(), "工作目录");
+        places.height(67);
+        places.clear(false);
+        places.recordsRecent(false);
+        places.visit(FileStore.local(work));
+        assertTrue(places.entries(false).isEmpty());
+        var backup = SettingsBackup.read(new java.io.ByteArrayInputStream(SettingsBackup.export(context)));
+        assertTrue(backup.bookmarkGroups().containsAll(List.of("常用项目", "空分组")));
+        assertEquals(Integer.valueOf(67), backup.sheetHeight());
+        assertEquals(Boolean.FALSE, backup.recordsRecent());
+        assertEquals("", backup.bookmarks().stream().filter(e -> e.key().equals(unassigned.key())).findFirst().orElseThrow().group());
+        assertEquals("常用项目", backup.bookmarks().stream().filter(e -> e.key().equals(assigned.key())).findFirst().orElseThrow().group());
+        assertTrue(places.changeGroup("常用项目", ""));
+        assertTrue(places.entries(true).stream().anyMatch(e -> e.key().equals(assigned.key()) && e.group().isEmpty()));
+    }
+
+    private int panelHeight() {
+        int[] height = {0};
+        scenario.onActivity(activity -> height[0] = ((View) get(get(activity, "sheet"), "body")).getHeight());
+        return height[0];
+    }
+
 
     @Test public void portraitPanelKeepsFooterAboveNavigationAndLastBookmarkReachable() {
         open(); assertFits();

@@ -592,7 +592,8 @@ public final class RemoteStorageActivity extends LabActivity {
         refresh();
         work = Tasks.SHELL.submit(() -> {
             try {
-                T result = meter == null ? job.run() : meter.run(job);
+                T result = meter == null ? job.run() : meter.run(() ->
+                        TransferLog.network(getApplicationContext(), label.contains("上传") ? "上传" : "下载", job));
                 runOnUiThread(() -> {
                     if (!current(attempt)) return;
                     finishWork();
@@ -611,14 +612,17 @@ public final class RemoteStorageActivity extends LabActivity {
     private void failed(int attempt, Exception error) {
         if (!current(attempt)) return;
         boolean cancelled = transfer != null && transfer.cancelled.get();
+        String logId = transfer == null ? "" : transfer.logId;
         boolean reconnect = remote != null && remote.reconnectRequired();
         finishWork();
         if (reconnect) disconnect();
         else refresh();
         if (cancelled || error instanceof Tasks.CancelledException) {
             if (error instanceof RemoteStorage.InterruptedUpload) {
-                MaterialDialogs.builder(this).setTitle("已停止上传").setMessage(error.getMessage())
-                        .setPositiveButton("确定", null).show();
+                var dialog = MaterialDialogs.builder(this).setTitle("已停止上传").setMessage(error.getMessage())
+                        .setPositiveButton("确定", null);
+                TransferLogActivity.addLink(this, dialog, logId);
+                dialog.show();
             } else {
                 String message = error instanceof RemoteDownload.RetainedDestination
                         ? "已停止传输，已保留目标文件" : "已停止传输";
@@ -626,14 +630,14 @@ public final class RemoteStorageActivity extends LabActivity {
             }
             if (remote != null) browse(path);
         } else if (error instanceof javax.net.ssl.SSLException) {
-            Tasks.showError(this, new IOException("HTTPS 连接验证失败，请检查域名和服务器证书", error));
+            Tasks.showError(this, new IOException("HTTPS 连接验证失败，请检查域名和服务器证书", error), logId);
         } else if (error instanceof RemoteStorage.SshServiceDetected) {
             MaterialDialogs.builder(this).setTitle("检测到 SSH 服务").setMessage(error.getMessage())
                     .setNegativeButton("关闭", null).setPositiveButton("切换到 SSH", (d, w) -> switchProtocol("sftp", true)).show();
         } else if (error instanceof jcifs.smb.SmbException
                 && Objects.toString(error.getMessage(), "").contains("Signature validation failed")) {
-            Tasks.showError(this, new IOException("SMB 会话签名验证失败，请检查服务器的 SMB2/SMB3 和签名配置", error));
-        } else Tasks.showError(this, error);
+            Tasks.showError(this, new IOException("SMB 会话签名验证失败，请检查服务器的 SMB2/SMB3 和签名配置", error), logId);
+        } else Tasks.showError(this, error, logId);
     }
     private void browse(List<String> requested) {
         if (busy() || remote == null) return;
@@ -886,9 +890,12 @@ public final class RemoteStorageActivity extends LabActivity {
             int sent = 0;
             try {
                 for (LocalFile file : sources) {
+                    TransferLog.networkFile(file.name(), sent, sources.size());
+                    TransferLog.stage("读取上传来源");
                     Tasks.Progress.step(file.name());
                     try (InputStream in = getContentResolver().openInputStream(file.uri())) {
                         if (in == null) throw new IOException("无法读取 " + file.name());
+                        TransferLog.stage("上传文件");
                         client.upload(RemoteStorage.child(folder, file.name()), in, file.size());
                     }
                     sent++;
@@ -905,6 +912,8 @@ public final class RemoteStorageActivity extends LabActivity {
         RemoteStorage client = remote;
         downloading = true;
         perform("正在下载文件…", true, () -> {
+            TransferLog.networkFile(selected.entry().name(), 0, 1);
+            TransferLog.stage("下载文件");
             RemoteDownload.receive(getApplicationContext(), client, selected.path(), selected.entry(), document);
             return true;
         }, done -> Tasks.toast(this, "下载完成"));

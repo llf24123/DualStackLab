@@ -31,9 +31,19 @@ final class SplitZipEdits {
     private SplitZipEdits() { }
 
     static boolean canEdit(FileStore.Node node) throws IOException {
-        return node.file != null && node.container == null && !node.root && node.file.canRead()
-                && node.name.toLowerCase(Locale.ROOT).endsWith(".zip") && node.file.getParentFile().canWrite()
-                && ArchiveOps.isSplitZip(node.file);
+        if (node.file == null || node.container != null || !node.name.toLowerCase(Locale.ROOT).endsWith(".zip")
+                || !node.file.canRead() || node.file.getParentFile() == null
+                || !node.file.getParentFile().canWrite() || !ArchiveOps.isSplitZip(node.file)) return false;
+        if (!node.root) return true;
+        // Automatic Root must not turn an app-writable volume set into a single-file edit.
+        // Run the original journaled transaction only in the very same directory and file.
+        String[] root = RootDirectoryReader.identities(node.file.getParent(), node.path());
+        try {
+            if (!root[0].equals(FileStore.fileIdentity(android.system.Os.stat(node.file.getParent())))
+                    || !root[1].equals(FileStore.fileIdentity(android.system.Os.stat(node.path()))))
+                throw new IOException("分卷 ZIP 的访问位置不同，请刷新并确认所在目录");
+        } catch (android.system.ErrnoException e) { throw new IOException("无法核对 ZIP 分卷所在目录", e); }
+        return true;
     }
 
     static String fingerprint(File archive) throws IOException {

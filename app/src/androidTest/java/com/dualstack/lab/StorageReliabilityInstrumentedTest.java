@@ -177,12 +177,24 @@ public class StorageReliabilityInstrumentedTest {
     @Test public void rollbackProtectsNewArrivalAndReportsTheBackupName() throws Exception {
         var server = new CancellingServer();
         server.injectNewFile = true;
-        IOException error = cancelUpload(server);
+        int saved = TransferLog.mode(context);
+        IOException error;
+        try {
+            TransferLog.mode(context, TransferLog.ERRORS);
+            error = cancelUpload(server);
+        } finally { TransferLog.mode(context, saved); }
         assertEquals(2, server.files.size());
         assertEquals(Integer.valueOf(3), server.files.get("file"));
         String backup = server.files.keySet().stream().filter(n -> n.startsWith(".backup-")).findFirst().get();
         assertEquals(Integer.valueOf(1), server.files.get(backup));
         assertTrue(error.getMessage().contains(backup));
+        var log = TransferLog.IO.submit(() -> TransferLog.entries(context)).get(10, TimeUnit.SECONDS)
+                .rows().stream().filter(e -> e.id().equals(server.progress.logId)).findFirst().orElseThrow();
+        assertEquals(TransferLog.PARTIAL, log.state());
+        assertEquals("核对远程备份", log.stage());
+        assertTrue(log.error().contains("原文件备份"));
+        assertFalse(log.detail().contains(backup));
+        assertFalse(log.detail().contains("Name already taken"));
     }
 
     private IOException cancelUpload(CancellingServer server) throws Exception {
@@ -193,8 +205,10 @@ public class StorageReliabilityInstrumentedTest {
             Files.write(src.toPath(), new byte[]{2});
             var old = mount.list(uri).get(0);
             String version = mount.identity(old);
-            IOException failure = assertThrows(IOException.class, () -> server.progress.run(() ->
-                    mount.upload(store, FileStore.local(src), mount.stat(uri), "file", old, version)));
+            var plan = new TransferPlan();
+            plan.items.add(new TransferPlan.Item(FileStore.local(src), mount.stat(uri),
+                    FileStore.ConflictPolicy.OVERWRITE, old, version));
+            IOException failure = assertThrows(IOException.class, () -> server.progress.run(() -> store.executePlan(plan, false)));
             assertTrue(server.progress.cancelled.get());
             return failure;
         } finally { RemoteMount.close(mount.id); }

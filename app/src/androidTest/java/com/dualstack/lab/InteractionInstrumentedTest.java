@@ -121,7 +121,7 @@ public class InteractionInstrumentedTest {
         find(By.desc("文件操作 压缩")).click();
         assertEquals("照片.12.zip", find(By.desc("压缩文件名称")).getText());
         find(By.desc("压缩格式")).click();
-        find(By.text("7Z")).click();
+        find(By.text("7z")).click();
         assertEquals("照片.12.7z", find(By.desc("压缩文件名称")).getText());
     }
     @Test public void batchExtractKeepsArchivePathsAndShowsHiddenEntriesIndependently() throws Exception {
@@ -140,21 +140,14 @@ public class InteractionInstrumentedTest {
         find(By.text(".hidden"));
         device.pressBack(); find(By.text("first.zip"));
         assertFalse(device.hasObject(By.text(".local-hidden")));
-        scenario.onActivity(current -> {
-            try {
-                var activity = (MainActivity) current;
-                var paneField = MainActivity.class.getDeclaredField("left");
-                paneField.setAccessible(true);
-                Object pane = paneField.get(activity);
-                var selectedField = pane.getClass().getDeclaredField("selected");
-                selectedField.setAccessible(true);
-                @SuppressWarnings("unchecked") var selected = (java.util.Set<String>) selectedField.get(pane);
-                selected.add(FileStore.local(first).key());
-                selected.add(FileStore.local(second).key());
-                var menu = MainActivity.class.getDeclaredMethod("selectionMenu");
-                menu.setAccessible(true); menu.invoke(activity);
-            } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
-        });
+        swipeRow(true, "first.zip", true);
+        swipeRow(true, "second.zip", true);
+        find(By.textContains("已选择 2 项"));
+        find(By.desc("操作")).click();
+        find(By.desc("文件操作 批量解压"));
+        assertFalse(device.hasObject(By.desc("文件操作 批量重命名")));
+        assertFalse(device.hasObject(By.desc("文件操作 文件对比")));
+        capture("batch-archives");
         find(By.desc("文件操作 批量解压")).click();
         find(By.text("确定").clazz(android.widget.Button.class)).click();
         awaitContents(new File(right, "first (1)/.hidden/entry.txt"), "*");
@@ -178,6 +171,7 @@ public class InteractionInstrumentedTest {
         find(By.text("note.txt")).longClick();
         for (String label : new String[]{"复制", "移动", "删除", "重命名", "工具", "压缩", "属性", "分享", "打开方式…", "添加书签"})
             find(By.desc("文件操作 " + label));
+        assertNoExtraction();
         capture("file-actions-light"); find(By.desc("文件操作 复制")).click();
         assertTrue(device.wait(Until.findObject(By.desc("右窗口文件列表")), 5000) != null);
         long end = SystemClock.uptimeMillis() + 10000;
@@ -188,6 +182,7 @@ public class InteractionInstrumentedTest {
         find(By.desc("文件操作 重命名")).click(); find(By.clazz(android.widget.EditText.class)).setText("renamed.txt");
         find(By.text("保存")).click(); find(By.text("renamed.txt"));
         find(By.text("bookmarked")).longClick(); assertFalse(find(By.desc("文件操作 分享")).isEnabled());
+        assertNoExtraction();
         assertFalse(find(By.desc("文件操作 打开方式…")).isEnabled()); capture("folder-actions-light");
         assertTrue(find(By.desc("文件操作 添加书签")).isEnabled());
         find(By.desc("文件操作 添加书签")).click();
@@ -200,7 +195,7 @@ public class InteractionInstrumentedTest {
     }
     @Test public void externalViewNavigatesToContainingDirectoryAndBrowsesZip() throws Exception {
         File file = zip();
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.fromFile(file)).setClass(context, MainActivity.class);
+        Intent intent = ExternalOpenActivity.document(context, new Intent(Intent.ACTION_VIEW, Uri.fromFile(file)));
         scenario = ActivityScenario.launch(intent); find(By.desc("双栈 Lab · " + left.getPath()));
         find(By.text(file.getName())); assertLocated(file);
         find(By.text(file.getName())).click(); find(By.text("inside.txt")); capture("external-zip");
@@ -210,7 +205,7 @@ public class InteractionInstrumentedTest {
         for (int i = 0; i < 100; i++) Files.write(new File(left, "item-" + i + ".txt").toPath(), new byte[0]);
         File late = new File(left, "z-located.txt");
         Files.write(late.toPath(), new byte[]{65});
-        Intent original = new Intent(Intent.ACTION_VIEW, Uri.fromFile(late)).setClass(context, MainActivity.class);
+        Intent original = ExternalOpenActivity.document(context, new Intent(Intent.ACTION_VIEW, Uri.fromFile(late)));
         scenario = ActivityScenario.launch(original);
         find(By.text(late.getName()));
         assertLocated(late);
@@ -219,28 +214,18 @@ public class InteractionInstrumentedTest {
         assertLocated(late);
         File hidden = new File(left, ".hidden-located.txt");
         Files.write(hidden.toPath(), new byte[]{66});
-        try {
-            scenario.onActivity(a -> {
-                try {
-                    var field = MainActivity.class.getDeclaredField("showHidden");
-                    field.setAccessible(true);
-                    field.setBoolean(a, false);
-                } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
-                ((MainActivity) a).onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.fromFile(hidden)).setClass(context, MainActivity.class));
-            });
-            find(By.text(hidden.getName()));
-            assertLocated(hidden);
-        } finally {
-            // ActivityScenario matches its launch intent while closing the Activity.
-            scenario.onActivity(a -> a.setIntent(original));
-        }
+        scenario.close();
+        context.getSharedPreferences("MainActivity", 0).edit().putBoolean("showHidden", false).commit();
+        scenario = ActivityScenario.launch(ExternalOpenActivity.document(context, new Intent(Intent.ACTION_VIEW, Uri.fromFile(hidden))));
+        find(By.text(hidden.getName()));
+        assertLocated(hidden);
     }
     @Test public void explicitFilterExcludesMarkedExternalFileFromSelectAll() throws Exception {
         File marked = new File(left, "external-mark.txt");
         File match = new File(left, "visible-result.txt");
         Files.write(marked.toPath(), new byte[]{65});
         Files.write(match.toPath(), new byte[]{66});
-        Intent original = new Intent(Intent.ACTION_VIEW, Uri.fromFile(marked)).setClass(context, MainActivity.class);
+        Intent original = ExternalOpenActivity.document(context, new Intent(Intent.ACTION_VIEW, Uri.fromFile(marked)));
         scenario = ActivityScenario.launch(original);
         find(By.text(marked.getName()));
         assertLocated(marked);
@@ -253,7 +238,7 @@ public class InteractionInstrumentedTest {
         scenario.onActivity(activity -> {
             Object pane = ManualAlignmentInstrumentedTest.field(activity, "left");
             ManualAlignmentInstrumentedTest.invoke(pane, "selectAll");
-            assertEquals(java.util.Set.of(FileStore.local(match).key()),
+            assertEquals(java.util.Set.of(FileStore.local(match, ((FileStore.Node) ManualAlignmentInstrumentedTest.field(pane, "location")).root).key()),
                     ManualAlignmentInstrumentedTest.field(pane, "selected"));
         });
     }
@@ -304,7 +289,7 @@ public class InteractionInstrumentedTest {
         Uri uri = androidx.core.content.FileProvider.getUriForFile(context, context.getPackageName() + ".files", file);
         Intent intent = new Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).setClass(context, MainActivity.class);
-        scenario = ActivityScenario.launch(intent); find(By.desc("双栈 Lab · " + shared.getCanonicalPath()));
+        scenario = ActivityScenario.launch(ExternalOpenActivity.document(context, intent)); find(By.desc("双栈 Lab · " + shared.getCanonicalPath()));
         assertTrue(file.exists()); find(By.text("stream.zip")); assertLocated(file);
         find(By.text("stream.zip")).click(); find(By.text("inside.txt"));
         capture("external-stream-zip");
@@ -319,7 +304,7 @@ public class InteractionInstrumentedTest {
                     .appendQueryParameter("path", original.getPath()).build();
             Intent intent = new Intent(Intent.ACTION_VIEW, disk).setClass(context, MainActivity.class)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            scenario = ActivityScenario.launch(intent);
+            scenario = ActivityScenario.launch(ExternalOpenActivity.document(context, intent));
             find(By.desc("双栈 Lab · " + base.getPath())); find(By.text("external-app.zip"));
             find(By.text("external-app.zip")).click(); find(By.text("provider.txt")); device.pressBack();
             find(By.desc("双栈 Lab · " + base.getPath())); scenario.close(); scenario = null;
@@ -327,10 +312,10 @@ public class InteractionInstrumentedTest {
             int before = imported.exists() ? imported.list().length : 0;
             Intent pipe = new Intent(Intent.ACTION_VIEW, Uri.parse("content://" + ExternalFixtureProvider.AUTHORITY + "/pipe"))
                     .setClass(context, MainActivity.class).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            scenario = ActivityScenario.launch(pipe);
+            scenario = ActivityScenario.launch(ExternalOpenActivity.document(context, pipe));
             find(By.text("provider.txt")); capture("external-uri-original-069");
             assertEquals(before, imported.exists() ? imported.list().length : 0); assertTrue(original.exists());
-            device.pressBack(); find(By.desc("双栈 Lab · " + base.getPath()));
+            device.pressBack(); find(By.desc("双栈 Lab · " + left.getPath()));
         } finally { Files.deleteIfExists(original.toPath()); }
     }
     @Test public void propertiesEditOctalAndCheckboxesForFileAndDirectory() throws Exception {
@@ -359,47 +344,99 @@ public class InteractionInstrumentedTest {
             find(By.text("关闭").clazz(android.widget.Button.class)).click();
         } finally { new FileStore(context).delete(FileStore.local(privateWork)); }
     }
-    @Test public void mainArchiveMenuExtractsIntoOtherPaneAndSelectedFolderWorks() throws Exception {
+    private void assertNoExtraction() {
+        find(By.desc("文件操作 复制"));
+        scenario.onActivity(activity -> {
+            var dialog = (android.app.Dialog) ManualAlignmentInstrumentedTest.field(activity, "fileMenu");
+            var matches = new java.util.ArrayList<View>();
+            // Include buttons below the visible area of the scroll view.
+            dialog.getWindow().getDecorView().findViewsWithText(matches, "解压", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertTrue(matches.isEmpty());
+        });
+    }
+    @Test public void mixedSelectionHidesExtractionWithoutChangingArchiveMenu() throws Exception {
+        zip();
+        Files.write(new File(left, "note.txt").toPath(), "plain".getBytes());
+        main(); find(By.text("external.zip"));
+        swipeRow(true, "external.zip", true);
+        swipeRow(true, "note.txt", true);
+        find(By.textContains("已选择 2 项"));
+        find(By.desc("操作")).click();
+        assertNoExtraction();
+        assertFalse(device.hasObject(By.desc("文件操作 重命名")));
+        find(By.desc("关闭文件操作")).click();
+        find(By.text("external.zip")).longClick();
+        assertTrue(find(By.desc("文件操作 重命名")).isEnabled());
+        UiObject2 menu = find(By.desc("文件操作列表"));
+        if (!device.hasObject(By.desc("文件操作 解压"))) menu.scroll(Direction.DOWN, .5f);
+        assertTrue(find(By.desc("文件操作 解压")).isEnabled());
+        capture("single-archive");
+    }
+    @Test public void mainArchiveMenuExtractsWholeArchiveAndCopiesOrdinaryMembers() throws Exception {
         File archive = zip(); main(); find(By.text("external.zip")).longClick();
         find(By.desc("文件操作 解压")).click(); find(By.desc("解压文件夹名称")).setText("whole");
         find(By.text("确定").clazz(android.widget.Button.class)).click();
         awaitContents(new File(right, "whole/inside.txt"), "ZIP_OK"); find(By.text("whole"));
         find(By.desc("左窗口文件列表")).findObject(By.text("external.zip")).click(); find(By.text("inside.txt")).longClick();
-        find(By.desc("文件操作 解压")).click(); find(By.desc("解压文件夹名称")).setText("partial");
-        find(By.text("确定").clazz(android.widget.Button.class)).click();
-        awaitContents(new File(right, "partial/inside.txt"), "ZIP_OK"); capture("extract-selected-069");
+        assertNoExtraction();
+        find(By.desc("文件操作 复制")).click();
+        awaitContents(new File(right, "inside.txt"), "ZIP_OK");
         assertTrue(archive.exists()); assertTrue(new File(right, "whole/inside.txt").exists());
+    }
+    @Test public void onlyArchiveFilesOfferExtractionIncludingNestedArchives() throws Exception {
+        File archive = zip();
+        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(new File(left, "outer.zip")))) {
+            out.putNextEntry(new ZipEntry("inner.ZIP"));
+            Files.copy(archive.toPath(), out);
+            out.closeEntry();
+            out.putNextEntry(new ZipEntry("folder.zip/")); out.closeEntry();
+        }
+        main(); find(By.text("outer.zip")).click();
+        find(By.text("folder.zip")).longClick();
+        assertNoExtraction();
+        find(By.desc("关闭文件操作")).click();
+        find(By.text("inner.ZIP")).longClick();
+        find(By.desc("文件操作 解压")).click();
+        assertEquals("inner", find(By.desc("解压文件夹名称")).getText());
+        find(By.text("确定").clazz(android.widget.Button.class)).click();
+        awaitContents(new File(right, "inner/inside.txt"), "ZIP_OK");
+        assertFalse(new File(right, "inner/inner.ZIP").exists());
     }
     @Test public void manifestResolvesExternalZipViewAndShare() {
         Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://example/document.zip"), "application/zip")
                 .addCategory(Intent.CATEGORY_DEFAULT).setPackage(context.getPackageName());
-        assertNotNull(context.getPackageManager().resolveActivity(view, 0));
+        assertEquals(ExternalOpenActivity.class.getName(), context.getPackageManager().resolveActivity(view, 0).activityInfo.name);
         Intent share = new Intent(Intent.ACTION_SEND).setType("application/octet-stream").setPackage(context.getPackageName());
-        assertNotNull(context.getPackageManager().resolveActivity(share, 0));
+        assertEquals(ExternalOpenActivity.class.getName(), context.getPackageManager().resolveActivity(share, 0).activityInfo.name);
     }
     @Test public void repeatedExternalIntentReturnsToSourceAndRecreationPreservesLocation() throws Exception {
         File file = zip();
-        Intent incoming = new Intent(Intent.ACTION_VIEW, Uri.fromFile(file)).setClass(context, MainActivity.class);
-        scenario = ActivityScenario.launch(incoming); find(By.text("external.zip"));
+        Intent incoming = ExternalOpenActivity.document(context, new Intent(Intent.ACTION_VIEW, Uri.fromFile(file)));
+        scenario = ActivityScenario.launch(incoming); find(By.text("external.zip")); assertLocated(file);
+        find(By.desc("上一级")).click(); find(By.desc("双栈 Lab · " + work.getPath()));
+        int[] firstTask = {-1};
+        scenario.onActivity(a -> firstTask[0] = a.getTaskId());
+        scenario.onActivity(a -> ((MainActivity)a).onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.fromFile(file))));
+        find(By.desc("双栈 Lab · " + left.getPath()));
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            var current = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED);
+            assertTrue(current.stream().anyMatch(a -> a instanceof MainActivity && a.getTaskId() != firstTask[0] && a.isTaskRoot()));
+        });
         device.pressBack(); find(By.desc("双栈 Lab · " + work.getPath()));
-        scenario.onActivity(a -> ((MainActivity)a).onNewIntent(incoming)); find(By.desc("双栈 Lab · " + left.getPath()));
-        device.pressBack(); find(By.desc("双栈 Lab · " + work.getPath())); scenario.recreate();
+        scenario.recreate();
         find(By.desc("双栈 Lab · " + work.getPath()));
     }
-    @Test public void singlePaneCopyAndMultiSelectionMenuWork() throws Exception {
+    @Test public void multiSelectionMenuMovesToOppositePaneWithoutBatchRename() throws Exception {
         Files.write(new File(left, "one.txt").toPath(), "one".getBytes());
         Files.write(new File(left, "two.txt").toPath(), "two".getBytes());
-        File destination = new File(left, "destination"); assertTrue(destination.mkdir()); main();
-        find(By.text("one.txt")).longClick(); find(By.desc("文件操作 复制")).longClick();
-        find(By.clazz(android.widget.EditText.class)).setText(destination.getPath()); find(By.text("复制")).click();
-        long deadline = SystemClock.uptimeMillis() + 10000;
-        awaitContents(new File(destination, "one.txt"), "one");
-        assertTrue(device.wait(Until.gone(By.text("单窗口复制")), 5000));
-        assertEquals("one", new String(Files.readAllBytes(new File(destination, "one.txt").toPath())));
+        main(); find(By.text("one.txt"));
         swipeRow(true, "one.txt", true); swipeRow(true, "two.txt", true); find(By.desc("操作")).click();
-        assertFalse(find(By.desc("文件操作 重命名")).isEnabled());
+        assertNoExtraction();
+        for (String label : new String[]{"重命名", "批量重命名", "文件对比"})
+            assertFalse(device.hasObject(By.desc("文件操作 " + label)));
         assertTrue(find(By.desc("文件操作 分享")).isEnabled()); find(By.desc("文件操作 移动")).click();
-        deadline = SystemClock.uptimeMillis() + 10000;
+        awaitContents(new File(right, "one.txt"), "one");
         awaitContents(new File(right, "two.txt"), "two");
         assertTrue(device.wait(Until.gone(By.desc("取消")), 5000));
         assertEquals("two", new String(Files.readAllBytes(new File(right, "two.txt").toPath())));
@@ -589,8 +626,18 @@ public class InteractionInstrumentedTest {
         Files.write(new File(left, "theme.txt").toPath(), "theme".getBytes());
         device.executeShellCommand("cmd uimode night yes"); main(); find(By.text("theme.txt")).longClick();
         find(By.desc("文件操作 打开方式…")); capture("file-actions-dark");
-        find(By.desc("关闭文件操作")).click(); device.setOrientationLeft();
-        find(By.text("theme.txt")).longClick(); find(By.desc("文件操作 复制")); capture("file-actions-landscape");
+        find(By.desc("关闭文件操作")).click();
+        try {
+            device.setOrientationLeft();
+            find(By.text("theme.txt")).longClick(); find(By.desc("文件操作 复制")); capture("file-actions-landscape");
+            UiObject2 menu = find(By.desc("文件操作列表"));
+            for (int i = 0; i < 4 && !device.hasObject(By.desc("文件操作 加入文件篮")); i++)
+                menu.scroll(Direction.DOWN, .65f);
+            assertTrue(find(By.desc("文件操作 加入文件篮")).isEnabled());
+        } finally {
+            device.setOrientationNatural();
+            device.waitForIdle();
+        }
     }
     @Test public void terminalFontBoundsAndPreferencePersist() throws Exception {
         File script = new File(left, "size.sh"); Files.write(script.toPath(), "printf SIZE_READY; sleep 120\n".getBytes());

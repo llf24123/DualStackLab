@@ -14,9 +14,10 @@ final class SettingsBackup {
     private static final Set<String> BOOLEANS = Set.of("showHidden", "showArchiveHidden", "comfortable", "regex-left", "regex-right");
     private static final Set<String> INTEGERS = Set.of("sort-left", "sort-right");
     record Data(JSONObject main, String theme, ThemeMaterial material, Map<ThemeMaterial,IconStyle> iconStyles, List<DirectoryPlaces.Entry> bookmarks, List<DirectoryPlaces.Entry> recent,
-                Map<String, RenameExpression.Config> templates, Map<String, OpenMethods.Choice> openMethods, List<Integer> openOrder, JSONObject extras, List<PaneBookmarks.Group> paneGroups) { }
+                Map<String, RenameExpression.Config> templates, Map<String, OpenMethods.Choice> openMethods, List<Integer> openOrder, JSONObject extras,
+                List<PaneBookmarks.Group> paneGroups, List<String> bookmarkGroups, Integer sheetHeight, Boolean recordsRecent) { }
     static byte[] export(Context context) throws Exception {
-        new DirectoryPlaces(context);
+        DirectoryPlaces directoryPlaces = new DirectoryPlaces(context);
         JSONObject main = new JSONObject(); var prefs = context.getSharedPreferences("MainActivity", 0);
         for (var item : prefs.getAll().entrySet())
             if (STRINGS.contains(item.getKey()) || BOOLEANS.contains(item.getKey()) || INTEGERS.contains(item.getKey())) main.put(item.getKey(), item.getValue());
@@ -32,6 +33,9 @@ final class SettingsBackup {
                 .put("openOrder", new JSONArray(OpenMethods.order(context)))
                 .put("extras", SettingsExtras.export(context))
                 .put("bookmarks", new JSONArray(places.getString("bookmarks", "[]")))
+                .put("bookmarkGroups", new JSONArray(directoryPlaces.groups()))
+                .put("bookmarkHeight", directoryPlaces.height())
+                .put("recordRecent", directoryPlaces.recordsRecent())
                 .put("paneGroups", PaneBookmarks.encode(new PaneBookmarks(context).groups()))
                 .put("recent", new JSONArray(places.getString("recent", "[]"))).toString(2).getBytes(StandardCharsets.UTF_8);
         if (data.length > LIMIT) throw new IOException("备份超过 2 MB，请减少书签后重试");
@@ -71,11 +75,36 @@ final class SettingsBackup {
                 iconStyles.put(family,style);
             }
         }
+        Integer height = null;
+        if (json.has("bookmarkHeight")) {
+            Object value = json.get("bookmarkHeight");
+            if (!(value instanceof Integer percent) || DirectoryPlaces.clampHeight(percent) != percent)
+                throw new IOException("书签面板高度无效");
+            height = percent;
+        }
+        Boolean recordRecent = null;
+        if (json.has("recordRecent")) {
+            if (!(json.get("recordRecent") instanceof Boolean enabled)) throw new IOException("最近记录开关无效");
+            recordRecent = enabled;
+        }
+        List<String> bookmarkGroups = new ArrayList<>();
+        if (json.has("bookmarkGroups")) {
+            JSONArray groups = json.getJSONArray("bookmarkGroups");
+            if (groups.length() > 5000) throw new IOException("书签分组过多");
+            Set<String> distinct = new LinkedHashSet<>();
+            for (int i = 0; i < groups.length(); i++) {
+                if (!(groups.get(i) instanceof String name) || !DirectoryPlaces.validGroup(name))
+                    throw new IOException("书签分组名称无效");
+                distinct.add(name);
+            }
+            bookmarkGroups.addAll(distinct);
+        }
         return new Data(main, theme, material, Collections.unmodifiableMap(iconStyles),entries(json.getJSONArray("bookmarks")), entries(json.getJSONArray("recent")),
                 json.has("renameTemplates") ? RenameTemplates.read(json.getJSONObject("renameTemplates").toString()) : null,
                 json.has("openMethods") ? OpenMethods.read(json.getJSONObject("openMethods").toString()) : null,
                 json.has("openOrder") ? OpenMethods.parseOrder(json.getJSONArray("openOrder").toString()) : null, extras,
-                json.has("paneGroups") ? PaneBookmarks.decode(json.getJSONArray("paneGroups")) : null);
+                json.has("paneGroups") ? PaneBookmarks.decode(json.getJSONArray("paneGroups")) : null,
+                bookmarkGroups, height, recordRecent);
     }
     private static List<DirectoryPlaces.Entry> entries(JSONArray array) throws Exception {
         if (array.length() > 5000) throw new IOException("备份中的目录数量过多");
@@ -90,8 +119,14 @@ final class SettingsBackup {
             String parent = value.optString("parent");
             if (!parent.isEmpty()) validateLocation(parent);
             if (value.has("directory") && !(value.get("directory") instanceof Boolean)) throw new IOException("书签类型无效");
+            String group = "";
+            if (value.has("group")) {
+                if (!(value.get("group") instanceof String name) || !name.isEmpty() && !DirectoryPlaces.validGroup(name))
+                    throw new IOException("书签分组名称无效");
+                group = name;
+            }
             if (keys.add(key)) entries.add(new DirectoryPlaces.Entry(key, label, path, uri, value.getBoolean("root"),
-                    value.optBoolean("directory", true), parent));
+                    value.optBoolean("directory", true), parent, group));
         }
         return List.copyOf(entries);
     }
@@ -143,7 +178,14 @@ final class SettingsBackup {
                 IconStyle value=data.iconStyles.get(family);
                 if(value!=null || !merge)IconStyle.write(themeEditor,family,value==null?IconStyle.FOLLOW:value);
             }
-            var placeEditor = places.edit().putString("bookmarks", encode(bookmarks)).putString("recent", encode(recent));
+            var placeEditor = places.edit().putString("bookmarks", DirectoryPlaces.encode(bookmarks)).putString("recent", DirectoryPlaces.encode(recent));
+            Set<String> bookmarkGroups = new LinkedHashSet<>();
+            if (merge) bookmarkGroups.addAll(current.groups());
+            bookmarkGroups.addAll(data.bookmarkGroups);
+            for (var bookmark : bookmarks) if (!bookmark.group().isEmpty()) bookmarkGroups.add(bookmark.group());
+            placeEditor.putString("bookmark-groups", new JSONArray(bookmarkGroups).toString());
+            if (data.sheetHeight != null) placeEditor.putInt("sheet-height", data.sheetHeight);
+            if (data.recordsRecent != null) placeEditor.putBoolean("record-recent", data.recordsRecent);
             if (data.paneGroups != null) {
                 Map<String, PaneBookmarks.Group> groups = new LinkedHashMap<>();
                 if (merge) for (var group : new PaneBookmarks(context).groups()) groups.put(group.name(), group);
@@ -178,12 +220,6 @@ final class SettingsBackup {
         Map<String, DirectoryPlaces.Entry> values = new LinkedHashMap<>();
         for (var entry : first) values.put(entry.key(), entry); for (var entry : second) values.putIfAbsent(entry.key(), entry);
         return new ArrayList<>(values.values());
-    }
-    private static String encode(List<DirectoryPlaces.Entry> entries) throws JSONException {
-        JSONArray array = new JSONArray();
-        for (var entry : entries) array.put(new JSONObject().put("key", entry.key()).put("label", entry.label()).put("path", entry.path()).put("uri", entry.uri()).put("root", entry.root())
-                .put("directory", entry.directory()).put("parent", entry.parentKey()));
-        return array.toString();
     }
     private static void put(SharedPreferences.Editor editor, String key, Object value) {
         if (value instanceof String text) editor.putString(key, text); else if (value instanceof Boolean flag) editor.putBoolean(key, flag);

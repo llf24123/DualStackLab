@@ -72,12 +72,15 @@ public class SettingsAlignmentInstrumentedTest {
     private File syntax() throws Exception { MtsxSyntax.install(context,"{name:[\"Settings Test\",\".test41\"] contains:[{match:/hello/,0:\"keyword\"}]}".getBytes(StandardCharsets.UTF_8)); return MtsxSyntax.installed(context).get(0); }
     @Test public void settingsBackupRestoresSyntaxFloatSizeAndMenuOrder() throws Exception {
         File syntax=syntax(); byte[] source=Files.readAllBytes(syntax.toPath());
-        FileManagerSettings.prefs(context).edit().putInt("name-lines",8).putString("menu-order","[7,1,0]").putBoolean("animations",false).commit();
+        FileManagerSettings.prefs(context).edit().putInt("name-lines",8).putString("menu-order","[11,7,1,0,12]").putBoolean("animations",false).commit();
         context.getSharedPreferences("editor-display",0).edit().putFloat("textSize",17.5f).putBoolean("tabs",true).commit();
         byte[] backup=SettingsBackup.export(context);
         FileManagerSettings.prefs(context).edit().clear().commit(); context.getSharedPreferences("editor-display",0).edit().clear().commit(); Files.delete(syntax.toPath());
         SettingsBackup.apply(context,SettingsBackup.read(new ByteArrayInputStream(backup)),false);
-        assertEquals(8,FileListDisplay.lines(context)); assertEquals(List.of(7,1,0),FileMenuOrder.load(context).subList(0,3));
+        assertEquals(8,FileListDisplay.lines(context));
+        assertEquals(List.of(7,1,0,12,2,3,4,5,6,8,9,10),FileMenuOrder.load(context));
+        assertThrows(IOException.class, () -> FileMenuOrder.parse("[12,12]"));
+        assertThrows(IOException.class, () -> FileMenuOrder.parse("[13]"));
         assertEquals(17.5f,context.getSharedPreferences("editor-display",0).getFloat("textSize",0),0f);
         assertTrue(context.getSharedPreferences("editor-display",0).getBoolean("tabs",false));
         assertArrayEquals(source,Files.readAllBytes(syntax.toPath()));

@@ -33,8 +33,9 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class RootFileOps {
     static final int VERSION = 7, MAX_REQUEST = 8 * 1024 * 1024, MAX_EVENT = 256 * 1024, PAYLOAD_LIMIT = 1024 * 1024;
     static final int READY = 1, PREPARED = 2, STEP = 3, OK = 4, ERROR = 5, CANCELLED = 6, READ_PAYLOAD = 7, VERIFY = 8;
+    static final int COPY_BYTES = 9, COPY_PREFIX_DIGEST = 10;
     static final int CREATE = 1, RENAME = 2, MOVE = 3, DELETE = 4, CHMOD = 5, DELETE_EMPTY = 6, WRITE_EMPTY = 7, REPLACE = 8;
-    static final int OWNER = 9, TIMES = 10, MOVE_REPLACE = 11;
+    static final int OWNER = 9, TIMES = 10, MOVE_REPLACE = 11, COPY_INTO_EMPTY = 12;
     static final int O_PATH = 010000000; // Linux UAPI, stable on all Android architectures.
     private static final int MAX_ITEMS = 16384, MAX_DEPTH = 256;
     // A shorter self-deadline than the client's 30s wait prevents a surviving su ART child.
@@ -86,6 +87,9 @@ public final class RootFileOps {
         static Request owner(Spec source, Long uid, Long gid) { return new Request(OWNER, source, null, "", false, 0, List.of(), -1, uid, gid, null, null); }
         static Request times(Spec source, Long modified, Long accessed) { return new Request(TIMES, source, null, "", false, 0, List.of(), -1, null, null, modified, accessed); }
         static Request writeEmpty(Spec target, long size) { return new Request(WRITE_EMPTY, target, null, "", false, 0, List.of(), size); }
+        static Request copyIntoEmpty(Spec source, Spec target, long size) {
+            return new Request(COPY_INTO_EMPTY, source, target, "", false, 0, List.of(), size);
+        }
         static Request replace(Spec target, long size, String expected) { return new Request(REPLACE, target, null, expected, false, 0, List.of(), size); }
         byte[] encode() throws IOException {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -101,6 +105,7 @@ public final class RootFileOps {
                     case OWNER: source.write(out); optionalLong(out, uid); optionalLong(out, gid); break;
                     case TIMES: source.write(out); optionalLong(out, modified); optionalLong(out, accessed); break;
                     case WRITE_EMPTY: source.write(out); out.writeLong(size); break;
+                    case COPY_INTO_EMPTY: source.write(out); parent.write(out); out.writeLong(size); break;
                     case REPLACE: source.write(out); out.writeLong(size); out.writeUTF(name); break;
                     default: throw new IOException("未知操作");
                 }
@@ -120,6 +125,7 @@ public final class RootFileOps {
                     case OWNER: result = owner(Spec.read(in), optionalLong(in), optionalLong(in)); break;
                     case TIMES: result = times(Spec.read(in), optionalLong(in), optionalLong(in)); break;
                     case WRITE_EMPTY: result = writeEmpty(Spec.read(in), in.readLong()); break;
+                    case COPY_INTO_EMPTY: result = copyIntoEmpty(Spec.read(in), Spec.read(in), in.readLong()); break;
                     case REPLACE: result = replace(Spec.read(in), in.readLong(), in.readUTF()); break;
                     case DELETE: case DELETE_EMPTY:
                         int count = in.readInt(); if (count < 0 || count > MAX_ITEMS) throw new IOException("无效批次数量");
@@ -163,7 +169,7 @@ public final class RootFileOps {
         }
     }
 
-    /** Each event is one length-delimited frame; PREPARED is informational, STEP alone consumes ACK. */
+    /** STEP, VERIFY and COPY_BYTES consume an ACK. A failure receipt never requests more input. */
     static final class Event {
         final int code, pid, uid, errno;
         final String text;
@@ -179,7 +185,7 @@ public final class RootFileOps {
                     case READY:
                         if (in.readInt() != VERSION) throw new IOException("ROOT 协议版本不一致");
                         pid = in.readInt(); uid = in.readInt(); break;
-                    case PREPARED: case STEP: text = in.readUTF(); break;
+                    case PREPARED: case STEP: case COPY_BYTES: case COPY_PREFIX_DIGEST: text = in.readUTF(); break;
                     case ERROR: errno = in.readInt(); text = in.readUTF(); break;
                     case OK: if (in.readBoolean()) result = Result.read(in); break;
                     case CANCELLED: case READ_PAYLOAD: case VERIFY: break;
@@ -308,14 +314,16 @@ public final class RootFileOps {
                 out.writeInt(code);
                 if (code == READY) { out.writeInt(VERSION); out.writeInt(Os.getpid()); out.writeInt(Os.getuid()); }
                 else if (code == ERROR) { out.writeInt(errno); out.writeUTF(shortText(text)); }
-                else if (code == PREPARED || code == STEP) out.writeUTF(shortText(text));
+                else if (code == PREPARED || code == STEP || code == COPY_BYTES || code == COPY_PREFIX_DIGEST)
+                    out.writeUTF(shortText(text));
                 else if (code == OK) { out.writeBoolean(result != null); if (result != null) result.write(out); }
             }
             touched.set(SystemClock.elapsedRealtime());
             output.writeInt(bytes.size()); bytes.writeTo(output); output.flush();
         }
-        public void step(String name) throws IOException {
-            send(STEP, name, null);
+        public void step(String name) throws IOException { gate(STEP, name); }
+        void gate(int code, String text) throws IOException {
+            send(code, text, null);
             boolean proceed = input.readBoolean();
             touched.set(SystemClock.elapsedRealtime());
             if (!proceed) throw new Cancelled();
@@ -357,7 +365,7 @@ public final class RootFileOps {
     private static final class Prepared {
         final Request request;
         final Scope scope;
-        Handle parent, writable;
+        Handle parent, readable, writable;
         Entry source, replacementTarget;
         final List<Entry> items = new ArrayList<>();
         Set<String> critical = Collections.emptySet();
@@ -386,7 +394,13 @@ public final class RootFileOps {
                 case RENAME: case MOVE:
                     checkName(request.name); rejectProtected(request.source.path);
                     source = entry(request.source, scope); checkCritical(source);
-                    parent = pinDirectory(request.parent, scope);
+                    // Scoped storage can expose the destination without exposing its
+                    // ancestor. A selected directory with a full dev:ino guard is sufficient.
+                    Spec target = request.parent;
+                    parent = request.operation == MOVE && target.directoryIdentity != null
+                            && target.identity == null && target.parentIdentity == null
+                            ? rawDirectory(normalized(target.path), target.directoryIdentity, scope)
+                            : pinDirectory(target, scope);
                     // A different-device MOVE is only a verdict: not even a destination conflict
                     // or subtree lookup changes it into a copying/mutating fast path.
                     if (request.operation != MOVE || source.stat.st_dev == parent.stat.st_dev) {
@@ -436,6 +450,21 @@ public final class RootFileOps {
                     requireSame(source.stat, writable.stat);
                     if (!regularOrDirectory(writable.stat)) throw new IOException("属性目标类型已改变");
                     break;
+                case COPY_INTO_EMPTY:
+                    if (request.size <= 0 || !pinnedFile(request.source) || !pinnedFile(request.parent))
+                        throw new IOException("直接复制缺少固定身份或长度无效");
+                    rejectProtected(request.source.path); rejectProtected(request.parent.path);
+                    source = entry(request.source, scope);
+                    replacementTarget = entry(request.parent, scope);
+                    if (!OsConstants.S_ISREG(source.stat.st_mode) || source.stat.st_size != request.size
+                            || same(source.stat, replacementTarget.stat))
+                        throw new IOException("直接复制来源不是独立普通文件或长度已变化");
+                    requireEmpty(replacementTarget.stat);
+                    checkCritical(source); checkCritical(replacementTarget);
+                    readable = openRegular(source, OsConstants.O_RDONLY);
+                    // Append rather than overwriting any bytes another writer may have added.
+                    writable = openRegular(replacementTarget, OsConstants.O_WRONLY | OsConstants.O_APPEND);
+                    break;
                 case WRITE_EMPTY:
                     if (request.size < -1 || request.source.identity == null || request.source.parentIdentity == null || request.source.follows)
                         throw new IOException("新文件写入缺少固定身份或长度无效");
@@ -466,6 +495,9 @@ public final class RootFileOps {
             switch (request.operation) {
                 case MOVE_REPLACE: return moveReplace(channel);
                 case CREATE: return create(channel);
+                case COPY_INTO_EMPTY:
+                    if (!(channel instanceof Channel)) throw new IOException("直接复制需要进度通道");
+                    return copyIntoEmpty((Channel) channel);
                 case WRITE_EMPTY:
                     if (!(channel instanceof Channel)) throw new IOException("新文件写入需要数据通道");
                     return writeEmpty((Channel) channel);
@@ -520,6 +552,82 @@ public final class RootFileOps {
                 default: throw new IOException("未知操作");
             }
         }
+        private static boolean pinnedFile(Spec file) {
+            return file.identity != null && file.parentIdentity != null && file.directoryIdentity == null && !file.follows;
+        }
+        private Handle openRegular(Entry file, int flags) throws IOException, ErrnoException {
+            // Classify without opening a FIFO/device, then reopen the pinned descriptor only.
+            Handle pin = scope.open(file.path(), O_PATH | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK);
+            requireVersion(file.stat, pin.stat);
+            Handle result = scope.open(pin.proc(), flags | OsConstants.O_NONBLOCK);
+            requireVersion(file.stat, result.stat);
+            file.requireCurrent();
+            return result;
+        }
+        private static void requireVersion(StructStat expected, StructStat actual) throws IOException {
+            requireSame(expected, actual);
+            if (!OsConstants.S_ISREG(actual.st_mode) || expected.st_size != actual.st_size
+                    || expected.st_nlink != actual.st_nlink || expected.st_uid != actual.st_uid
+                    || expected.st_gid != actual.st_gid || expected.st_mode != actual.st_mode
+                    || expected.st_mtime != actual.st_mtime || expected.st_ctime != actual.st_ctime
+                    || android.os.Build.VERSION.SDK_INT >= 27 && (expected.st_mtim.tv_nsec != actual.st_mtim.tv_nsec
+                    || expected.st_ctim.tv_nsec != actual.st_ctim.tv_nsec))
+                throw new IOException("直接复制期间文件已被改写");
+        }
+        private static void checkPath(Spec spec, Entry entry) throws IOException, ErrnoException {
+            requireSame(entry.parent.stat, Os.stat(new File(spec.path).getParent()));
+            entry.requireCurrent();
+        }
+        private StructStat checkTarget(long length) throws IOException, ErrnoException {
+            StructStat actual = Os.fstat(writable.fd()), initial = replacementTarget.stat;
+            requireSame(initial, actual);
+            if (actual.st_size != length || actual.st_nlink != 1 || actual.st_uid != initial.st_uid
+                    || actual.st_gid != initial.st_gid || actual.st_mode != initial.st_mode)
+                throw new IOException("直接复制期间目标长度、链接或属性变化");
+            return actual;
+        }
+        private Result copyIntoEmpty(Channel channel) throws IOException, ErrnoException {
+            channel.step(source.name);
+            checkPath(request.source, source);
+            checkPath(request.parent, replacementTarget);
+            MessageDigest digest;
+            try { digest = MessageDigest.getInstance("SHA-256"); }
+            catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+            byte[] buffer = new byte[PAYLOAD_LIMIT];
+            long total = 0;
+            StructStat lastWrite = writable.stat;
+            try {
+                while (total < request.size) {
+                    requireVersion(source.stat, Os.fstat(readable.fd()));
+                    int n = Os.read(readable.fd(), buffer, 0, (int)Math.min(buffer.length, request.size - total));
+                    if (n <= 0) throw new IOException("直接复制来源长度不完整");
+                    requireVersion(lastWrite, Os.fstat(writable.fd()));
+                    int offset = 0;
+                    while (offset < n) {
+                        int written = Os.write(writable.fd(), buffer, offset, n - offset);
+                        if (written <= 0) throw new IOException("直接复制写入未前进");
+                        digest.update(buffer, offset, written);
+                        offset += written;
+                        total += written;
+                    }
+                    lastWrite = checkTarget(total);
+                    channel.gate(COPY_BYTES, Integer.toString(n));
+                }
+                if (Os.read(readable.fd(), buffer, 0, 1) != 0) throw new IOException("直接复制来源超过声明长度");
+                Os.fsync(writable.fd());
+                checkPath(request.source, source);
+                checkPath(request.parent, replacementTarget);
+                requireVersion(source.stat, Os.fstat(readable.fd()));
+                requireVersion(lastWrite, checkTarget(total));
+            } catch (IOException | ErrnoException failure) {
+                // No truncation or unlink here. The caller checks the exact prefix against the
+                // current file and its original identity before considering an owned rollback.
+                if (total > 0) channel.send(COPY_PREFIX_DIGEST, hex(digest.digest()), null);
+                throw failure;
+            }
+            return new Result(request.parent.path, id(lastWrite), id(replacementTarget.parent.stat), null,
+                    lastWrite.st_mode, lastWrite.st_uid, lastWrite.st_gid, total, lastWrite.st_mtime * 1000L, hex(digest.digest()));
+        }
         private Result writeEmpty(Channel channel) throws IOException, ErrnoException {
             channel.step(source.name); source.requireCurrent(); requireEmpty(Os.fstat(writable.fd()));
             MessageDigest writtenDigest;
@@ -556,7 +664,7 @@ public final class RootFileOps {
             channel.step(source.name);
             StructStat from = Os.lstat(source.path()), to = Os.lstat(target.path());
             requireSame(source.stat, from); requireSame(target.stat, to);
-            if (!FileStore.statIdentity(to).equals(request.name))
+            if (!FileStore.statIdentity(to).equals(request.name) && !request.name.equals(PropertyChecksums.copyStamp(to)))
                 throw new IOException("目标在确认后发生变化，请重新选择：" + target.name);
             if (from.st_nlink != 1 || to.st_nlink != 1
                     || from.st_mode != to.st_mode || from.st_uid != to.st_uid || from.st_gid != to.st_gid) return null;
@@ -670,7 +778,9 @@ public final class RootFileOps {
                 requireEntry(destination, source.stat);
                 // Cancellation after publication keeps BOTH names; never pretend to roll back a move.
                 channel.step("unlink:" + source.name);
-                source.requireCurrent(); Os.remove(source.path());
+                source.requireCurrent();
+                requireEntry(destination, source.stat);
+                Os.remove(source.path());
                 requireEntry(destination, source.stat);
                 return resultAt(destination);
             }
@@ -678,7 +788,9 @@ public final class RootFileOps {
             StructStat reservation = reserve(destination, source.directory != null);
             boolean published = false;
             try {
-                source.requireCurrent(); requireEntry(destination, reservation);
+                source.requireCurrent();
+                if (!isReservation(Os.lstat(destination), reservation))
+                    throw new IOException("目标占位已变化，保留来源和目标");
                 try {
                     renamer.rename(source.path(), destination);
                     published = true;
@@ -949,9 +1061,17 @@ public final class RootFileOps {
         // Only the observed empty, matching no-follow entry is eligible. Captured FD identity
         // + last lstat is not conditional-unlink CAS: the final same-directory race remains.
     }
-    private static void removeReservation(String path, StructStat owned) throws IOException, ErrnoException {
-        StructStat current = lstatOrNull(path);
-        if (current != null && same(current, owned)) Os.remove(path);
+    private static boolean isReservation(StructStat current, StructStat owned) {
+        if (current == null || !same(current, owned)) return false;
+        // A new writer can open a placeholder without replacing its inode.
+        return OsConstants.S_ISDIR(current.st_mode) || (OsConstants.S_ISREG(current.st_mode)
+                && current.st_size == 0 && current.st_nlink == 1 && current.st_nlink == owned.st_nlink
+                && current.st_mtime == owned.st_mtime && current.st_ctime == owned.st_ctime
+                && (android.os.Build.VERSION.SDK_INT < 27 || current.st_mtim.tv_nsec == owned.st_mtim.tv_nsec
+                        && current.st_ctim.tv_nsec == owned.st_ctim.tv_nsec));
+    }
+    private static void removeReservation(String path, StructStat owned) throws ErrnoException {
+        if (isReservation(lstatOrNull(path), owned)) Os.remove(path);
     }
     private static void rejectBatchOverlaps(List<Entry> items) throws IOException, ErrnoException {
         Set<String> selectedDirectories = new HashSet<>(), checkedAncestors = new HashSet<>();

@@ -71,6 +71,16 @@ public class RenameLinkFailureInstrumentedTest {
         }
         assertArrayEquals(payload, Files.readAllBytes(source.toPath())); assertFalse(target.exists());
     }
+    @Test public void failedMoveNeverDeletesNewDataWrittenIntoTheReservation() throws Exception {
+        RootFileOps.Request move = RootFileOps.Request.rename(spec(source), spec(work), target.getName(), true);
+        assertThrows(IOException.class, () -> RootFileOps.renameLocal(move, (from, to) -> {
+            try { Files.write(new File(to).toPath(), new byte[]{7, 8, 9}); }
+            catch (IOException e) { throw new AssertionError(e); }
+            throw new ErrnoException("rename", OsConstants.EXDEV);
+        }, (from, to) -> { throw new ErrnoException("link", OsConstants.EPERM); }));
+        assertArrayEquals(payload, Files.readAllBytes(source.toPath()));
+        assertArrayEquals(new byte[]{7, 8, 9}, Files.readAllBytes(target.toPath()));
+    }
     @Test public void unrelatedLinkErrorsRemainVisibleAndPreserveTheSource() throws Exception {
         try {
             RootFileOps.renameLocal(request(), (from, to) -> { throw new AssertionError("Do not rename after EIO"); },

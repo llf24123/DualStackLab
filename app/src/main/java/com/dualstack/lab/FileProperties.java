@@ -10,12 +10,14 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.ViewGroup;
 import android.widget.*;
 import java.io.IOException;
 import java.text.ParsePosition;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.Future;
+import static com.dualstack.lab.MaterialDialogs.bind;
 
 /** Compact, read-only overview; expensive scans and explicit edits live on workers. */
 final class FileProperties {
@@ -37,7 +39,7 @@ final class FileProperties {
         FileStatistics.Result result;
         FileAttributes.State state;
         TextView size, files, folders, status, modified, permissions, owner, group;
-        Button stop, errors;
+        Button stop, errors, changeMode, changeOwner;
         int generation;
         boolean scanFinished, stopping;
 
@@ -50,19 +52,26 @@ final class FileProperties {
         AlertDialog show() {
             String names = nodes.stream().limit(8).map(n -> n.name).collect(java.util.stream.Collectors.joining(", "));
             if (nodes.size() > 8) names += " …（共 " + nodes.size() + " 项）";
-            TextView name = row(activity, body, "名称", names); name.setMaxLines(4);
+            LinearLayout paths = Ui.column(activity);
+            paths.setMinimumHeight(dp(activity, 48));
+            body.addView(paths);
+            TextView name = row(activity, paths, "名称", names);
+            if (single && !first.directory) keepSuffixTogether(name, names);
             String directory = parent(first);
             if (nodes.stream().anyMatch(n -> !parent(n).equals(parent(first)))) directory = "多个目录";
-            TextView location = row(activity, body, "目录", directory);
-            location.setMinHeight(dp(activity,48)); location.setMaxLines(2); location.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            View.OnLongClickListener copyPaths = v -> {
-                String paths = nodes.stream().map(FileProperties::fullPath).collect(java.util.stream.Collectors.joining("\n"));
-                copy(activity, "完整路径", paths);
+            TextView location = row(activity, paths, "目录", directory);
+            paths.setOnLongClickListener(v -> {
+                String fullNames = nodes.stream().map(FileProperties::fullPath).collect(java.util.stream.Collectors.joining("\n"));
+                copy(activity, "完整路径", fullNames);
                 return true;
-            };
+            });
             for (TextView value : List.of(name, location)) {
-                value.setOnLongClickListener(copyPaths);
-                ((View) value.getParent()).setOnLongClickListener(copyPaths);
+                // Both fields copy the same full paths. The single touch target covers both rows.
+                value.setOnLongClickListener(null);
+                value.setLongClickable(false);
+                if (android.os.Build.VERSION.SDK_INT >= 29)
+                    value.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
+                value.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
             }
             if (single) row(activity, body, "类型", first.directory ? "文件夹" : first.container != null ? "归档内文件" : "文件");
             size = row(activity, body, single ? "大小" : "总大小", "正在计算…"); size.setContentDescription("属性大小");
@@ -73,18 +82,19 @@ final class FileProperties {
             if (single) {
                 modified = row(activity, body, "修改时间", first.modified > 0 ? date(first.modified) : "未知");
                 if (editable) {
-                    rule(activity, body);
-                    permissions = row(activity, body, "权限", "读取中…"); permissions.setContentDescription("文件权限");
-                    owner = row(activity, body, "所有者", "读取中…"); owner.setContentDescription("所有者与用户组");
-                    group = row(activity, body, "用户组", "读取中…");
-                    permissions.setMinHeight(dp(activity,48)); owner.setMinHeight(dp(activity,48)); group.setMinHeight(dp(activity,48)); modified.setMinHeight(dp(activity,48));
+                    LinearLayout modeRows = Ui.column(activity), ownerRows = Ui.column(activity);
+                    permissions = row(activity, modeRows, "权限", "读取中…"); permissions.setContentDescription("文件权限");
+                    owner = row(activity, ownerRows, "所有者", "读取中…"); owner.setContentDescription("所有者与用户组");
+                    group = row(activity, ownerRows, "用户组", "读取中…");
+                    changeMode = changeRow(modeRows, "更改权限", this::editPermissions);
+                    changeOwner = changeRow(ownerRows, "更改所有者与用户组", this::editOwner);
                     permissions.setOnClickListener(v -> editPermissions());
                     owner.setOnClickListener(v -> editOwner()); group.setOnClickListener(v -> editOwner());
                     modified.setOnClickListener(v -> editTime());
                 }
             }
             status = Ui.text(activity, "正在统计…", 12, Ui.MUTED); status.setContentDescription("属性统计状态");
-            status.setPadding(0, dp(activity, 8), 0, dp(activity, 4)); body.addView(status);
+            status.setPadding(0, dp(activity, 8), 0, dp(activity, 4)); status.setVisibility(View.GONE); body.addView(status);
             LinearLayout actions = Ui.row(activity);
             stop = button(activity, "停止统计"); errors = button(activity, "查看未统计项"); errors.setVisibility(View.GONE);
             actions.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
@@ -105,7 +115,7 @@ final class FileProperties {
                 if (result.snapshot().errorCount() > result.errors().size()) text.append("仅显示前 ").append(result.errors().size()).append(" 条错误");
                 message(activity, "未统计项", text.toString());
             });
-            AlertDialog.Builder builder = MaterialDialogs.builder(activity).setTitle("属性").setView(scroll(activity, body))
+            AlertDialog.Builder builder = MaterialDialogs.transfer(activity, "属性").setView(scroll(activity, body))
                     .setNeutralButton("更多", null).setPositiveButton("关闭", null);
             if (single && !first.directory) builder.setNegativeButton("校验", null);
             dialog = builder.create();
@@ -122,7 +132,30 @@ final class FileProperties {
                 }
                 refresh();
             });
-            showDialog(dialog); return dialog;
+            showDialog(dialog);
+            MaterialDialogs.sizeFileDialog(activity, dialog, 440);
+            return dialog;
+        }
+        Button changeRow(LinearLayout values, String description, Runnable edit) {
+            LinearLayout line = Ui.row(activity);
+            line.setBaselineAligned(false);
+            line.addView(values, new LinearLayout.LayoutParams(0, -2, 1));
+            Button change = new Button(activity);
+            change.setText("更改");
+            change.setContentDescription(description);
+            change.setTextColor(Ui.TEXT);
+            change.setTextSize(14);
+            change.setMinimumWidth(0);
+            change.setMinWidth(0);
+            change.setMinHeight(dp(activity, 48));
+            change.setPadding(0, 0, 0, 0);
+            change.setBackground(new android.graphics.drawable.InsetDrawable(
+                    Ui.ripple(Ui.blend(Ui.dark ? Ui.PANEL : Ui.SURFACE, Ui.TEXT, .12f)),
+                    dp(activity, 3), dp(activity, 9), dp(activity, 3), dp(activity, 9)));
+            change.setOnClickListener(v -> edit.run());
+            line.addView(change, new LinearLayout.LayoutParams(dp(activity, 52), -2));
+            body.addView(line);
+            return change;
         }
         boolean visible(int current) { return current == generation && dialog.isShowing() && alive(activity); }
         void refresh() { refresh(true); }
@@ -132,7 +165,11 @@ final class FileProperties {
             if (measure) {
             if (scan != null) scan.cancel(); cancel(statistics);
             stopping = false; scanFinished = false; stop.setText("停止统计");
-            result = null; stop.setVisibility(View.VISIBLE); stop.setEnabled(true); errors.setVisibility(View.GONE);
+            result = null; stop.setVisibility(View.GONE); stop.setEnabled(true); errors.setVisibility(View.GONE);
+            status.setVisibility(View.GONE);
+            stop.postDelayed(() -> {
+                if (visible(current) && !scanFinished) stop.setVisibility(View.VISIBLE);
+            }, 350);
             scan = new FileStatistics.Scan(); FileStatistics.Scan running = scan;
             statistics = Tasks.SHELL.submit(() -> {
                 try {
@@ -144,7 +181,11 @@ final class FileProperties {
                         errors.setVisibility(calculated.errors().isEmpty() ? View.GONE : View.VISIBLE);
                     });
                 } catch (Exception error) { activity.runOnUiThread(() -> {
-                    if (visible(current)) { size.setText("未知"); status.setText(activity.getString(R.string.statistics_failed, error.getMessage())); stop.setVisibility(View.GONE); }
+                    if (visible(current)) {
+                        scanFinished = true;
+                        size.setText("未知"); status.setText(activity.getString(R.string.statistics_failed, error.getMessage()));
+                        status.setVisibility(View.VISIBLE); stop.setVisibility(View.GONE);
+                    }
                 }); }
             });
             }
@@ -152,6 +193,7 @@ final class FileProperties {
             metadata = Tasks.SHELL.submit(() -> {
                 try {
                     FileAttributes.State read = FileAttributes.read(first);
+                    String userName = account(activity, read.uid(), false), groupName = account(activity, read.gid(), true);
                     String link = read.link() ? (read.root() ? RootDirectoryReader.readLink(first.path()) : android.system.Os.readlink(first.path())) : null;
                     java.io.File target = link == null ? null : new java.io.File(link);
                     if (target != null && !target.isAbsolute()) target = new java.io.File(first.file.getParentFile(), link);
@@ -164,7 +206,8 @@ final class FileProperties {
                         state = read; modified.setText(date(read.modified()));
                         permissions.setText(activity.getString(R.string.file_permissions, read.link() ? "l" : first.directory ? "d" : "-",
                                 FilePermissions.symbolic(read.mode()), FilePermissions.octal(read.mode())));
-                        owner.setText(activity.getString(R.string.file_uid, read.uid())); group.setText(activity.getString(R.string.file_gid, read.gid()));
+                        owner.setText(userName); group.setText(groupName);
+                        changeMode.setEnabled(!read.link()); changeOwner.setEnabled(!read.link());
                         if (!first.directory) dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(!read.link());
                         if (read.link()) {
                             permissions.setEnabled(false); owner.setEnabled(false); group.setEnabled(false); modified.setEnabled(false);
@@ -172,7 +215,8 @@ final class FileProperties {
                                 TextView targetView = row(activity, body, "链接目标", linkPath + (targetExists ? "" : "（不存在或无法访问）"));
                                 targetView.setTag("link-target"); targetView.setMinHeight(dp(activity,48));
                                 targetView.setOnClickListener(v -> {
-                                    if (targetExists) activity.startActivity(new android.content.Intent(activity, MainActivity.class).putExtra("navigatePath", linkPath));
+                                    if (targetExists) activity.startActivity(new android.content.Intent(activity, MainActivity.class)
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("navigatePath", linkPath));
                                     else message(activity, "链接目标", linkPath + "\n不存在或无法访问");
                                 });
                             }
@@ -186,7 +230,9 @@ final class FileProperties {
         }
         void render(FileStatistics.Snapshot value) {
             String prefix = value.complete() ? "" : value.finished() ? "已统计 " : "计算中 ";
-            size.setText(activity.getString(R.string.file_size_progress, prefix, exactSize(value.bytes())));
+            long bytes = value.bytes();
+            String amount = FileStore.compactSize(bytes) + (bytes < 1024 ? "" : " (" + bytes + ")");
+            size.setText(activity.getString(R.string.file_size_progress, prefix, amount));
             if (files != null) files.setText(activity.getString(R.string.file_count, value.files()));
             if (folders != null) folders.setText(activity.getString(R.string.file_count, Math.max(0, value.directories() - (single && first.directory ? 1 : 0))));
             List<String> notes = new ArrayList<>();
@@ -201,7 +247,7 @@ final class FileProperties {
             status.setText(String.join(" · ", notes)); status.setVisibility(notes.isEmpty() ? View.GONE : View.VISIBLE);
             scanFinished = value.finished();
             stop.setText(value.finished() ? "重新统计" : "停止统计");
-            stop.setVisibility(View.VISIBLE);
+            if (value.finished()) stop.setVisibility(value.complete() ? View.GONE : View.VISIBLE);
         }
         void more() {
 
@@ -463,16 +509,60 @@ final class FileProperties {
     private static boolean alive(Activity activity) { return !activity.isFinishing() && !activity.isDestroyed(); }
     private static LinearLayout body(Activity activity) { LinearLayout body = Ui.column(activity); body.setPadding(dp(activity,24), dp(activity,8), dp(activity,24), dp(activity,8)); return body; }
     private static ScrollView scroll(Activity activity, LinearLayout body) { ScrollView scroll = new ScrollView(activity); scroll.addView(body); return scroll; }
+    private static void keepSuffixTogether(TextView name, String value) {
+        int dot = value.lastIndexOf('.');
+        if (dot < 1) return;
+        if (value.endsWith(".apk.1")) dot = value.length() - ".apk.1".length();
+        if (value.length() - dot > 10 || !value.substring(dot).matches("[.a-zA-Z0-9]+")) return;
+        // Keep a short suffix on one line without inserting invisible characters into the name.
+        android.text.SpannableString label = new android.text.SpannableString(value);
+        label.setSpan(new android.text.style.ReplacementSpan() {
+            @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end,
+                                         android.graphics.Paint.FontMetricsInt metrics) {
+                if (metrics != null) paint.getFontMetricsInt(metrics);
+                return (int) Math.ceil(paint.measureText(text, start, end));
+            }
+            @Override public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end, float x,
+                                       int top, int y, int bottom, android.graphics.Paint paint) {
+                canvas.drawText(text, start, end, x, y, paint);
+            }
+        }, dot, value.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        name.setText(label);
+    }
+    private static String account(Context context, long id, boolean group) {
+        // Only use Android account labels that the device resolves back to the reported ID.
+        long app = id % 100000;
+        if (group && app >= 20000 && app < 30000) {
+            String cache = "u" + id / 100000 + "_a" + (app - 20000) + "_cache";
+            if (android.os.Process.getGidForName(cache) == id) return cache;
+        }
+        String candidate = app >= android.os.Process.FIRST_APPLICATION_UID && app <= android.os.Process.LAST_APPLICATION_UID
+                ? "u" + id / 100000 + "_a" + (app - android.os.Process.FIRST_APPLICATION_UID)
+                : switch ((int) id) {
+                    case 0 -> "root"; case 1000 -> "system"; case 1023 -> "media_rw";
+                    case 1015 -> "sdcard_rw"; case 2000 -> "shell"; case 9997 -> "everybody";
+                    default -> null;
+                };
+        if (candidate != null && (group ? android.os.Process.getGidForName(candidate)
+                : android.os.Process.getUidForName(candidate)) == id) return candidate;
+        return context.getString(group ? R.string.file_gid : R.string.file_uid, id);
+    }
     private static TextView row(Activity activity, LinearLayout body, String label, String value) {
-        LinearLayout line = Ui.row(activity); line.setGravity(Gravity.TOP);
-        TextView name = Ui.text(activity, label, 14, Ui.MUTED); name.setMinHeight(dp(activity, 48));
-        TextView text = Ui.text(activity, value, 14, Ui.TEXT); text.setMinHeight(dp(activity, 48)); text.setPadding(0,dp(activity,6),0,dp(activity,6));
+        LinearLayout line = Ui.row(activity); line.setGravity(Gravity.TOP | Gravity.START);
+        TextView name = Ui.chromeLabel(activity, label, 15, Ui.TEXT);
+        TextView text = Ui.text(activity, value, 15, Ui.TEXT);
+        for (TextView field : List.of(name, text)) {
+            field.setMinHeight(dp(activity, 23));
+            field.setPadding(0, dp(activity, 1), 0, dp(activity, 1));
+        }
         text.setContentDescription("属性" + label);
         text.setOnLongClickListener(v -> {
             ((ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(label, text.getText()));
             Tasks.toast(activity, "已复制" + label); return true;
         });
-        line.addView(name, new LinearLayout.LayoutParams(dp(activity, 72), -2)); line.addView(text, new LinearLayout.LayoutParams(0, -2, 1)); body.addView(line);
+        int column = Math.round(name.getPaint().measureText("修改时间")) + dp(activity, 8);
+        line.addView(name, new LinearLayout.LayoutParams(Math.min(column, dp(activity, 88)), -2));
+        line.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1)); body.addView(line);
         return text;
     }
     private static void rule(Activity activity, LinearLayout body) { View line = new View(activity); line.setBackgroundColor(Ui.LINE); body.addView(line, new LinearLayout.LayoutParams(-1, dp(activity,1))); }
@@ -487,16 +577,6 @@ final class FileProperties {
     private static void showDialog(AlertDialog dialog) {
         dialog.show();
         if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-    }
-    private static void bind(Activity activity, AlertDialog dialog, Runnable closed) {
-        androidx.lifecycle.LifecycleEventObserver observer = (owner, event) -> {
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) dialog.dismiss();
-        };
-        if (activity instanceof androidx.lifecycle.LifecycleOwner owner) owner.getLifecycle().addObserver(observer);
-        dialog.setOnDismissListener(d -> {
-            closed.run();
-            if (activity instanceof androidx.lifecycle.LifecycleOwner owner) owner.getLifecycle().removeObserver(observer);
-        });
     }
     private static void copy(Activity activity, String label, String text) {
         ((ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(label, text));

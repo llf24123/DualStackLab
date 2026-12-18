@@ -131,7 +131,7 @@ public class UiWorkflowTest {
         find(By.desc("文件操作 压缩"));
         clickDescription("文件操作 工具"); clickText("统计大小");
         find(By.text("属性"));
-        assertPropertyValue("属性大小", "6 B (6 字节)");
+        assertPropertyValue("属性大小", "6 B");
         assertPropertyValue("属性文件数", "1");
         assertPropertyValue("属性文件夹数", "0");
         clickText("关闭");
@@ -329,7 +329,7 @@ public class UiWorkflowTest {
         File renamed = new File(right, "renamed.txt"); await(renamed::isFile);
         await(() -> pane(false).hasObject(By.text("renamed.txt")));
         swipeSelect(false, "renamed.txt");
-        clickDescription("删除"); clickText("删除");
+        clickDescription("删除"); clickText("确定");
         await(() -> !renamed.exists());
         assertTrue(moved.isFile());
     }
@@ -457,7 +457,7 @@ public class UiWorkflowTest {
         scenario = ActivityScenario.launch(intent);
         find(By.text("note.txt"));
         clickText("新建");
-        find(By.clazz("android.widget.EditText")).setText("created.txt"); clickText("文件");
+        find(By.clazz("android.widget.EditText")).setText("created.txt"); clickText("创建");
         await(() -> {
             try (ZipFile archive = new ZipFile(zip)) { return archive.getEntry("created.txt") != null; }
             catch (IOException e) { return false; }
@@ -476,7 +476,7 @@ public class UiWorkflowTest {
         clickDescription("返回");
         // A save still finishing keeps the editor open briefly; its title also reads renamed.txt.
         await(() -> !device.hasObject(By.desc("编辑器菜单")));
-        longClickText("renamed.txt"); clickText("删除"); clickText("删除");
+        longClickText("renamed.txt"); clickText("删除"); clickText("确定");
         await(() -> {
             try (ZipFile archive = new ZipFile(zip)) { return archive.getEntry("renamed.txt") == null; }
             catch (IOException e) { return false; }

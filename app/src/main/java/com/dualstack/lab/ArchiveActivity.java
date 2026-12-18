@@ -358,11 +358,10 @@ public class ArchiveActivity extends LabActivity {
                             pickImport(item.path());
                         }
                         case 3 -> rename(item);
-                        case 4 -> MaterialDialogs.builder(this).setTitle("删除 " + item.name() + "？")
-                                .setMessage("将永久删除归档中的此项。")
-                                .setNegativeButton("取消", null).setPositiveButton("删除", (x, w) -> change(() -> {
+                        case 4 -> DeleteDialog.show(this, List.of(FileStore.archiveNode(displayedArchive,
+                                item.path(), item.directory(), item.size(), item.modified())), () -> change(() -> {
                                     ArchiveOps.rewrite(archive, item.path(), null, Collections.emptyMap()); return true;
-                                })).show();
+                                }));
                     }
                 }).show();
     }

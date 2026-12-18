@@ -10,6 +10,14 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Only the opaque session ID crosses the Activity boundary. */
 final class RemoteMount {
+    /** The UI needs the exact recovery path. Only the fixed advice belongs in exported logs. */
+    static final class UnfinishedUpload extends IOException {
+        final String advice;
+        private UnfinishedUpload(String message, String advice, Exception cause) {
+            super(message, cause);
+            this.advice = advice;
+        }
+    }
     private static final Map<String,RemoteMount> sessions=new ConcurrentHashMap<>();
     final RemoteStorage client;
     final String name,profileId,id=UUID.randomUUID().toString();
@@ -166,9 +174,13 @@ final class RemoteMount {
             boolean staged=false,backed=false,published=false;
             try {
                 uploadFile(store,source,stage);staged=true;
+                TransferLog.stage("备份远程目标");
                 client.renameFile(path,backup);backed=true;
+                TransferLog.stage("核对远程备份");
                 if(!expected.equals(identity(node(backup,false,overwrite.size))))throw new IOException("替换期间远程目标已变化");
+                TransferLog.stage("提交远程文件");
                 client.renameFile(stage,path);published=true;staged=false;
+                TransferLog.stage("清理远程备份");
                 client.deleteFile(backup);backed=false;return node(path,false,source.size);
             }catch(Exception failure){
                 // Cancellation belongs to the transfer, never to rollback. All clients
@@ -184,7 +196,9 @@ final class RemoteMount {
                     String message = published ? "新文件已发布，请核对远程目录" : "远程替换未完成，请核对远程目录";
                     if (backed) message += "\n原文件备份位置 " + String.join("/", backup);
                     if (leftover) message += "\n待清理的临时文件 " + String.join("/", stage);
-                    throw new IOException(message, failure);
+                    throw new UnfinishedUpload(message, backed
+                            ? "原文件备份仍在远程目录，请核对备份和目标文件。"
+                            : "远程目录仍有临时文件，请核对后清理。", failure);
                 }
                 throw failure;
             }
@@ -244,9 +258,10 @@ final class RemoteMount {
             client.deleteFile(markerPath);
             return node(path, true, 0);
         } catch (Exception failure) {
-            throw new IOException("目录上传未完成：" + display(uri(path)) + "\n本次已上传或确认 " + completed.files + " 个文件。"
+            throw new UnfinishedUpload("目录上传未完成：" + display(uri(path)) + "\n本次已上传或确认 " + completed.files + " 个文件。"
                     + (completed.last == null ? "" : "\n最后确认：" + completed.last) + "\n重新复制时可选择“继续未完成的上传”；若标记未建立，请选择合并目录。另存的目录可打开后再次复制原目录。\n"
-                    + Objects.toString(failure.getMessage(), "网络操作失败"), failure);
+                    + Objects.toString(failure.getMessage(), "网络操作失败"),
+                    "目录上传未完成，已上传或确认 " + completed.files + " 个文件，请检查远程目录。", failure);
         }
     }
     private void uploadChildren(FileStore store, FileStore.Node source, List<String> path, String marker,

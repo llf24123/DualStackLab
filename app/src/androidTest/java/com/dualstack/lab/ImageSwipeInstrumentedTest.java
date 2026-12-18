@@ -171,7 +171,7 @@ public class ImageSwipeInstrumentedTest {
         Intent intent = new Intent(context, MainActivity.class).setAction(Intent.ACTION_VIEW)
                 .setDataAndType(android.net.Uri.parse("content://" + ExternalFixtureProvider.AUTHORITY + "/image"), "image/png")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        scenario = ActivityScenario.launch(intent); await("provider.png", 1, 1, Color.RED);
+        scenario = ActivityScenario.launch(ExternalOpenActivity.document(context, intent)); await("provider.png", 1, 1, Color.RED);
     }
     private void launchMain(FileStore.Node parent) {
         preferences.edit().putString("left", parent.key()).putString("right", work.getPath()).putBoolean("showHidden", false).commit();

@@ -36,7 +36,7 @@ public class MainActivity extends LabActivity {
             });
         }
     };
-    private static volatile WeakReference<MainActivity> foreground = new WeakReference<>(null);
+    private boolean foreground;
     private static final int TREE = 100, ARTIFACT = 200, INSTALLED = 400, BACKUP = 401, SETTINGS = 402, SHIZUKU = 808;
     private FileStore store;
     private AppIcons appIcons;
@@ -44,7 +44,7 @@ public class MainActivity extends LabActivity {
     private DirectoryPlaces directoryPlaces;
     private FileBasket basket;
     private FileBasketBar basketBar;
-    private boolean preparingBasket;
+    private boolean preparingTransfer;
     private Pane left, right, active;
     private TextView title, subtitle, status;
     private LinearLayout actions, permission;
@@ -62,10 +62,12 @@ public class MainActivity extends LabActivity {
     private Dialog fileMenu;
     private long exitArmedAt;
     private int externalGeneration;
-    private String handledExternal;
+    private String handledExternal, externalStart;
+    private boolean externalWindow;
     private boolean showHidden, showArchiveHidden, comfortable;
     private boolean busy, resumed;
     private Runnable closeMutation;
+    private Runnable completedMutation;
     private OperationProgressView operationProgress;
     private Boolean selectionActions;
     private BrowserSession browser;
@@ -85,6 +87,13 @@ public class MainActivity extends LabActivity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        externalWindow = saved == null ? ExternalOpenActivity.isDocument(getIntent()) : saved.getBoolean("externalWindow");
+        if (saved == null && ExternalFiles.isRequest(getIntent()) && (!externalWindow || !isTaskRoot())) {
+            // Older explicit shortcuts may still address MainActivity directly.
+            if (!externalWindow) ExternalOpenActivity.open(this, getIntent());
+            finish();
+            return;
+        }
         browser = new androidx.lifecycle.ViewModelProvider(this).get(BrowserSession.class);
         if(saved!=null){pendingPaneGroup=saved.getString("pendingPaneGroup");if(saved.getStringArrayList("mounts")!=null)mounts.addAll(saved.getStringArrayList("mounts"));}
         if(saved!=null){usbImportId=saved.getString("usbImportId");usbImportTarget=saved.getString("usbImportTarget");}
@@ -171,9 +180,12 @@ public class MainActivity extends LabActivity {
             restorePaneState(saved, "leftPane", left); restorePaneState(saved, "rightPane", right);
             activate(saved.getBoolean("activeRight") ? right : left);
         }
-        if (saved != null) handledExternal = saved.getString("handledExternal");
-        if (saved == null || ExternalFiles.uri(getIntent()) != null) navigateIntent(getIntent());
-        if (saved == null) {
+        if (saved != null) {
+            handledExternal = saved.getString("handledExternal");
+            externalStart = saved.getString("externalStart");
+        }
+        if (saved == null || (externalWindow && handledExternal == null)) navigateIntent(getIntent());
+        if (saved == null && !externalWindow) {
             EditorDrafts.WORKER.execute(() -> EditorDrafts.prune(getApplicationContext(), 14L * 24 * 60 * 60 * 1000));
             Tasks.IO.execute(() -> {
                 SplitApks.cleanAbandonedWorkspaces(getCacheDir());
@@ -184,11 +196,20 @@ public class MainActivity extends LabActivity {
         }
     }
     @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent); setIntent(intent); externalGeneration++; handledExternal = null; navigateIntent(intent);
+        super.onNewIntent(intent);
+        if (ExternalFiles.isRequest(intent)) {
+            // Do not dispatch a document launch back to itself on a device that forces reuse.
+            if (ExternalOpenActivity.isDocument(intent)) return;
+            ExternalOpenActivity.open(this, intent);
+            return;
+        }
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) return;
+        externalGeneration++;
+        navigateIntent(intent);
     }
     private void navigateIntent(Intent intent) {
         if (intent == null) return;
-        String resultKey = intent.getStringExtra("searchResult");
+        String resultKey = intent.getAction() == null ? intent.getStringExtra("searchResult") : null;
         if (resultKey != null) {
             intent.removeExtra("searchResult");
             Pane target = active;
@@ -222,7 +243,9 @@ public class MainActivity extends LabActivity {
                             clearSearchMarks();
                             FileStore.Node file = received.node();
                             left.locate(FileStore.directory(received.directory(), file.root), file.key(), file.name, true);
+                            externalStart = locationKey(left.location);
                         } else {
+                            externalStart = locationKey(left.location);
                             status.setVisibility(View.GONE);
                             Tasks.toast(this, "来源未提供可访问的实际目录，直接打开原文件");
                             open(received.node(), true);
@@ -237,7 +260,7 @@ public class MainActivity extends LabActivity {
             });
             return;
         }
-        String path = intent.getStringExtra("navigatePath");
+        String path = intent.getAction() == null ? intent.getStringExtra("navigatePath") : null;
         if (path != null) { activate(left); left.navigate(FileStore.directory(new File(path), false)); }
     }
     private void restore(Pane pane, Bundle saved) {
@@ -277,6 +300,8 @@ public class MainActivity extends LabActivity {
         archiveParents.forEach(parents::putString); out.putBundle("archiveParents", parents);
         savePaneState(out, "leftPane", left); savePaneState(out, "rightPane", right);
         out.putString("handledExternal", handledExternal);
+        out.putBoolean("externalWindow", externalWindow);
+        out.putString("externalStart", externalStart);
     }
     private void savePaneState(Bundle out, String key, Pane pane) {
         out.putString(key + ".filter", pane.filter); out.putBoolean(key + ".regex", pane.regex); out.putInt(key + ".sort", pane.sort);
@@ -302,25 +327,35 @@ public class MainActivity extends LabActivity {
         pane.locatedName = saved.getString(key + ".locateName");
         pane.keepLocatedMark = pane.locatedKey != null;
         String restoredKey = saved.getString(pane.isLeft ? "left" : "right");
-        if (restoredKey != null) pane.positions.put(restoredKey, new int[]{saved.getInt(key + ".position"), saved.getInt(key + ".top")});
+        if (restoredKey != null) {
+            // Saved paths intentionally omit the Root prefix. A cached grant can restore
+            // the elevated view before the first listing callback gets a chance to migrate it.
+            int[] position = {saved.getInt(key + ".position"), saved.getInt(key + ".top")};
+            pane.positions.put(restoredKey, position);
+            if (pane.location != null && restoredKey.equals(locationKey(pane.location)))
+                pane.positions.put(pane.location.key(), position);
+        }
         pane.restoreHistory(saved.getStringArrayList(key + ".back"), saved.getStringArrayList(key + ".forward"));
     }
     private void restoreFilter(Pane pane) {
         String suffix = pane.isLeft ? "left" : "right";
+        pane.sort = getPreferences(0).getInt("sort-" + suffix, 0);
+        if (externalWindow) return;
         pane.filter = getPreferences(0).getString("filter-" + suffix, "");
         pane.regex = getPreferences(0).getBoolean("regex-" + suffix, false);
-        pane.sort = getPreferences(0).getInt("sort-" + suffix, 0);
     }
     private void persistFilter(Pane pane) {
+        if (externalWindow) return;
         String suffix = pane.isLeft ? "left" : "right";
         getPreferences(0).edit().putString("filter-" + suffix, pane.filter)
                 .putBoolean("regex-" + suffix, pane.regex).putInt("sort-" + suffix, pane.sort).apply();
     }
     @Override protected void onPause() {
         super.onPause();
-        if (foreground.get() == this) foreground = new WeakReference<>(null);
+        foreground = false;
         if (left != null) left.stopWatching(); if (right != null) right.stopWatching();
         exitArmedAt = 0;
+        if (externalWindow || left == null || right == null) return;
         getPreferences(0).edit().putString("left", locationKey(lastLocalDirectory(left)))
                 .putString("right", locationKey(lastLocalDirectory(right))).apply();
     }
@@ -341,11 +376,13 @@ public class MainActivity extends LabActivity {
     @Override protected void onStop(){unregisterReceiver(usbMounted);super.onStop();}
     @Override protected void onResume() {
         super.onResume();
+        if (isFinishing() || browser == null) return;
         basket.reload(); basketBar.refresh();
-        foreground = new WeakReference<>(this);
-        Tasks.Mutation persistedMutation = Tasks.activeMutation();
-        if (persistedMutation != null && persistedMutation.owner.get() != this) {
-            if (persistedMutation.finished) recoverMutation(persistedMutation);
+        foreground = true;
+        Tasks.Mutation persistedMutation = browser.pendingMutation;
+        if (persistedMutation != null) {
+            persistedMutation.owner = new WeakReference<>(this);
+            if (persistedMutation.finished) deliverMutation(persistedMutation);
             else {
                 busy = true; header();
                 if (persistedMutation.showProgress && closeMutation == null)
@@ -778,6 +815,8 @@ public class MainActivity extends LabActivity {
                 new MenuSurfaces.Command("比较另一窗口", R.drawable.ic_search, this::comparePanes),
                 new MenuSurfaces.Command("目录占用排行", R.drawable.ic_sort, () -> analyzeStorage(false)),
                 new MenuSurfaces.Command("重复文件查找", R.drawable.ic_search, () -> analyzeStorage(true))));
+        organizing.add(new MenuSurfaces.Command("传输日志", R.drawable.ic_transfer_log,
+                () -> TransferLogActivity.open(this, "")));
         if (RemoteMount.owns(active.location.uri)) {
             organizing.add(new MenuSurfaces.Command("断开网络目录", R.drawable.ic_exit,
                     () -> disconnectMount(active.location.uri.getAuthority())));
@@ -877,7 +916,7 @@ public class MainActivity extends LabActivity {
         MaterialDialogs.builder(this).setTitle("排序方式").setSingleChoiceItems(new String[]{"名称", "时间", "大小"},
                 active.sort, (dialog, sort) -> {
                     active.sort = sort;
-                    getPreferences(0).edit().putInt("sort-" + (active.isLeft ? "left" : "right"), sort).apply();
+                    persistFilter(active);
                     active.apply();
                     dialog.dismiss();
                 }).show();
@@ -1018,10 +1057,20 @@ public class MainActivity extends LabActivity {
         if (fileMenu != null) fileMenu.dismiss();
         super.onDestroy();
     }
-    private void recoverMutation(Tasks.Mutation mutation) {
-        if (!Tasks.clearMutation(mutation)) return;
+    private void deliverMutation(Tasks.Mutation mutation) {
+        if (!foreground || isDestroyed() || isFinishing() || browser.pendingMutation != mutation) return;
+        Tasks.clearMutation(mutation);
+        browser.pendingMutation = null;
         if (closeMutation != null) closeMutation.run();
         busy = false;
+        header();
+        Runnable completion = completedMutation;
+        completedMutation = null;
+        if (completion != null) {
+            completion.run();
+            return;
+        }
+        // After rotation only the session survives. Rebuild feedback with the new window's views.
         if (mutation.error == null && mutation.transfer != null && mutation.result instanceof List<?> outputs) {
             refreshTransferDirectories(mutation.transfer, outputs);
             Tasks.toast(this, "后台操作已完成，目录已刷新");
@@ -1033,7 +1082,7 @@ public class MainActivity extends LabActivity {
             Tasks.Transfer transfer = mutation.transfer;
             left.reload(); right.reload(); actionBar();
             transferFailure(mutation.error, transfer.sources(), transfer.basket() ? null : transfer.sourceLeft() ? left : right,
-                    transfer.targetLeft() ? left : right, transfer.destination(), transfer.move());
+                    transfer.targetLeft() ? left : right, transfer.destination(), transfer.move(), mutation.progress.logId);
             return;
         }
         left.resetSelection(); right.resetSelection(); left.reload(); right.reload(); actionBar();
@@ -1146,87 +1195,75 @@ public class MainActivity extends LabActivity {
         FileStore.Node node = nodes.get(0);
         boolean single = nodes.size() == 1, files = nodes.stream().noneMatch(n -> n.directory);
         Pane target = source == left ? right : left;
-        List<FileStore.Node> compareNodes = nodes.size() == 2 ? nodes : single && target.chosen().size() == 1
-                ? List.of(node, target.chosen().get(0)) : List.of();
+        boolean remote = RemoteMount.isRemote(node);
+        boolean allArchives = nodes.stream().allMatch(ArchiveFormats::extractable);
+        List<FileMenuOrder.Action> actions = FileMenuOrder.visible(this, single, allArchives);
         Dialog dialog = GlassWindow.dialog(this); fileMenu = dialog;
         LinearLayout body = Ui.column(this); body.setPadding(0, dp(4), 0, dp(12));
         Runnable clear = () -> { source.resetSelection(); source.selectionChanged(); };
         body.addView(MenuSurfaces.heading(this, single ? node.name : "已选择 " + nodes.size() + " 项",
                 "文件操作 · " + (source == left ? "左窗口" : "右窗口"), "关闭文件操作", () -> { clear.run(); dialog.dismiss(); }));
-        String[] labels = {"复制", "移动", "删除", single ? "重命名" : "批量重命名", "工具", "压缩", "解压", "属性", "分享", "打开方式…", "添加书签", "文件对比", "加入文件篮"};
-        int[] icons = {R.drawable.ic_copy, R.drawable.ic_cut, R.drawable.ic_trash, R.drawable.ic_edit,
-                R.drawable.ic_tools, R.drawable.ic_download, R.drawable.ic_archive, R.drawable.ic_info,
-                R.drawable.ic_share, R.drawable.ic_check, R.drawable.ic_bookmark, R.drawable.ic_swap, R.drawable.ic_copy};
-        // Archives keep both choices: packing the archive itself is as valid as unpacking it.
-        boolean extraction = nodes.stream().allMatch(n -> n.container != null)
-                || nodes.stream().allMatch(MainActivity::isExtractableArchive);
-        if (!single && nodes.stream().allMatch(MainActivity::isExtractableArchive)) labels[6] = "批量解压";
-        boolean[] enabled = {!busy, !busy, !busy, !busy, single, !busy, extraction && !busy, true, files,
-                single && !node.directory, single, compareNodes.size() == 2 && compareNodes.get(0).directory == compareNodes.get(1).directory, true};
-        if(RemoteMount.isRemote(node)){
-            for(int index:new int[]{1,2,3,5,10,12})enabled[index]=false;
-            enabled[3]=single&&!busy&&!node.directory&&RemoteMount.owns(node.uri);
-        }
-        Runnable[] run = {() -> transfer(nodes, source, target, false), () -> transfer(nodes, source, target, true),
-                this::deleteSelection, () -> { if (single) rename(node); else BatchRename.show(this, store, source.location, nodes,
-                        plan -> mutate(() -> BatchRename.execute(store, plan), done -> {
-                            source.resetSelection(); source.reload(); target.reload(); actionBar(); Tasks.toast(this, "已重命名 " + done.size() + " 项");
-                        })); }, () -> fileTools(node), () -> compress(nodes),
-                () -> extractDialog(nodes), () -> properties(List.copyOf(nodes)), () -> shareFiles(nodes), () -> openWith(node),
-                () -> { directoryPlaces.bookmark(DirectoryPlaces.Entry.from(node, source.location)); Tasks.toast(this, "已添加书签"); },
-                () -> FileCompareActivity.choose(this, compareNodes.get(0), compareNodes.get(1)),
-                () -> {
-                    int added = basket.add(source.location, nodes); basketBar.refresh();
-                    Tasks.toast(this, added == 0 ? "所选项目已在文件篮中" : "已加入文件篮 · " + added + " 项");
-                }};
-        List<Integer> menuOrder = FileMenuOrder.load(this);
-        for (int row = 0; row < (labels.length + 1) / 2; row++) {
+        for (int row = 0; row < actions.size(); row += 2) {
             LinearLayout line = Ui.row(this);
-            for (int column = 0; column < 2; column++) {
-                int position = row * 2 + column;
-                if (position >= labels.length) { line.addView(new View(this), new LinearLayout.LayoutParams(0, dp(58), 1)); continue; }
-                int index = menuOrder.get(position);
-                String detail = index < 2 ? (source == left ? "到右窗口" : "到左窗口") : "";
-                LinearLayout cell = MenuSurfaces.action(this, icons[index], labels[index], detail, enabled[index], index == 2);
-                cell.setContentDescription("文件操作 " + labels[index]); cell.setFocusable(enabled[index]);
-                cell.setOnClickListener(v -> {
-                    dialog.dismiss(); run[index].run();
-                    if (index >= 4) clear.run();
-                });
-                if (index < 2) cell.setOnLongClickListener(v -> {
-                    dialog.dismiss(); transferWithinPane(nodes, source, index == 1); return true;
+            int columns = Math.min(2, actions.size() - row);
+            for (int column = 0; column < columns; column++) {
+                FileMenuOrder.Action action = actions.get(row + column);
+                boolean enabled = switch (action) {
+                    case COPY, EXTRACT -> !busy;
+                    case MOVE, DELETE, COMPRESS -> !busy && !remote;
+                    case RENAME -> !busy && (!remote || (!node.directory && RemoteMount.owns(node.uri)));
+                    case TOOLS -> single;
+                    case PROPERTIES -> true;
+                    case SHARE -> files;
+                    case OPEN_WITH -> single && !node.directory;
+                    case BOOKMARK -> single && !remote;
+                    case BASKET -> !remote;
+                };
+                String label = switch (action) {
+                    case EXTRACT -> single ? action.label : "批量解压";
+                    case OPEN_WITH -> action.label + "…";
+                    default -> action.label;
+                };
+                String detail = switch (action) {
+                    case COPY, MOVE -> source == left ? "到右窗口" : "到左窗口";
+                    default -> "";
+                };
+                LinearLayout cell = MenuSurfaces.action(this, action.icon, label, detail, enabled, action == FileMenuOrder.Action.DELETE);
+                cell.setContentDescription("文件操作 " + label);
+                if (enabled) cell.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    switch (action) {
+                        case COPY -> { transfer(nodes, source, target, false); return; }
+                        case MOVE -> { transfer(nodes, source, target, true); return; }
+                        case DELETE -> { deleteSelection(source, nodes); return; }
+                        case RENAME -> { rename(node); return; }
+                        case TOOLS -> fileTools(node);
+                        case COMPRESS -> compress(nodes);
+                        case EXTRACT -> extractDialog(nodes);
+                        case PROPERTIES -> properties(List.copyOf(nodes));
+                        case SHARE -> shareFiles(nodes);
+                        case OPEN_WITH -> openWith(node);
+                        case BOOKMARK -> {
+                            directoryPlaces.bookmark(DirectoryPlaces.Entry.from(node, source.location));
+                            Tasks.toast(this, "已添加书签");
+                        }
+                        case BASKET -> {
+                            int added = basket.add(source.location, nodes);
+                            basketBar.refresh();
+                            Tasks.toast(this, added == 0 ? "所选项目已在文件篮中" : "已加入文件篮 · " + added + " 项");
+                        }
+                    }
+                    clear.run();
                 });
                 LinearLayout.LayoutParams cellParams = new LinearLayout.LayoutParams(0, -2, 1);
-                cellParams.setMargins(dp(column == 0 ? 12 : 4), dp(4), dp(column == 0 ? 4 : 12), dp(4));
+                cellParams.setMargins(dp(column == 0 ? 12 : 4), dp(4), dp(column == columns - 1 ? 12 : 4), dp(4));
                 line.addView(cell, cellParams);
             }
             body.addView(line);
         }
-        LinearLayout destination = Ui.row(this); destination.setPadding(dp(12), dp(6), dp(12), 0);
-        for (int i = 0; i < 2; i++) {
-            final boolean move = i == 1;
-            TextView choose = Ui.text(this, move ? "移动到指定目录…" : "复制到指定目录…", 13, Ui.ACCENT);
-            choose.setGravity(Gravity.CENTER); choose.setMinHeight(dp(48)); choose.setPadding(dp(8), dp(6), dp(8), dp(6));
-            choose.setBackground(MenuSurfaces.surface(this, Ui.SURFACE, 12)); choose.setEnabled(!busy); choose.setFocusable(!busy);
-            choose.setOnClickListener(v -> { dialog.dismiss(); transferWithinPane(nodes, source, move); });
-            destination.addView(choose, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        body.addView(destination);
         ScrollView scroll = MenuSurfaces.scroll(this, body, "文件操作列表");
         dialog.setContentView(scroll); dialog.setOnCancelListener(d -> clear.run());
         dialog.setOnDismissListener(d -> { if (fileMenu == dialog) fileMenu = null; }); MenuSurfaces.show(this, dialog,scroll);
-    }
-    private void transferWithinPane(List<FileStore.Node> nodes, Pane source, boolean move) {
-        EditText path = Ui.input(this, "目标目录完整路径"); path.setText(source.location.file != null ? source.location.path() : "");
-        AlertDialog dialog = MaterialDialogs.builder(this).setTitle(move ? "单窗口移动" : "单窗口复制").setView(path)
-                .setNegativeButton("取消", null).setPositiveButton(move ? "移动" : "复制", null).create();
-        dialog.setOnShowListener(d -> dialog.getButton(-1).setOnClickListener(v -> {
-            File target = new File(path.getText().toString().trim());
-            if (!target.isAbsolute()) { path.setError("请输入绝对路径"); return; }
-            FileStore.Node destination = FileStore.directory(target, source.location.root);
-            dialog.dismiss();
-            transfer(nodes, source, source == left ? right : left, destination, move);
-        })); dialog.show();
     }
     private void fileTools(FileStore.Node node) {
         String[] items = node.directory ? new String[]{"打开目录", "统计大小", "属性"} : new String[]{"打开", "执行 .sh / ELF", "SHA-256", "属性"};
@@ -1298,18 +1335,15 @@ public class MainActivity extends LabActivity {
                     applyFileAttributes(pending, change, childFiles, childDirectories, changed));
         }, true);
     }
-    private void deleteSelection() {
-        Pane pane = active; List<FileStore.Node> nodes = pane.chosen();
+    private void deleteSelection(Pane pane, List<FileStore.Node> nodes) {
         if (nodes.isEmpty()) return;
-        MaterialDialogs.builder(this).setTitle("删除 " + nodes.size() + " 项？")
-                .setMessage("将永久删除所选文件及目录。").setNegativeButton("取消", null)
-                .setPositiveButton("删除", (d, w) -> mutate(() -> {
-                    try { store.deleteAll(nodes); return nodes.size(); }
-                    finally { runOnUiThread(() -> {
-                        if (isDestroyed() || isFinishing()) return;
-                        pane.selected.clear(); browser.clearSnapshots(); left.reload(); right.reload(); actionBar();
-                    }); }
-                }, n -> Tasks.toast(this, "已删除 " + n + " 项"))).show();
+        DeleteDialog.show(this, nodes, () -> mutate(() -> {
+            try { store.deleteAll(nodes); return nodes.size(); }
+            finally { runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                pane.selected.clear(); browser.clearSnapshots(); left.reload(); right.reload(); actionBar();
+            }); }
+        }, n -> Tasks.toast(this, "已删除 " + n + " 项")));
     }
     private void transfer(Pane source, Pane target, boolean move) {
         transfer(source.chosen(), source, target, move);
@@ -1318,90 +1352,90 @@ public class MainActivity extends LabActivity {
         transfer(nodes, source, target, target.location, move);
     }
     private void transfer(List<FileStore.Node> nodes, Pane source, Pane target, FileStore.Node destination, boolean move) {
-        if(move&&(RemoteMount.isRemote(destination)||nodes.stream().anyMatch(RemoteMount::isRemote))){Tasks.toast(this,"远程传输请选择复制，核对后可在网络存储中移除原文件");return;}
         if (nodes.isEmpty()) { Tasks.toast(this, "先长按选择文件"); return; }
-        if (move && source.location.key().equals(destination.key())) {
+        if (move && (RemoteMount.isRemote(destination) || nodes.stream().anyMatch(RemoteMount::isRemote))) {
+            Tasks.toast(this, "远程传输请选择复制，核对后可在网络存储中移除原文件"); return;
+        }
+        if (move && source != null && sameListingLocation(source.location, destination)) {
             Tasks.toast(this, "来源与目标目录相同"); return;
         }
-        FileStore.Node origin = source.location;
-        List<FileStore.Node> submitted = List.copyOf(nodes);
-        Tasks.run(this, Tasks.BROWSE, () -> preflight(submitted, destination), result -> {
-                    if (!sameListingLocation(source.location, origin)) {
-                        Tasks.toast(this, "来源目录已切换，请重新操作"); return;
-                    }
-                    startTransfer(result, submitted, source, target, destination, move);
-                }, error -> {
-                    if(AccessDiagnostics.denied(error))AccessDiagnostics.show(this,store,nodes.get(0),destination,error,move);
-                    else Tasks.showError(this,error);
-                });
+        if (!beginTransfer()) return;
+        prepareTransfer(List.copyOf(nodes), source, target, destination, move, false);
     }
-    private TransferPreflight preflight(List<FileStore.Node> nodes, FileStore.Node destination) throws IOException {
-        Set<String> existing = AccessDiagnostics.at("读取目标目录",()->store.transferNames(destination,nodes)), incoming = new HashSet<>();
-        List<String> conflicts = new ArrayList<>();
-        for (FileStore.Node node : nodes) if (existing.contains(node.name) || !incoming.add(node.name)) conflicts.add(node.name);
-        return new TransferPreflight(existing, conflicts);
+
+    private boolean beginTransfer() {
+        if (busy || preparingTransfer || Tasks.activeMutation() != null) {
+            Tasks.toast(this, "请等待当前操作完成");
+            return false;
+        }
+        preparingTransfer = true;
+        return true;
     }
-    private void startTransfer(TransferPreflight result, List<FileStore.Node> nodes, Pane source, Pane target, FileStore.Node destination, boolean move) {
-        FileStore.Node origin = source == null ? null : source.location;
-        if (result.conflicts().isEmpty()) executeTransfer(nodes, source, target, destination, move, result.names(), FileStore.ConflictPolicy.KEEP_BOTH);
-        else TransferPlan.resolve(this, store, nodes, destination, move, plan -> {
-            if (source != null && !sameListingLocation(source.location, origin)) {
-                Tasks.toast(this, "来源目录已切换，请重新操作"); return;
-            }
-            if (source == null) {
-                Set<String> seen = new HashSet<>();
-                for (var item : plan.items) if (!seen.add(item.source().key())) {
-                    Tasks.showError(this, new IOException("文件篮有重复的合并来源，请移出文件夹或其已单独加入的子项：" + item.source().path()));
-                    return;
-                }
-            }
-            executeTransferPlan(plan, nodes, source, target, destination, move);
-        });
-    }
+
     private void pasteBasket() {
         Pane target = active;
-        if (busy || preparingBasket || target.location == null || basket.size() == 0) return;
-        FileStore.Node destination = target.location;
-        var refs = basket.items();
-        preparingBasket = true;
-        record Paste(List<FileStore.Node> nodes, TransferPreflight result) {}
-        Tasks.run(this, Tasks.BROWSE, () -> {
-            var nodes = FileBasket.resolve(store, refs);
-            return new Paste(nodes, preflight(nodes, destination));
-        }, paste -> {
-            preparingBasket = false;
-            if (target.location.key().equals(destination.key())) startTransfer(paste.result(), paste.nodes(), null, target, destination, false);
-            else Tasks.toast(this, "目标目录已切换，请重新粘贴");
-        }, error -> { preparingBasket = false; Tasks.showError(this, error); });
+        if (target.location == null || basket.size() == 0 || !beginTransfer()) return;
+        prepareTransfer(List.of(), null, target, target.location, false, true);
     }
+
+    private void prepareTransfer(List<FileStore.Node> submitted, Pane source, Pane target,
+                                 FileStore.Node destination, boolean move, boolean resolveBasket) {
+        FileStore.Node origin = source == null ? null : source.location;
+        FileStore.Node targetAtStart = target.location;
+        var refs = resolveBasket ? basket.items() : List.<FileBasket.Ref>of();
+        record Prepared(List<FileStore.Node> nodes, TransferPreflight preflight) {}
+        Tasks.run(this, Tasks.BROWSE, () -> {
+            var nodes = resolveBasket ? FileBasket.resolve(store, refs) : submitted;
+            Set<String> existing = AccessDiagnostics.at("读取目标目录", () -> store.transferNames(destination, nodes));
+            Set<String> incoming = new HashSet<>();
+            List<String> conflicts = new ArrayList<>();
+            for (FileStore.Node node : nodes)
+                if (existing.contains(node.name) || !incoming.add(node.name)) conflicts.add(node.name);
+            return new Prepared(nodes, new TransferPreflight(existing, conflicts));
+        }, prepared -> {
+            if (!stillAtTransferLocations(source, origin, target, targetAtStart)) return;
+            List<FileStore.Node> nodes = prepared.nodes();
+            java.util.function.Consumer<TransferPlan> ready = plan -> {
+                preparingTransfer = false;
+                if (stillAtTransferLocations(source, origin, target, targetAtStart))
+                    executeTransferPlan(plan, nodes, source, target, destination, move);
+            };
+            if (prepared.preflight().conflicts().isEmpty()) {
+                ready.accept(TransferPlan.batch(nodes, destination, FileStore.ConflictPolicy.KEEP_BOTH, prepared.preflight().names()));
+            } else {
+                TransferPlan.resolve(this, store, nodes, destination, move, ready,
+                        error -> preparationFailed(nodes, source, target, destination, move, "处理同名冲突", error),
+                        () -> preparingTransfer = false);
+            }
+        }, error -> preparationFailed(submitted, source, target, destination, move,
+                resolveBasket ? "读取文件篮与目标目录" : "读取目标目录", error));
+    }
+
+    private boolean stillAtTransferLocations(Pane source, FileStore.Node origin, Pane target, FileStore.Node targetAtStart) {
+        if ((source == null || sameListingLocation(source.location, origin)) && sameListingLocation(target.location, targetAtStart))
+            return true;
+        preparingTransfer = false;
+        Tasks.toast(this, "来源或目标目录已切换，请重新操作");
+        return false;
+    }
+
+    private void preparationFailed(List<FileStore.Node> nodes, Pane source, Pane target, FileStore.Node destination,
+                                   boolean move, String stage, Exception error) {
+        preparingTransfer = false;
+        String log = TransferLog.failedBeforeStart(this, move, nodes.isEmpty() ? null : nodes.get(0), destination, stage, error);
+        transferFailure(error, nodes, source, target, destination, move, log);
+    }
+
     private void executeTransferPlan(TransferPlan plan, List<FileStore.Node> nodes, Pane source, Pane target,
                                      FileStore.Node destination, boolean move) {
-        var transfer = new Tasks.Transfer(nodes, source == null ? null : source.location, destination, source == left, target.isLeft, move, source == null);
+        var transfer = new Tasks.Transfer(nodes, source == null ? null : source.location, destination,
+                source == left, target.isLeft, move, source == null);
         mutate(() -> store.executePlan(plan, move), outputs -> {
             refreshTransferDirectories(transfer, outputs);
-            Tasks.toast(this, (move ? "移动" : "复制") + "完成 · " + outputs.size() + " 项" + (plan.skipped.isEmpty() ? "" : " · 跳过 " + plan.skipped.size() + " 项")
+            Tasks.toast(this, (move ? "移动" : "复制") + "完成 · " + outputs.size() + " 项"
+                    + (plan.skipped.isEmpty() ? "" : " · 跳过 " + plan.skipped.size() + " 项")
                     + retainedDirectoriesMessage(plan.retainedEmptyDirectories + plan.retainedSourceDirectories));
-        }, true, error -> transferFailure(error, nodes, source, target, destination, move),
-                transfer);
-    }
-    private void executeTransfer(List<FileStore.Node> nodes, Pane source, Pane target, FileStore.Node destination,
-                                 boolean move, Set<String> existing, FileStore.ConflictPolicy conflicts) {
-        executeTransfer(nodes, source, target, destination, move, existing, conflicts, null);
-    }
-    private void executeTransfer(List<FileStore.Node> nodes, Pane source, Pane target, FileStore.Node destination,
-                                 boolean move, Set<String> existing, FileStore.ConflictPolicy conflicts,
-                                 FileStore.ArchiveMoveRecovery recovery) {
-        int[] retained = {0};
-        var transfer = new Tasks.Transfer(nodes, source == null ? null : source.location, destination, source == left, target.isLeft, move, source == null);
-        mutate(() -> recovery == null ? store.copyAll(nodes, destination, move, conflicts, new HashSet<>(existing), node -> retained[0]++)
-                        : store.resumeArchiveMove(recovery),
-                outputs -> {
-                    refreshTransferDirectories(transfer, outputs);
-                    int skipped = nodes.size() - outputs.size();
-                    Tasks.toast(this, (move ? "移动" : "复制") + "完成 · " + outputs.size() + " 项"
-                            + (skipped == 0 ? "" : " · 跳过 " + skipped + " 项") + retainedDirectoriesMessage(retained[0]));
-                }, true, error -> transferFailure(error, nodes, source, target, destination, move),
-                transfer);
+        }, true, error -> transferFailure(error, nodes, source, target, destination, move, plan.previousLog), transfer);
     }
 
     private void refreshTransferDirectories(Tasks.Transfer transfer, List<?> results) {
@@ -1436,7 +1470,7 @@ public class MainActivity extends LabActivity {
     private void markTransferChange(FileStore.Node item, FileStore.Node parent, Map<String, FileStore.Node> changed,
                                     Map<String, FileStore.Node> subtrees) {
         if (parent != null) changed.putIfAbsent(parent.key(), parent);
-        if (item.directory || isArchive(item.name)) subtrees.putIfAbsent(item.key(), item);
+        if (item.directory || ArchiveFormats.isArchiveName(item.name)) subtrees.putIfAbsent(item.key(), item);
         if (item.container != null) {
             FileStore.Node archive = outerListingNode(item);
             subtrees.putIfAbsent(archive.key(), archive);
@@ -1494,46 +1528,56 @@ public class MainActivity extends LabActivity {
         return count == 0 ? "" : " · 已保留 " + count + " 个来源目录";
     }
     private void transferFailure(Exception error, List<FileStore.Node> nodes, Pane source, Pane target,
-                                 FileStore.Node destination, boolean move) {
-        if (error instanceof TransferPlan.Incomplete incomplete) {
-            if (source != null) source.reload();
-            target.reload();
-            var dialog=MaterialDialogs.builder(this).setTitle("传输未完成").setMessage(incomplete.getMessage())
-                    .setNegativeButton("关闭", null).setPositiveButton("重试未完成项", (d, w) ->
-                            executeTransferPlan(incomplete.plan, nodes, source, target, destination, move));
-            if(AccessDiagnostics.denied(error)&&!incomplete.plan.items.isEmpty()){
-                var item=incomplete.plan.items.get(0);
-                dialog.setNeutralButton("权限诊断",(d,w)->AccessDiagnostics.show(this,store,item.source(),item.parent(),error,move));
-            }
-            dialog.show();
-        } else if (error instanceof Tasks.CancelledException) {
+                                 FileStore.Node destination, boolean move, String logId) {
+        if (error instanceof Tasks.CancelledException) {
             Tasks.toast(this, "已取消，已完成的项目保留");
-        } else if (error instanceof Tasks.PartialTransferException partial && !partial.remaining.isEmpty()) {
-            Set<String> remainingKeys = new HashSet<>();
-            for (FileStore.Node node : partial.remaining) remainingKeys.add(node.key());
-            if (source != null) for (FileStore.Node node : nodes) if (!remainingKeys.contains(node.key())) source.selected.remove(node.key());
-            if (target.location.key().equals(destination.key())) {
-                ResultHighlight highlight = move ? ResultHighlight.MOVE : ResultHighlight.STANDARD;
-                for (FileStore.Node output : partial.published) target.resultHighlights.put(output.key(), highlight);
-                target.reload();
+            return;
+        }
+        Runnable retry = null;
+        FileStore.Node failed = nodes.isEmpty() ? null : nodes.get(0);
+        List<FileStore.Node> published = List.of();
+        if (error instanceof TransferPlan.Incomplete incomplete) {
+            TransferPlan plan = incomplete.plan;
+            published = List.copyOf(plan.published.values());
+            for (var item : plan.items) if (!plan.settled.contains(item.source().key())) {
+                failed = item.source(); break;
             }
-            if (source != null && source != target) {
-                if (move) source.reload(); else source.selectionChanged();
-            } else if (source != null && !move) source.selectionChanged();
-            var dialog=MaterialDialogs.builder(this).setTitle("传输未完成")
-                    .setMessage(partial.getMessage())
-                    .setNegativeButton("关闭", null)
-                    .setPositiveButton("重试未完成项", (d, w) -> {
-                        if (partial.archiveMove != null)
-                            executeTransfer(partial.remaining, source, target, destination, true, Set.of(),
-                                    FileStore.ConflictPolicy.KEEP_BOTH, partial.archiveMove);
-                        else transfer(partial.remaining, source, target, destination, move);
-                    });
-            if(AccessDiagnostics.denied(error))dialog.setNeutralButton("权限诊断",(d,w)->
-                    AccessDiagnostics.show(this,store,partial.remaining.get(0),destination,error,move));
-            dialog.show();
-        } else if (AccessDiagnostics.denied(error) && !nodes.isEmpty()) AccessDiagnostics.show(this,store,nodes.get(0),destination,error,move);
-        else Tasks.showError(this, error);
+            if (source != null) source.finishSelection(nodes.stream().filter(n -> plan.settled.contains(n.key())).toList());
+            retry = () -> executeTransferPlan(plan, nodes, source, target, destination, move);
+        } else if (error instanceof Tasks.PartialTransferException partial && !partial.remaining.isEmpty()) {
+            failed = partial.remaining.get(0);
+            published = partial.published;
+            Set<String> remaining = new HashSet<>();
+            for (var node : partial.remaining) remaining.add(node.key());
+            if (source != null) source.finishSelection(nodes.stream().filter(n -> !remaining.contains(n.key())).toList());
+            retry = () -> {
+                if (partial.archiveMove != null) {
+                    var plan = TransferPlan.batch(partial.remaining, destination, FileStore.ConflictPolicy.KEEP_BOTH, null);
+                    plan.archiveMove = partial.archiveMove;
+                    plan.previousLog = logId;
+                    executeTransferPlan(plan, partial.remaining, source, target, destination, true);
+                } else transfer(partial.remaining, source, target, destination, move);
+            };
+        }
+        if (!published.isEmpty()) {
+            for (var output : published) addResultHighlight(output, move ? ResultHighlight.MOVE : ResultHighlight.STANDARD);
+            if (source != null) source.selectionChanged();
+        }
+        var recovery = SafRecovery.findRecovery(error);
+        if (recovery != null && SafRecovery.enabled(this)) { SafRecovery.showRecovery(this, recovery, logId); return; }
+        var dialog = MaterialDialogs.builder(this).setTitle(retry != null ? "传输未完成" : move ? "移动失败" : "复制失败")
+                .setMessage(Objects.toString(error.getMessage(), error.getClass().getSimpleName()))
+                .setNegativeButton("关闭", null);
+        if (retry != null) {
+            Runnable again = retry;
+            dialog.setPositiveButton("重试未完成项", (d,w) -> again.run());
+        }
+        if (failed != null && AccessDiagnostics.denied(error)) {
+            var selected = failed;
+            dialog.setNeutralButton("权限诊断", (d,w) -> AccessDiagnostics.show(this, store, selected, destination, error, move));
+        }
+        TransferLogActivity.addLink(this, dialog, logId);
+        dialog.show();
     }
     private <T> void mutate(Tasks.Job<T> job, Tasks.Done<T> done) {
         mutate(job, done, true);
@@ -1546,43 +1590,42 @@ public class MainActivity extends LabActivity {
     }
     private <T> void mutate(Tasks.Job<T> job, Tasks.Done<T> done, boolean showProgress,
                             Tasks.Done<Exception> customFailure, Tasks.Transfer transfer) {
+        if (browser.pendingMutation != null) { Tasks.toast(this, "请等待当前操作完成"); return; }
         Tasks.Mutation mutation = Tasks.beginMutation(this);
         if (mutation == null) { Tasks.toast(this, "请等待当前操作完成"); return; }
+        browser.pendingMutation = mutation;
         busy = true; header();
         mutation.transfer = transfer;
         mutation.showProgress = showProgress;
         Tasks.Progress progress = mutation.progress;
-        Runnable close = showProgress ? showMutationProgress(progress) : () -> closeMutation = null;
-        closeMutation = close;
-        Tasks.run(this, Tasks.FILES, () -> {
-            try { T result = progress.run(() -> {
-                if (transfer != null) Tasks.Progress.plan(transfer.sources(), transfer.move() ? "移动文件" : "复制文件");
-                return job.run();
-            }); Tasks.finishMutation(mutation, result, null); return result; }
-            catch (Exception error) { Tasks.finishMutation(mutation, null, error); throw error; }
-            finally {
-                runOnUiThread(() -> {
-                    MainActivity resumedActivity = foreground.get();
-                    if (resumedActivity != null && resumedActivity != MainActivity.this)
-                        resumedActivity.recoverMutation(mutation);
-                    busy = false;
-                    if (isDestroyed() || isFinishing()) return;
-                    if (transfer == null) browser.clearSnapshots();
-                    header();
-                });
+        if (showProgress) closeMutation = showMutationProgress(progress);
+        // Keep callbacks on this Activity only. The session never retains old views.
+        completedMutation = () -> {
+            Exception error = mutation.error;
+            if (error == null) {
+                if (transfer == null) browser.clearSnapshots();
+                @SuppressWarnings("unchecked") T value = (T) mutation.result;
+                done.accept(value);
+                return;
             }
-        }, value -> { if (Tasks.clearMutation(mutation)) { close.run(); done.accept(value); } }, error -> {
-            if (!Tasks.clearMutation(mutation)) return;
-            close.run();
             browser.clearSnapshots(); left.reload(); right.reload(); actionBar();
             if (error instanceof Tasks.CancelledException) {
                 Tasks.toast(this, "已取消，已完成的项目保留");
             } else if (customFailure != null) customFailure.accept(error);
             else Tasks.showError(this, error);
+        };
+        Tasks.FILES.execute(() -> {
+            try { Tasks.finishMutation(mutation, progress.run(job), null); }
+            catch (Exception error) { Tasks.finishMutation(mutation, null, error); }
+            runOnUiThread(() -> {
+                Tasks.clearMutation(mutation);
+                MainActivity recipient = mutation.owner.get();
+                if (recipient != null) recipient.deliverMutation(mutation);
+            });
         });
     }
     private Runnable showMutationProgress(Tasks.Progress progress) {
-        operationProgress.bind(progress);
+        operationProgress.bind(progress, () -> Tasks.CONTROL.execute(progress::abortActive));
         return () -> {
             operationProgress.clear();
             closeMutation = null;
@@ -1590,70 +1633,22 @@ public class MainActivity extends LabActivity {
     }
     private void compress(List<FileStore.Node> nodes) {
         Pane pane = active, opposite = other();
-        LinearLayout body = Ui.column(this); body.setPadding(dp(16), dp(4), dp(16), dp(8));
-        String baseName = nodes.size() == 1 || pane.location == null
-                ? nodes.get(0).name : pane.location.name;
-        if (baseName.isBlank() || baseName.equals("/")) baseName = nodes.get(0).name;
-        EditText name = Ui.input(this, "归档名称");
-        name.setText(getString(R.string.archive_default_name, baseName, ".zip")); name.setContentDescription("压缩文件名称");
-        Spinner formats = new Spinner(this); formats.setContentDescription("压缩格式");
-        formats.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, Arrays.stream(ArchiveFormats.PACK_FORMATS).map(s->s.toUpperCase(Locale.ROOT)).toArray(String[]::new)));
-        Spinner levels = new Spinner(this); levels.setContentDescription("压缩级别");
-        levels.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"仅打包", "快速压缩", "标准压缩", "最高压缩"})); levels.setSelection(2);
-        CheckBox otherPane = new CheckBox(this); otherPane.setText("压缩到另一窗口路径"); otherPane.setMinHeight(dp(48));
-        CheckBox removeSources=new CheckBox(this);removeSources.setText("校验压缩包成功后删除源文件");removeSources.setMinHeight(dp(48));
-        EditText split=Ui.input(this,"ZIP 分卷大小（MiB，留空不分卷）");split.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);split.setContentDescription("ZIP 分卷大小");
-        EditText password = Ui.input(this, "压缩密码（留空不加密）"); password.setContentDescription("压缩密码");
-        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        TextView note = Ui.text(this, "ZIP 密码使用 AES-256 加密", 12, Ui.MUTED);
-        body.addView(name);
-        LinearLayout options = Ui.row(this); options.addView(formats,new LinearLayout.LayoutParams(0,dp(48),1)); options.addView(levels,new LinearLayout.LayoutParams(0,dp(48),1));
-        body.addView(options); body.addView(password); body.addView(note); body.addView(split);body.addView(otherPane);body.addView(removeSources);
-        String[] extension = {".zip"};
-        formats.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                String value = name.getText().toString();
-                if (value.toLowerCase(Locale.ROOT).endsWith(extension[0]))
-                    value = value.substring(0, value.length() - extension[0].length());
-                extension[0] = "." + ArchiveFormats.PACK_FORMATS[position];
-                name.setText(getString(R.string.archive_default_name, value, extension[0]));
-                int selected=levels.getSelectedItemPosition();String format=ArchiveFormats.PACK_FORMATS[position];
-                levels.setAdapter(new ArrayAdapter<>(MainActivity.this,android.R.layout.simple_spinner_dropdown_item,new String[]{position==0||format.equals("7z")?"仅打包":"最低压缩","快速压缩","标准压缩","最高压缩"}));
-                levels.setSelection(Math.max(0,selected));levels.setEnabled(!format.equals("tar")&&!format.endsWith("lz4"));
-                boolean splitSupported = position == 0 || format.equals("7z");
-                split.setEnabled(splitSupported);if(!splitSupported)split.setText("");
-                password.setEnabled(splitSupported);
-                split.setHint(format.equals("7z") ? "7Z 分卷大小（MiB，留空不分卷）" : "ZIP 分卷大小（MiB，留空不分卷）");
-                if (!splitSupported) password.setText("");
-                note.setText(position == 0 ? "ZIP 密码使用 AES-256；所有分卷需放在同一目录"
-                        : format.equals("7z") ? "7Z 密码使用 AES-256 加密文件内容，文件名可见"
-                        : position>=8?"独立压缩流只支持一个文件":"文件夹与多个文件可一起压缩");
-            }
-            public void onNothingSelected(AdapterView<?> parent) { }
+        FileStore.Node here = pane.location, there = opposite.location;
+        List<FileStore.Node> sources = List.copyOf(nodes);
+        CompressionDialog.show(this, sources, here, there, (options, password) -> {
+            Pane output = options.otherPane() ? opposite : pane;
+            FileStore.Node destination = options.otherPane() ? there : here;
+            int[] retained = {0};
+            mutate(() -> ArchiveCreation.run(store, sources, destination, options, password, node -> retained[0]++),
+                    results -> {
+                        output.reveal = results.get(0).name;
+                        if (results.size() > 1) highlightMutationResult(results);
+                        output.reload();
+                        if (pane != output) pane.reload();
+                        Tasks.toast(this, "压缩完成" + (results.size() > 1 ? " · " + results.size() + " 个压缩包" : "")
+                                + retainedDirectoriesMessage(retained[0]));
+                    });
         });
-        ScrollView form=new ScrollView(this);form.addView(body);
-        AlertDialog dialog = MaterialDialogs.builder(this).setTitle("压缩文件").setView(form).setNegativeButton("取消", null)
-                .setPositiveButton("压缩", null).create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(-1).setOnClickListener(view -> {
-            String fileName = name.getText().toString();
-            try { FileStore.checkName(fileName); } catch (IOException error) { name.setError(error.getMessage()); return; }
-            String format = ArchiveFormats.PACK_FORMATS[formats.getSelectedItemPosition()];
-            long splitBytes;
-            try{String value=split.getText().toString().trim();splitBytes=value.isEmpty()?0:Math.multiplyExact(Long.parseLong(value),1048576L);if(!value.isEmpty()&&splitBytes<1048576)throw new IllegalArgumentException();}
-            catch(IllegalArgumentException|ArithmeticException error){split.setError("请输入至少 1 MiB 的整数，留空不分卷");return;}
-            if(formats.getSelectedItemPosition()>=8&&(nodes.size()!=1||nodes.get(0).directory)){name.setError("此格式仅支持单个文件，请选择 TAR 系列或 ZIP");return;}
-            int level = new int[]{0,1,6,9}[levels.getSelectedItemPosition()];
-            Pane outputPane = otherPane.isChecked() ? opposite : pane;
-            FileStore.Node destination = outputPane.location;
-            char[] secret = password.getText().toString().toCharArray();
-            boolean deleteOriginals=removeSources.isChecked();
-            int[] retained={0};
-            dialog.dismiss();
-            mutate(() -> {
-                try { return ArchiveCreation.create(this,store,nodes,destination,fileName,format,secret,level,splitBytes,deleteOriginals,node->retained[0]++); }
-                finally { Arrays.fill(secret, '\0'); }
-            }, out -> { outputPane.reveal = out.name; outputPane.reload(); if (pane != outputPane) pane.reload(); Tasks.toast(this, "压缩完成"+retainedDirectoriesMessage(retained[0])); });
-        })); dialog.show();
     }
     private void extractDialog(List<FileStore.Node> nodes) {
         Pane source = active, opposite = other();
@@ -1661,7 +1656,7 @@ public class MainActivity extends LabActivity {
         FileStore.Node here = extractionDestination(sourceAtOpen);
         FileStore.Node there = opposite.location;
         boolean oppositeAvailable = there != null && there.directory && there.container == null;
-        boolean batch = nodes.size() > 1 && nodes.stream().allMatch(MainActivity::isExtractableArchive);
+        boolean batch = nodes.size() > 1 && nodes.stream().allMatch(ArchiveFormats::extractable);
         var builder = MaterialDialogs.builder(this);
         Context context = builder.getContext();
         LinearLayout body = Ui.column(context);
@@ -1786,7 +1781,7 @@ public class MainActivity extends LabActivity {
             return;
         }
         if (ApkInstall.isApkName(name)) { apkDialog(node); return; }
-        if (isArchive(name)) {
+        if (ArchiveFormats.isArchiveName(name)) {
             Pane target = active;
             browseArchive(node);
             int generation = target.generation;
@@ -1827,20 +1822,16 @@ public class MainActivity extends LabActivity {
         if (media != null) { preview(node, media.preview); return; }
         if (name.endsWith(".html") || name.endsWith(".htm")) { preview(node, "html"); return; }
         if (name.endsWith(".svg")) { preview(node, "svg"); return; }
-        if (!isText(name) && !name.endsWith(".dex") && !name.endsWith(".arsc")) { openWith(node); return; }
+        if (!isText(name) && !name.endsWith(".dex") && !name.endsWith(".arsc")) {
+            OpenMethodDialog.show(this, node, true, action -> openMethod(node, action));
+            return;
+        }
         Class<?> type = name.endsWith(".dex") || name.endsWith(".arsc") ? ArchiveActivity.class : EditorActivity.class;
         Intent i = new Intent(this, type); node.put(i); startActivity(i);
     }
-    private static boolean isExtractableArchive(FileStore.Node node) {
-        return !node.directory && (isArchive(node.name.toLowerCase(Locale.ROOT)) || ApkInstall.isApkName(node.name));
-    }
-    private static boolean isArchive(String name) {
-        return name.endsWith(".zip") || name.endsWith(".rar") || name.endsWith(".jar") || name.endsWith(".apks") || name.endsWith(".xapk")
-                || ArchiveFormats.supported(new File(name));
-    }
     private static boolean knownType(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
-        return isText(lower) || isArchive(lower) || ApkInstall.isApkName(lower)
+        return isText(lower) || ArchiveFormats.isArchiveName(lower) || ApkInstall.isApkName(lower)
                 || MediaKind.of(lower) != null || lower.matches(".*\\.(elf|dex|arsc|htm|svg)$");
     }
     private void editText(FileStore.Node node) {
@@ -1911,7 +1902,7 @@ public class MainActivity extends LabActivity {
         catch (Exception e) { ApkInstall.discardStage(this,file);Tasks.showError(this, e); }
     }
     private void openWith(FileStore.Node node) {
-        OpenMethods.show(this, node, action -> openMethod(node, action));
+        OpenMethodDialog.show(this, node, false, action -> openMethod(node, action));
     }
     private void openMethod(FileStore.Node node, int action) {
         switch (action) {
@@ -2088,13 +2079,17 @@ public class MainActivity extends LabActivity {
     @Override protected void handleBack() {
         if (inlineFilter != null) { inlineFilter.cancel(); return; }
         if (active != null) active.clearMark();
-        if (sheet != null && sheet.isShowing()) { sheet.close(); return; }
+        if (sheet != null && sheet.isShowing()) { sheet.back(); return; }
         if (fileMenu != null && fileMenu.isShowing()) { fileMenu.cancel(); return; }
         if (popupMenu != null && popupMenu.isShowing()) { popupMenu.dismiss(); return; }
         if (frostMore != null && frostMore.isShowing()) { frostMore.dismiss(); return; }
         if (drawer != null && drawer.isShowing()) { drawer.dismiss(); return; }
         if (active.rangeSelecting) { active.rangeSelecting = false; actionBar(); return; }
         if (!active.selected.isEmpty()) { active.resetSelection(); active.selectionChanged(); exitArmedAt = 0; return; }
+        if (externalWindow && (externalStart == null || externalStart.equals(locationKey(active.location)))) {
+            finishAndRemoveTask();
+            return;
+        }
         FileStore.Node parent = StorageNavigation.parent(store, active.location);
         if (parent != null) { exitArmedAt = 0; active.up(); return; }
         if ((active.location.uri != null || active.location.container != null) && !active.backHistory.isEmpty()) {
@@ -2121,7 +2116,7 @@ public class MainActivity extends LabActivity {
         final Runnable externalProbe = this::probeExternal;
         final Runnable externalRefresh = this::refreshExternal;
         void probeExternal() {
-            if (foreground.get() != MainActivity.this || probeNode == null || isDestroyed()) return;
+            if (!foreground || probeNode == null || isDestroyed()) return;
             Tasks.Mutation mutation = Tasks.activeMutation();
             if (list.touchInProgress() || refresh.isDragging()) { list.postDelayed(externalProbe, 250); return; }
             if (probing || mutation != null && !mutation.finished) { list.postDelayed(externalProbe, 5000); return; }
@@ -2435,7 +2430,7 @@ public class MainActivity extends LabActivity {
         List<FileStore.Node> chosen() {
             if (resultsPending || !list.isEnabled()) return List.of();
             List<FileStore.Node> out = new ArrayList<>();
-            // Numbered renames and conflict prompts follow the order visible to the user.
+            // Conflict prompts follow the order visible to the user.
             for (FileStore.Node n : entries) if (selected.contains(n.key())) out.add(n); return out;
         }
         void navigate(FileStore.Node n) {

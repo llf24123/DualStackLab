@@ -59,9 +59,9 @@ public class ManualCompletionInstrumentedTest {
             screen.onActivity(a->invoke(a,"compress",List.of(FileStore.local(source))));
             assertNotNull(device.wait(Until.findObject(By.desc("ZIP 分卷大小")),5000));
             device.takeScreenshot(new File(context.getExternalFilesDir(null),"0641-compress-zip.png"));
-            device.findObject(By.desc("压缩格式")).click();assertNotNull(device.wait(Until.findObject(By.text("TAR.ZST")),3000));
-            device.takeScreenshot(new File(context.getExternalFilesDir(null),"0641-compress-formats.png"));device.findObject(By.text("TAR.ZST")).click();
-            device.wait(Until.gone(By.text("TAR.XZ")),3000);assertTrue(device.findObject(By.desc("压缩级别")).isEnabled());assertFalse(device.findObject(By.desc("压缩密码")).isEnabled());
+            device.findObject(By.desc("压缩格式")).click();assertNotNull(device.wait(Until.findObject(By.text("tar.zst")),3000));
+            device.takeScreenshot(new File(context.getExternalFilesDir(null),"0641-compress-formats.png"));device.findObject(By.text("tar.zst")).click();
+            device.wait(Until.gone(By.text("tar.xz")),3000);assertTrue(device.findObject(By.desc("压缩级别")).isEnabled());assertFalse(device.findObject(By.desc("压缩密码")).isEnabled());
             device.takeScreenshot(new File(context.getExternalFilesDir(null),"0641-compress-zstd.png"));device.findObject(By.text("取消")).click();
         }
     }

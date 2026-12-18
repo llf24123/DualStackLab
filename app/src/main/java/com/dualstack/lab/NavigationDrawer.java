@@ -163,7 +163,8 @@ final class NavigationDrawer {
             entries.add(row(activity, "公共数据目录", R.drawable.ic_folder, summary(activity, "导出与备份文件"), () -> {
                 dialog.dismiss();
                 Tasks.run(activity, () -> FileManagerSettings.openWorkspace(activity, null),
-                        folder -> activity.startActivity(new Intent(activity, MainActivity.class).putExtra("navigatePath", folder.getPath())));
+                        folder -> activity.startActivity(new Intent(activity, MainActivity.class)
+                                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("navigatePath", folder.getPath())));
             }));
         }
         entries.add(row(activity, "设备信息", R.drawable.ic_info, summary(activity, "系统、硬件与设备标识"), () -> {

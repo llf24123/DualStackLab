@@ -14,6 +14,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
+import android.widget.ListView;
 
 import java.util.function.Consumer;
 
@@ -23,7 +24,8 @@ final class ElasticRefreshLayout extends FrameLayout {
     private static final android.view.animation.LinearInterpolator CLOCK = new android.view.animation.LinearInterpolator();
     private static final int REFRESH_OPACITY = 216;
     private static final int WALLPAPER_REFRESH_OPACITY = 58;
-    private final View surface, list;
+    private final View surface;
+    private final ListView list;
     final PullEdgeView edge;
     private final Runnable refresh;
     private final int slop;
@@ -40,7 +42,7 @@ final class ElasticRefreshLayout extends FrameLayout {
     private final Paint flashPaint = new Paint();
     private ValueAnimator flashFade;
 
-    ElasticRefreshLayout(Context context, View surface, View list, Runnable refresh) {
+    ElasticRefreshLayout(Context context, View surface, ListView list, Runnable refresh) {
         super(context);
         this.surface = surface;
         this.list = list;
@@ -153,7 +155,9 @@ final class ElasticRefreshLayout extends FrameLayout {
             downX = event.getX();
             downY = event.getY();
             canRequestOnRelease = !refreshing;
-            eligible = isEnabled() && list.isEnabled() && !list.canScrollVertically(-1);
+            // The scrollbar offset can reach zero while ".." is still under the glass header.
+            // ListView's own boundary includes the measured top padding and partial rows.
+            eligible = isEnabled() && list.isEnabled() && !list.canScrollList(-1);
             float held = surface.getTranslationY();
             dragging = eligible && held > .5f;
             startingDistance = 0f;
@@ -183,7 +187,7 @@ final class ElasticRefreshLayout extends FrameLayout {
         if (!eligible || !isEnabled() || !list.isEnabled()) return false;
         float dy = event.getY() - downY, dx = Math.abs(event.getX() - downX);
         if (dy < -slop || (dx > slop && dx >= Math.abs(dy))) eligible = false;
-        if (!eligible || dy <= slop || dy < dx * 1.2f || list.canScrollVertically(-1)) return false;
+        if (!eligible || dy <= slop || dy < dx * 1.2f || list.canScrollList(-1)) return false;
         cancelSpring();
         dragging = true;
         notifyPullMotion(true);

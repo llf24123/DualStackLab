@@ -24,6 +24,7 @@
         <activity android:name=".HexActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".FileCompareActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".ImageCompareActivity" android:exported="false" />
+        <activity android:name=".TransferLogActivity" android:exported="false" />
         <activity android:name=".LogReaderActivity" android:exported="false" />
         <activity android:name=".TimelineActivity" android:exported="false" />
         <provider android:name="rikka.shizuku.ShizukuProvider"
@@ -66,13 +67,19 @@
             android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".MainActivity"
-            android:launchMode="singleTop"
+            android:launchMode="standard"
             android:windowSoftInputMode="adjustResize"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity
+            android:name=".ExternalOpenActivity"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity=""
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

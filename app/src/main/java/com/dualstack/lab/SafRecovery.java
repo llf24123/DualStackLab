@@ -735,14 +735,22 @@ final class SafRecovery {
         return null;
     }
     static void showRecovery(Activity activity, RecoveryException error) {
-        if (enabled(activity)) offerRecord(activity, error.record, error.getMessage());
+        showRecovery(activity, error, null);
+    }
+    static void showRecovery(Activity activity, RecoveryException error, String logId) {
+        if (enabled(activity)) offerRecord(activity, error.record, error.getMessage(), logId);
     }
     private static void offerRecord(Activity activity, Record record, String message) {
-        MaterialDialogs.builder(activity).setTitle("SAF 持久恢复备份")
+        offerRecord(activity, record, message, null);
+    }
+    private static void offerRecord(Activity activity, Record record, String message, String logId) {
+        var builder = MaterialDialogs.builder(activity).setTitle("SAF 持久恢复备份")
                 .setMessage(message + "\n\n备份：" + record.backup + "\n来源：" + record.uri)
                 .setPositiveButton("恢复原件", (dialog, which) -> confirmRestore(activity, record, null))
                 .setNeutralButton("查看备份", (dialog, which) -> viewBackups(activity))
-                .setNegativeButton("稍后", null).show();
+                .setNegativeButton("稍后", null);
+        TransferLogActivity.addLink(activity, builder, logId);
+        builder.show();
     }
     static void confirmRestore(Activity activity, Record record, Runnable onSuccess) {
         MaterialDialogs.builder(activity).setTitle("确认覆盖来源当前内容？")

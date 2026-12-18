@@ -15,6 +15,14 @@ import java.util.function.Consumer;
 final class TransferPlan {
     record Item(FileStore.Node source, FileStore.Node parent, FileStore.ConflictPolicy policy,
                 FileStore.Node existing, String expected) { }
+    // The every-day path and the conflict dialog produce the same executable plan.
+    static TransferPlan batch(Collection<FileStore.Node> sources, FileStore.Node parent,
+                              FileStore.ConflictPolicy policy, Set<String> existing) {
+        TransferPlan plan = new TransferPlan();
+        for (FileStore.Node source : new ArrayList<>(sources)) plan.items.add(new Item(source, parent, policy, null, null));
+        if (existing != null) plan.directoryNames.put(parent.key(), new HashSet<>(existing));
+        return plan;
+    }
     final List<Item> items = new ArrayList<>();
     final Map<String, Set<String>> directoryNames = new HashMap<>();
     final List<FileStore.Node> merged = new ArrayList<>();
@@ -23,7 +31,10 @@ final class TransferPlan {
     final Map<String, FileStore.Node> published = new LinkedHashMap<>();
     final Map<String, FileStore.OutputVersion> versions = new HashMap<>();
     final Map<String, String> archiveRevisions = new HashMap<>();
-    final Set<String> removedArchives = new HashSet<>();
+    final Map<String, String> committedArchives = new HashMap<>();
+    final Map<String, String> directoryGuards = new HashMap<>();
+    String previousLog;
+    FileStore.ArchiveMoveRecovery archiveMove;
     final Set<String> removedSources = new HashSet<>();
     final Set<String> settled = new HashSet<>();
     final Map<String, FileStore.MoveMembers> moveMembers = new HashMap<>();
@@ -34,19 +45,27 @@ final class TransferPlan {
             super("已写入 " + plan.published.size() + " 项，操作未完成。重试会校验并复用已写入的文件。\n" + cause.getMessage(), cause); this.plan = plan;
         }
     }
-    private record Pending(FileStore.Node source, FileStore.Node parent, FileStore.Node existing, int depth) { }
+    private record Pending(FileStore.Node source, FileStore.Node parent, FileStore.Node existing, int depth, boolean self) { }
     static void resolve(Activity activity, FileStore store, List<FileStore.Node> sources, FileStore.Node parent, boolean move, Consumer<TransferPlan> ready) {
-        new Resolver(activity, store, move, ready).start(sources, parent);
+        resolve(activity, store, sources, parent, move, ready, e -> Tasks.showError(activity, e), () -> {});
+    }
+    static void resolve(Activity activity, FileStore store, List<FileStore.Node> sources, FileStore.Node parent,
+                        boolean move, Consumer<TransferPlan> ready, Consumer<Exception> failed, Runnable cancel) {
+        new Resolver(activity, store, move, ready, failed, cancel).start(sources, parent);
     }
     private static final class Resolver {
         final Activity activity; final FileStore store; final Consumer<TransferPlan> ready;
+        final Consumer<Exception> onFailure;
+        final Runnable onCancel;
         final TransferPlan plan = new TransferPlan(); final Deque<Pending> pending = new ArrayDeque<>();
         final Set<String> visited = new HashSet<>();
         final Map<String, Map<String, FileStore.Node>> reserved = new HashMap<>();
         final ConflictRules rules = new ConflictRules();
         final boolean move;
         boolean cancelled;
-        Resolver(Activity activity, FileStore store, boolean move, Consumer<TransferPlan> ready) {
+        Resolver(Activity activity, FileStore store, boolean move, Consumer<TransferPlan> ready,
+                 Consumer<Exception> failed, Runnable cancel) {
+            this.onFailure = failed; this.onCancel = cancel;
             this.activity = activity; this.store = store; this.move = move; this.ready = ready;
         }
         void start(List<FileStore.Node> sources, FileStore.Node parent) {
@@ -54,9 +73,19 @@ final class TransferPlan {
         }
         List<Pending> collect(List<FileStore.Node> sources, FileStore.Node parent, int depth) throws IOException {
             if (depth > 128) throw new IOException("合并目录层级超过 128 层");
-            Map<String, FileStore.Node> existing = new HashMap<>(); for (var child : store.list(parent)) existing.put(child.name, child);
+            Map<String, FileStore.Node> existing = new HashMap<>();
+            for (var child : store.list(parent))
+                if (existing.put(child.name, child) != null)
+                    throw new IOException("目标目录内有多个同名项目，无法确定覆盖对象：" + child.name);
             plan.directoryNames.put(parent.key(), new HashSet<>(existing.keySet()));
-            List<Pending> list = new ArrayList<>(); for (var source : sources) list.add(new Pending(source, parent, existing.get(source.name), depth)); return list;
+            List<Pending> list = new ArrayList<>();
+            for (var source : sources) {
+                FileStore.Node other = existing.get(source.name);
+                boolean self = other != null && !RemoteMount.isRemote(source) && !RemoteMount.isRemote(other)
+                        && store.sameStorageObject(source, other);
+                list.add(new Pending(source, parent, other, depth, self));
+            }
+            return list;
         }
         void next() {
             if (cancelled || activity.isFinishing() || activity.isDestroyed()) return;
@@ -68,7 +97,7 @@ final class TransferPlan {
                     add(p, FileStore.ConflictPolicy.KEEP_BOTH, null);
                     continue;
                 }
-                switch (rules.next(p.source.directory, other.directory, prior != null)) {
+                switch (rules.next(p.source.directory, other.directory, prior != null || p.self)) {
                     case SKIP -> plan.skipped.add(p.source.key());
                     case KEEP_BOTH -> {
                         if (prior == null) add(p, FileStore.ConflictPolicy.KEEP_BOTH, null);
@@ -86,6 +115,10 @@ final class TransferPlan {
             ready.accept(plan);
         }
         private void askExisting(Pending p) {
+            if (p.self) {
+                conflictDialog(p, p.existing, false, null, false, false);
+                return;
+            }
             boolean dirs = p.source.directory && p.existing.directory;
             Tasks.run(activity, Tasks.BROWSE, () -> {
                 boolean resumable = dirs && !move && RemoteMount.owns(p.existing.uri)
@@ -99,7 +132,7 @@ final class TransferPlan {
         private void conflictDialog(Pending p, FileStore.Node other, boolean incoming, String expected, boolean dirs, boolean resumable) {
             String verb = move ? "移动" : "复制";
             boolean folder = p.source.directory || other.directory;
-            String title = incoming ? "本批次有同名项目" : dirs ? "目录已存在" : folder ? "同名项目已存在" : "文件已存在";
+            String title = incoming ? "本批次有同名项目" : p.self ? "来源与目标相同" : dirs ? "目录已存在" : folder ? "同名项目已存在" : "文件已存在";
             var builder = MaterialDialogs.transfer(activity, title);
             Context c = builder.getContext();
             LinearLayout body = Ui.column(c);
@@ -113,7 +146,7 @@ final class TransferPlan {
             RadioGroup choices = new RadioGroup(c);
             body.addView(choices);
             RadioButton replace = null;
-            if (!incoming && (dirs || !p.source.directory && !other.directory))
+            if (!incoming && !p.self && (dirs || !p.source.directory && !other.directory))
                 replace = option(choices, dirs ? "合并目录" : verb + "并替换", dirs ? "合并" : "覆盖");
             RadioButton resume = resumable ? option(choices, "继续未完成的上传", "继续上传") : null;
             RadioButton skip = option(choices, p.source.directory ? "跳过该目录" : "跳过该文件", "跳过");
@@ -127,7 +160,7 @@ final class TransferPlan {
             }
             ScrollView scroll = new ScrollView(c); scroll.addView(body);
             builder.setView(scroll)
-                    .setNegativeButton("取消", (d,w) -> cancelled = true).setOnCancelListener(d -> cancelled = true)
+                    .setNegativeButton("取消", (d,w) -> cancel()).setOnCancelListener(d -> cancel())
                     .setPositiveButton("确定", (d,w) -> {
                         int checked = choices.getCheckedRadioButtonId();
                         if (resume != null && checked == resume.getId()) {
@@ -219,6 +252,7 @@ final class TransferPlan {
                 return collect(store.list(p.source), p.existing, p.depth + 1);
             }, entries -> { plan.merged.add(p.source); for (int i = entries.size() - 1; i >= 0; i--) pending.addFirst(entries.get(i)); next(); }, this::failed);
         }
-        void failed(Exception error) { cancelled = true; Tasks.showError(activity, error); }
+        void cancel() { if (!cancelled) { cancelled = true; onCancel.run(); } }
+        void failed(Exception error) { if (!cancelled) { cancelled = true; onFailure.accept(error); } }
     }
 }

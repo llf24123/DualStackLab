@@ -47,6 +47,33 @@ final class RootMutations {
             throw new IOException("ROOT 写入未返回有效的目标摘要");
         return result.contentDigest;
     }
+    static String copyIntoEmpty(Context context, FileStore.Node source, FileStore.Node target, long size) throws IOException {
+        return copyIntoEmpty(context, source, target, size, null);
+    }
+    /** Null is a local admission decision only. Never replay a request sent to the helper. */
+    static String copyIntoEmpty(Context context, FileStore.Node source, FileStore.Node target, long size,
+                                java.util.function.Consumer<String> onPartialDigest) throws IOException {
+        if (size < 4L * 1024 * 1024 || !directCandidate(source) || !directCandidate(target)) return null;
+        requireWorker();
+        Tasks.Progress.check();
+        var from = new RootFileOps.Spec(source.path(), source.identity, source.parentIdentity, null, false);
+        var to = new RootFileOps.Spec(target.path(), target.identity, target.parentIdentity, null, false);
+        var result = call(context, RootFileOps.Request.copyIntoEmpty(from, to, size), true, null,
+                onPartialDigest == null ? null : (event, text) -> {
+                    if (event == RootFileOps.COPY_PREFIX_DIGEST) onPartialDigest.accept(text);
+                    return true;
+                });
+        if (result == null || !to.path.equals(result.path) || !to.identity.equals(result.identity)
+                || !to.parentIdentity.equals(result.parentIdentity) || !OsConstants.S_ISREG(result.mode)
+                || result.size != size || result.contentDigest == null || !result.contentDigest.matches("[0-9a-f]{64}"))
+            throw new IOException("ROOT 直接复制返回的目标身份、长度或摘要无效");
+        return result.contentDigest;
+    }
+    private static boolean directCandidate(FileStore.Node node) {
+        return node != null && node.root && !node.directory && node.file != null && node.container == null
+                && node.uri == null && node.identity != null && node.parentIdentity != null && node.directoryIdentity == null
+                && (node.unixMode < 0 || OsConstants.S_ISREG(node.unixMode));
+    }
     static String replace(Context context, FileStore.Node target, InputStream payload, long size, String expected) throws IOException {
         requireWorker();
         return replace(context, target, payload, size, expected, null);
@@ -222,7 +249,7 @@ final class RootMutations {
         return "CLASSPATH=" + FileStore.quote(context.getApplicationInfo().sourceDir)
                 + " exec /system/bin/app_process /system/bin com.dualstack.lab.RootFileOps";
     }
-    /** Test hook executes on the calling thread. PREPARED is not ACKed; only STEP consumes a boolean. */
+    /** Runs on the calling thread. Prefix receipts are informational, including during cancellation. */
     interface EventHook { boolean onEvent(int event, String name) throws IOException; }
     private static final class Received {
         final RootFileOps.Event event;
@@ -292,7 +319,7 @@ final class RootMutations {
             byte[] requestBytes = request.encode(); // Serialize completely BEFORE touching the helper's pipe.
             byte[] buffer = streaming ? new byte[RootFileOps.PAYLOAD_LIMIT] : null;
             if (!isAlive()) throw new IOException("ROOT helper 已关闭；请求未发送");
-            boolean prepared = false, cancelling = false;
+            boolean prepared = false, cancelling = false, prefixReceived = false;
             long bytesSent = 0;
             IOException callbackFailure = null;
             activePayload = payload;
@@ -302,6 +329,8 @@ final class RootMutations {
                 while (true) {
                     RootFileOps.Event event = next();
                     armTimeout();
+                    if (prefixReceived && event.code != RootFileOps.ERROR && event.code != RootFileOps.CANCELLED)
+                        throw new IOException("ROOT 直接复制在失败摘要后仍有数据");
                     switch (event.code) {
                         case RootFileOps.PREPARED:
                             if (prepared) throw new IOException("重复 PREPARED");
@@ -312,14 +341,41 @@ final class RootMutations {
                         case RootFileOps.STEP:
                             if (!prepared) throw new IOException("STEP 早于 PREPARED");
                             if (!cancelling) try {
-                                Tasks.Progress.step(event.text); // original caller's ThreadLocal, never a reader thread
+                                // FileStore already counted this file. Writer and sync gates only check cancellation.
+                                if (request.operation == RootFileOps.COPY_INTO_EMPTY || request.operation == RootFileOps.WRITE_EMPTY)
+                                    Tasks.Progress.check();
+                                else Tasks.Progress.step(event.text);
                                 if (hook != null && !hook.onEvent(event.code, event.text)) cancelling = true;
                             } catch (IOException error) { callbackFailure = error; cancelling = true; }
                             input.writeBoolean(!cancelling); input.flush();
                             break;
                         case RootFileOps.OK:
                             if (!prepared || cancelling) throw new IOException("ROOT helper 非法 OK 边界");
+                            if (request.operation == RootFileOps.COPY_INTO_EMPTY && bytesSent != request.size)
+                                throw new IOException("ROOT 直接复制进度与目标长度不符");
                             return event.result;
+                        case RootFileOps.COPY_BYTES:
+                            if (!prepared || cancelling || request.operation != RootFileOps.COPY_INTO_EMPTY)
+                                throw new IOException("ROOT 直接复制进度次序错误");
+                            int block;
+                            try { block = Integer.parseInt(event.text); }
+                            catch (NumberFormatException invalid) { throw new IOException("ROOT 直接复制进度无效", invalid); }
+                            if (block <= 0 || block > RootFileOps.PAYLOAD_LIMIT || block > request.size - bytesSent)
+                                throw new IOException("ROOT 直接复制进度越界");
+                            bytesSent += block;
+                            Tasks.Progress.bytes(block);
+                            try {
+                                if (hook != null && !hook.onEvent(event.code, event.text)) cancelling = true;
+                                Tasks.Progress.check();
+                            } catch (IOException error) { callbackFailure = error; cancelling = true; }
+                            input.writeBoolean(!cancelling); input.flush();
+                            break;
+                        case RootFileOps.COPY_PREFIX_DIGEST:
+                            if (!prepared || request.operation != RootFileOps.COPY_INTO_EMPTY || !event.text.matches("[0-9a-f]{64}"))
+                                throw new IOException("ROOT 直接复制失败摘要无效");
+                            prefixReceived = true;
+                            if (hook != null) hook.onEvent(event.code, event.text);
+                            break;
                         case RootFileOps.READ_PAYLOAD:
                             if (!prepared || cancelling || buffer == null) throw new IOException("ROOT helper 非法数据请求边界");
                             int count;

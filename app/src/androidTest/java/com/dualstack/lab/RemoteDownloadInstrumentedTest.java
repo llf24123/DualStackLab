@@ -39,7 +39,9 @@ public class RemoteDownloadInstrumentedTest {
     }
 
     @Test public void downloadPublishesVerifiedBytesAndPreservesAnOccupiedDestination() throws Exception {
-        receive(false);
+        var log = loggedDownload(false);
+        assertEquals(TransferLog.SUCCESS, log.state());
+        assertEquals(PAYLOAD.length, log.bytes());
         try (InputStream in = context.getContentResolver().openInputStream(destination)) {
             assertArrayEquals(PAYLOAD, FileStore.readBytes(in, 8));
         }
@@ -56,9 +58,31 @@ public class RemoteDownloadInstrumentedTest {
         Bundle config = new Bundle();
         config.putString("corruptWriteName", NAME);
         context.getContentResolver().call(control, "configure", null, config);
-        var failure = assertThrows(IOException.class, () -> receive(false));
-        assertTrue(failure.getMessage(), failure.getMessage().contains("校验失败"));
+        var log = loggedDownload(true);
+        assertEquals(TransferLog.PARTIAL, log.state());
+        assertEquals("校验下载文件", log.stage());
+        assertEquals(PAYLOAD.length, log.bytes());
+        assertTrue(log.error().contains("已保留下载目标"));
         assertTrue(destinationExists());
+    }
+
+    private TransferLog.Entry loggedDownload(boolean corrupted) throws Exception {
+        int saved = TransferLog.mode(context);
+        var progress = new Tasks.Progress();
+        try {
+            TransferLog.mode(context, TransferLog.ALL);
+            Tasks.Job<Boolean> download = () -> TransferLog.network(context, "下载", () -> {
+                TransferLog.networkFile(NAME, 0, 1);
+                receive(false);
+                return true;
+            });
+            if (corrupted) {
+                var failure = assertThrows(RemoteDownload.RetainedDestination.class, () -> progress.run(download));
+                assertTrue(failure.getMessage(), failure.getMessage().contains("校验失败"));
+            } else progress.run(download);
+            return TransferLog.IO.submit(() -> TransferLog.entries(context)).get(10, TimeUnit.SECONDS)
+                    .rows().stream().filter(e -> e.id().equals(progress.logId)).findFirst().orElseThrow();
+        } finally { TransferLog.mode(context, saved); }
     }
 
     @Test public void stoppingWhileCheckingTheDestinationClosesTheBlockedRead() throws Exception {
@@ -240,6 +264,7 @@ public class RemoteDownloadInstrumentedTest {
             @Override public List<Entry> list(List<String> path) { throw new UnsupportedOperationException(); }
             @Override public void download(List<String> path, OutputStream target) throws IOException {
                 target.write(PAYLOAD);
+                Tasks.Progress.bytes(PAYLOAD.length);
                 afterDownload.run();
             }
             @Override public void upload(List<String> path, InputStream source, long size) { throw new UnsupportedOperationException(); }

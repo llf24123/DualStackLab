@@ -1,5 +1,6 @@
 package com.dualstack.lab;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -17,8 +18,11 @@ final class MaterialDialogs {
     static AlertDialog.Builder builder(Context context) {
         return builder(context, false);
     }
+    static AlertDialog.Builder fileAction(Context context) {
+        return builder(context, true);
+    }
     static AlertDialog.Builder transfer(Context context, String title) {
-        AlertDialog.Builder builder = builder(context, true);
+        AlertDialog.Builder builder = fileAction(context);
         Context c = builder.getContext();
         var heading = Ui.chromeLabel(c, title, 20, Ui.TEXT);
         heading.setTypeface(null, Typeface.BOLD);
@@ -26,15 +30,36 @@ final class MaterialDialogs {
         if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         return builder.setTitle(title).setCustomTitle(heading);
     }
-    private static AlertDialog.Builder builder(Context context, boolean transfer) {
-        if (!transfer && Ui.material == ThemeMaterial.CLASSIC) {
+    static void bind(Activity activity, AlertDialog dialog, Runnable closed) {
+        androidx.lifecycle.LifecycleEventObserver observer = (owner, event) -> {
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) dialog.dismiss();
+        };
+        if (activity instanceof androidx.lifecycle.LifecycleOwner owner) owner.getLifecycle().addObserver(observer);
+        dialog.setOnDismissListener(d -> {
+            closed.run();
+            if (activity instanceof androidx.lifecycle.LifecycleOwner owner) owner.getLifecycle().removeObserver(observer);
+        });
+    }
+    static void sizeFileDialog(Activity activity, AlertDialog dialog, int maxWidthDp) {
+        Window window = dialog.getWindow();
+        if (window == null) return;
+        var metrics = activity.getResources().getDisplayMetrics();
+        android.graphics.Rect inset = new android.graphics.Rect();
+        var background = window.getDecorView().getBackground();
+        if (background != null) background.getPadding(inset);
+        int width = Math.min(Math.round(metrics.widthPixels * .86f), Ui.dp(activity, maxWidthDp));
+        window.setLayout(Math.min(metrics.widthPixels, width + inset.left + inset.right),
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+    private static AlertDialog.Builder builder(Context context, boolean fileAction) {
+        if (!fileAction && Ui.material == ThemeMaterial.CLASSIC) {
             AlertDialog.Builder builder = new AlertDialog.Builder(context);
             LabActivity.applyAccent(builder.getContext().getTheme());
             return builder;
         }
         int theme;
         if (Ui.material == ThemeMaterial.CLASSIC) theme = Ui.dark ? R.style.LabAlertNight : R.style.LabAlertDay;
-        else if (transfer && Ui.material == ThemeMaterial.FROST) theme = Ui.dark ? R.style.TransferGlassNight : R.style.TransferGlassDay;
+        else if (fileAction && Ui.material == ThemeMaterial.FROST) theme = Ui.dark ? R.style.TransferGlassNight : R.style.TransferGlassDay;
         else theme = Ui.material.alertTheme(Ui.dark);
         AlertDialog.Builder builder = new AlertDialog.Builder(context, theme) {
             @Override public AlertDialog.Builder setView(View view) {
@@ -51,13 +76,13 @@ final class MaterialDialogs {
                 int inset = Ui.dp(c, 12);
                 int base = Ui.dark ? Ui.PANEL : Ui.SURFACE;
                 GradientDrawable card = Ui.material.card(c, base, radius);
-                if (transfer && Ui.wallpaper()) {
+                if (fileAction && Ui.wallpaper()) {
                     // Use the cached wallpaper and its configured haze beneath a legible material tint.
                     var wallpaper = PersonalWallpaper.wrap(c, Ui.background(base, Ui.dp(c, radius)));
                     card.setAlpha(148);
                     window.setBackgroundDrawable(new LayerDrawable(new android.graphics.drawable.Drawable[]{wallpaper, card}));
                     window.getDecorView().setClipToOutline(true);
-                } else if (transfer && Ui.material == ThemeMaterial.FROST) {
+                } else if (fileAction && Ui.material == ThemeMaterial.FROST) {
                     GlassWindow.installDialogBackground(window, card);
                 } else {
                     window.setBackgroundDrawable(new InsetDrawable(card, inset, Ui.dp(c, 6), inset, Ui.dp(c, 6)));

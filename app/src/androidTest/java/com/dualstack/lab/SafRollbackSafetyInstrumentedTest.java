@@ -146,6 +146,17 @@ public class SafRollbackSafetyInstrumentedTest {
         assertEquals(0, call("stats", null).getInt("deleteCalls"));
     }
 
+    @Test public void authorizedDocumentMoveCanReplaceConfirmedLocalTarget() throws Exception {
+        seed("root", "document.txt", false, "new contents");
+        Path target = Files.write(work.resolve("document.txt"), "old".getBytes(StandardCharsets.UTF_8));
+        var results = store.copyAll(List.of(document("root/document.txt")), FileStore.local(work.toFile()),
+                true, FileStore.ConflictPolicy.OVERWRITE, java.util.Set.of("document.txt"));
+        assertEquals(1, results.size());
+        assertEquals("new contents", new String(Files.readAllBytes(target), StandardCharsets.UTF_8));
+        assertEquals(1, call("stats", null).getInt("deleteCalls"));
+        assertFalse(call("stats", null).getStringArrayList("paths").contains("document.txt"));
+    }
+
     @Test public void failedTopLevelFileCopyRemovesOnlyItsVerifiedPartialOutput() throws Exception {
         seed("root", "source", true, ""); seed("root", "destination", true, "");
         seed("root/source", "broken.bin", false, "x".repeat(2048));

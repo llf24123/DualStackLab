@@ -63,8 +63,10 @@ public class DirectFlowInstrumentedTest {
         String[] before = backups.list();
         screen = ActivityScenario.launch(MainActivity.class);
         select(); find(By.desc("文件操作 删除")).click();
-        find(By.text("将永久删除所选文件及目录。"));
-        find(By.text("删除")).click();
+        find(By.text("是否删除文件 item.txt？"));
+        find(By.desc("删除统计 大小").text("7 B"));
+        find(By.text("删除后将无法恢复文件"));
+        find(By.text("确定")).click();
         await(() -> !new File(source, "item.txt").exists());
         assertArrayEquals(before, backups.list());
     }

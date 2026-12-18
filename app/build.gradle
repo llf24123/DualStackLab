@@ -23,8 +23,8 @@ android {
         applicationId = "com.dualstack.lab"
         minSdk = 26
         targetSdk = 37
-        versionCode = 119
-        versionName = "0.7.1"
+        versionCode = 127
+        versionName = "0.7.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -61,6 +61,7 @@ dependencies {
     implementation "dev.rikka.shizuku:api:13.1.5"
     implementation "dev.rikka.shizuku:provider:13.1.5"
     implementation "androidx.activity:activity:1.13.0"
+    implementation "androidx.viewpager:viewpager:1.1.0"
     implementation "androidx.exifinterface:exifinterface:1.4.2"
     implementation "com.google.re2j:re2j:1.9"
     implementation "com.github.florianingerl.util:regex:1.1.11"

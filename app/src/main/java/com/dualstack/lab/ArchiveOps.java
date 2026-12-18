@@ -22,12 +22,16 @@ final class ArchiveOps {
     interface RewriteBoundary { void beforeRewrite(File archive) throws IOException; }
     static volatile RewriteBoundary testRewriteBoundary;
     record Item(String path, String name, boolean directory, long size, long modified) {}
-    private record Stamp(long size, long modified, long device, long inode) {}
-    private record Index(Stamp stamp, Map<String, List<Item>> folders) {}
+    private record Stamp(long size, long modified, long device, long inode, long change, long changeNanos, long modifiedNanos) {}
+    // Store only noncanonical spellings. All other names can use the ZIP's own lookup table.
+    private record Index(Stamp stamp, Map<String, List<Item>> folders, Map<String, String> aliases) {}
     private static Stamp stamp(File file) throws IOException {
         try {
             android.system.StructStat stat = android.system.Os.stat(file.getPath());
-            return new Stamp(stat.st_size, file.lastModified(), stat.st_dev, stat.st_ino);
+            if (android.os.Build.VERSION.SDK_INT >= 27)
+                return new Stamp(stat.st_size, stat.st_mtime, stat.st_dev, stat.st_ino,
+                        stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec, stat.st_mtim.tv_nsec);
+            return new Stamp(stat.st_size, file.lastModified(), stat.st_dev, stat.st_ino, stat.st_ctime, 0, 0);
         } catch (android.system.ErrnoException error) { throw new IOException(error); }
     }
     private static final Map<String, Index> indexes = new LinkedHashMap<>(8, .75f, true);
@@ -128,13 +132,16 @@ final class ArchiveOps {
             return cachedFolder(file, prefix, () -> selectedFallback.encrypted ? listZip4j(file, prefix) : listPrefix(file, prefix));
         Map<String, Map<String, Item>> folders = new HashMap<>();
         Set<String> names = new HashSet<>();
+        Map<String, String> aliases = new HashMap<>();
         int indexed = 0;
         try (ZipFile zip = new ZipFile(file)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
+                Tasks.Progress.check();
                 ZipEntry entry = entries.nextElement();
                 String path = zipPath(entry.getName());
                 if (path.isEmpty()) continue; // Conventional ./ root directory marker.
+                if (!path.equals(entry.getName())) aliases.put(path, entry.getName());
                 if (!names.add(path)) throw new IOException("归档存在规范化后重名的条目：" + path);
                 String parent = "";
                 String[] pieces = path.split("/");
@@ -167,9 +174,10 @@ final class ArchiveOps {
             lists.put(parent, children);
         });
         int total = lists.values().stream().mapToInt(List::size).sum();
+        if (!current.equals(stamp(file))) throw new IOException("读取目录时压缩包已变化，请刷新");
         if (total <= INDEX_LIMIT) {
             synchronized (CACHE_LOCK) {
-                indexes.put(key, new Index(current, lists)); indexItems.put(key, total); trimIndexes();
+                indexes.put(key, new Index(current, lists, aliases)); indexItems.put(key, total); trimIndexes();
             }
         }
         return new ArrayList<>(lists.getOrDefault(prefix, Collections.emptyList()));
@@ -368,16 +376,29 @@ final class ArchiveOps {
         private final Map<String, Long> sizes = new HashMap<>();
         private final Set<String> sizeFolders = new HashSet<>();
         private boolean namesScanned;
-        private Map<String, String> rawNames;
+        private Map<String, String> rawNames, validatedAliases;
 
         ReadSession(File file) throws IOException {
             this.file = file;
             if (isRar(file) || ArchiveFormats.supported(file)) return;
             if(isSplitZip(file)){openEncrypted();return;}
+            String key = file.getCanonicalPath();
+            Index index;
+            synchronized (CACHE_LOCK) { index = indexes.get(key); }
+            boolean canReuse = index != null && index.stamp.changeNanos != 0 && index.stamp.equals(stamp(file));
             try { zip = new ZipFile(file); }
             catch (ZipException error) {
                 if (!encrypted(error.getMessage())) throw error;
                 openEncrypted();
+            }
+            if (zip != null && canReuse) {
+                try {
+                    if (!index.stamp.equals(stamp(file))) throw new IOException("打开时压缩包已变化，请刷新");
+                    validatedAliases = index.aliases;
+                } catch (IOException | RuntimeException error) {
+                    zip.close();
+                    throw error;
+                }
             }
         }
         private void openEncrypted() throws IOException {
@@ -423,6 +444,7 @@ final class ArchiveOps {
                     : encryptedZip.getFileHeaders().stream().map(FileHeader::getFileName);
         }
         private String rawName(String entry) throws IOException {
+            if (validatedAliases != null) return validatedAliases.getOrDefault(entry, entry);
             if (!namesScanned) {
                 rawNames = new HashMap<>();
                 try (java.util.stream.Stream<String> names = names()) {
@@ -845,11 +867,19 @@ final class ArchiveOps {
         // New names stay canonical; legacy ZIP member names are mapped separately by zipPath.
         if (!entryPath(name).equals(name)) throw new IOException("归档路径无效");
     }
+    private static boolean drivePrefix(String name) {
+        if (name.length() < 2 || name.charAt(1) != ':') return false;
+        char c = name.charAt(0);
+        return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z';
+    }
     /** Map legacy ZIP separators and harmless dot segments to one public member name. */
     private static String zipPath(String raw) throws IOException {
         String path = raw.replace('\\', '/');
         if (path.isEmpty() || path.startsWith("/") || path.indexOf('\0') >= 0
-                || path.matches("(?s)^[A-Za-z]:.*")) throw new IOException("归档路径无效");
+                || drivePrefix(path)) throw new IOException("归档路径无效");
+        // Most entries are already canonical. Avoid two regex compilations, split and
+        // reassembly for every name, while treating .hidden as a regular file.
+        if (!path.startsWith(".") && !path.contains("/.") && !path.contains("//")) return path;
         String[] pieces = path.split("/", -1);
         StringJoiner normalized = new StringJoiner("/");
         for (int i = 0; i < pieces.length; i++) {
@@ -859,7 +889,7 @@ final class ArchiveOps {
             if (!piece.isEmpty() && !piece.equals(".")) normalized.add(piece);
         }
         String result = normalized.toString();
-        if (result.matches("(?s)^[A-Za-z]:.*")) throw new IOException("归档路径无效");
+        if (drivePrefix(result)) throw new IOException("归档路径无效");
         return !result.isEmpty() && (path.endsWith("/") || path.endsWith("/.")) ? result + "/" : result;
     }
     private static String entryPath(String name) throws IOException {
@@ -912,8 +942,28 @@ final class ArchiveOps {
     static void pack(FileStore store, List<FileStore.Node> nodes, File output, String format, char[] password) throws IOException {
         pack(store, nodes, output, format, password, 6);
     }
+    static final int APK_MODE = 10;
     static void pack(FileStore store, List<FileStore.Node> nodes, File output, String format, char[] password, int level) throws IOException {
-        if (level != 0 && level != 1 && level != 6 && level != 9) throw new IOException("压缩级别无效");
+        if (level == APK_MODE) {
+            if (!"zip".equals(format) || password.length != 0) throw new IOException("APK 模式仅适用于未加密的 ZIP");
+            try (var out = new org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream(output)) {
+                out.setLevel(6);
+                packZipEntries(store, nodes, (node, path) -> {
+                    var entry = new org.apache.commons.compress.archivers.zip.ZipArchiveEntry(path);
+                    if (node.modified > 0) entry.setTime(node.modified);
+                    int alignment = apkAlignment(path);
+                    if (alignment > 0) {
+                        entry.setMethod(ZipEntry.STORED);
+                        entry.setAlignment(alignment);
+                    }
+                    out.putArchiveEntry(entry);
+                    if (!node.directory) try (InputStream in = store.read(node)) { FileStore.pump(in, out); }
+                    out.closeArchiveEntry();
+                });
+            }
+            return;
+        }
+        if (level < 0 || level > 9) throw new IOException("压缩级别无效");
         try (Tasks.Progress.Phase stage = Tasks.Progress.stage("压缩文件")) {
             if (!format.equals("zip")) {
                 if (password.length != 0 && !format.equals("7z")) throw new IOException("此格式不支持压缩密码，请使用 ZIP 或 7Z");
@@ -924,8 +974,13 @@ final class ArchiveOps {
             if (password.length == 0 && level != 0) {
                 try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(output)))) {
                     out.setLevel(level);
-                    Set<String> seen = new HashSet<>();
-                    for (FileStore.Node n : nodes) packNode(store, n, n.name, out, seen);
+                    packZipEntries(store, nodes, (node, path) -> {
+                        ZipEntry entry = new ZipEntry(path);
+                        if (node.modified > 0) entry.setTime(node.modified);
+                        out.putNextEntry(entry);
+                        if (!node.directory) try (InputStream in = store.read(node)) { FileStore.pump(in, out); }
+                        out.closeEntry();
+                    });
                 }
             } else try (net.lingala.zip4j.io.outputstream.ZipOutputStream out = new net.lingala.zip4j.io.outputstream.ZipOutputStream(
                     new BufferedOutputStream(new FileOutputStream(output)), password)) {
@@ -938,7 +993,7 @@ final class ArchiveOps {
     /** Caller owns an empty staging directory; the .zip part is published last. */
     static List<File> packSplit(FileStore store,List<FileStore.Node> nodes,File output,char[] password,int level,long splitSize)throws IOException {
         if(splitSize<65536)throw new IOException("ZIP 分卷至少 64 KiB");
-        if(level!=0&&level!=1&&level!=6&&level!=9)throw new IOException("压缩级别无效");
+        if(level < 0 || level > 9) throw new IOException("分卷压缩级别无效");
         try(net.lingala.zip4j.io.outputstream.SplitOutputStream sink=new net.lingala.zip4j.io.outputstream.SplitOutputStream(output,splitSize);
             net.lingala.zip4j.io.outputstream.ZipOutputStream out=new net.lingala.zip4j.io.outputstream.ZipOutputStream(sink,password)){
             Set<String> seen=new HashSet<>();for(FileStore.Node node:nodes)packEncrypted(store,node,node.name,out,seen,level,password.length>0);
@@ -956,11 +1011,9 @@ final class ArchiveOps {
         parameters.setFileNameInZip(path + (node.directory ? "/" : ""));
         parameters.setEncryptFiles(!node.directory && encrypted);
         parameters.setCompressionMethod(level == 0 ? net.lingala.zip4j.model.enums.CompressionMethod.STORE : net.lingala.zip4j.model.enums.CompressionMethod.DEFLATE);
-        if (level != 0) parameters.setCompressionLevel(switch (level) {
-            case 1 -> net.lingala.zip4j.model.enums.CompressionLevel.FASTEST;
-            case 9 -> net.lingala.zip4j.model.enums.CompressionLevel.MAXIMUM;
-            default -> net.lingala.zip4j.model.enums.CompressionLevel.NORMAL;
-        });
+        if (level != 0) for (var candidate : net.lingala.zip4j.model.enums.CompressionLevel.values()) {
+            if (candidate.getLevel() == level) { parameters.setCompressionLevel(candidate); break; }
+        }
         parameters.setEncryptionMethod(net.lingala.zip4j.model.enums.EncryptionMethod.AES);
         parameters.setAesKeyStrength(net.lingala.zip4j.model.enums.AesKeyStrength.KEY_STRENGTH_256);
         if (node.modified > 0) parameters.setLastModifiedFileTime(node.modified);
@@ -976,18 +1029,29 @@ final class ArchiveOps {
             packEncrypted(store, child, path + "/" + child.name, out, seen, level, encrypted);
         seen.remove(key);
     }
-    private static void packNode(FileStore store, FileStore.Node node, String path, ZipOutputStream out,
-                                 Set<String> seen) throws IOException {
+    private static int apkAlignment(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".so")) return 16384;
+        return switch (lower.substring(lower.lastIndexOf('.') + 1)) {
+            case "arsc", "png", "jpg", "jpeg", "gif", "webp", "avif", "mp3", "ogg", "wav", "m4a",
+                    "mp4", "webm", "mkv", "3gp", "flac", "aac" -> 4;
+            default -> 0;
+        };
+    }
+    private interface EntryWriter { void write(FileStore.Node node, String path) throws IOException; }
+    private static void packZipEntries(FileStore store, List<FileStore.Node> nodes, EntryWriter writer) throws IOException {
+        Set<String> seen = new HashSet<>(), written = new HashSet<>();
+        for (FileStore.Node node : nodes) packNode(store, node, node.name, writer, seen, written);
+    }
+    private static void packNode(FileStore store, FileStore.Node node, String path, EntryWriter writer,
+                                 Set<String> seen, Set<String> written) throws IOException {
         String canonical = node.file != null ? node.file.getCanonicalPath() : node.key();
         if (!seen.add(canonical)) throw new IOException("目录包含循环引用");
         Tasks.Progress.step(path);
         validateEntry(path);
-        ZipEntry entry = new ZipEntry(path + (node.directory ? "/" : ""));
-        if (node.modified > 0) entry.setTime(node.modified);
-        out.putNextEntry(entry);
-        if (!node.directory) try (InputStream in = store.read(node)) { FileStore.pump(in, out); }
-        out.closeEntry();
-        if (node.directory) for (FileStore.Node n : store.list(node)) packNode(store, n, path + "/" + n.name, out, seen);
+        if (!written.add(path)) throw new IOException("归档存在同名条目：" + path);
+        writer.write(node, path + (node.directory ? "/" : ""));
+        if (node.directory) for (FileStore.Node n : store.list(node)) packNode(store, n, path + "/" + n.name, writer, seen, written);
         seen.remove(canonical);
     }
     private ArchiveOps() {}

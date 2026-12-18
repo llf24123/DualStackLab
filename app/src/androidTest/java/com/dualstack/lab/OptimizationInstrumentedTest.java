@@ -133,9 +133,10 @@ public class OptimizationInstrumentedTest {
             assertArrayEquals(data, Files.readAllBytes(output.file.toPath()));
             assertSame(mutations, field(RootMutations.class, null, "cached"));
             assertEquals(output.identity, FileStore.local(output.file).identity);
-            java.lang.reflect.Method direct = FileStore.class.getDeclaredMethod("copyCreatedFileLocally", FileStore.Node.class, FileStore.Node.class);
+            java.lang.reflect.Method direct = FileStore.class.getDeclaredMethod("openEmptyCopyTarget", FileStore.Node.class);
             direct.setAccessible(true);
-            assertEquals(false, direct.invoke(store, staleSource, FileStore.local(output.file, true)));
+            assertNull("Must not open a populated target for direct writing",
+                    direct.invoke(store, FileStore.local(output.file, true)));
             assertArrayEquals(data, Files.readAllBytes(output.file.toPath()));
             try (OutputStream large = new FileOutputStream(source)) {
                 for (int i = 0; i < 256; i++) large.write(data);
@@ -230,7 +231,8 @@ public class OptimizationInstrumentedTest {
                             assertEquals(Ui.dp(activity, 2), row.getPaddingBottom());
                             assertEquals(Ui.dp(activity, comfortable ? 24 : 21), name.getHeight());
                             assertEquals(Ui.dp(activity, comfortable ? 17 : 15), meta.getHeight());
-                            assertEquals(Ui.dp(activity, comfortable ? 52 : 41), row.getHeight());
+                            // Match the 48dp minimum touch target while retaining the original icon/text geometry.
+                            assertEquals(Ui.dp(activity, comfortable ? 52 : 48), row.getHeight());
                             assertFalse(name.getIncludeFontPadding());
                         } catch (ReflectiveOperationException error) { throw new RuntimeException(error); }
                     });

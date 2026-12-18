@@ -187,6 +187,7 @@ public class SettingsActivity extends LabActivity {
         toggle("外观","文件列表显示权限","非共享存储目录可显示权限和大小","list-permissions",false);
         toggle("外观","界面动画","目录切换、选中反馈和面板统一过渡","animations",true);
         add("文件管理","隐藏文件",()->main().getBoolean("showHidden",true)?"显示":"隐藏",()->choice("隐藏文件",new String[]{"显示","隐藏"},main().getBoolean("showHidden",true)?0:1,n->main().edit().putBoolean("showHidden",n==0).apply()));
+        add("文件管理","传输日志",()->"查看复制、移动与网络传输记录",()->TransferLogActivity.open(this, ""));
         add("文件管理","文件操作菜单排序",()->"长按拖动，点按也可调整位置",()->FileMenuOrder.show(this));
         add("文件管理","默认打开方式",()->"按扩展名管理默认应用",()->startActivity(new Intent(this,OpenMethodsActivity.class)));
         add("文件管理","内置打开方式排序",()->"调整文本、图片、Hex 等工具顺序",()->OpenMethods.reorder(this));
@@ -413,7 +414,7 @@ public class SettingsActivity extends LabActivity {
         return switch(item.group){
             case "启动" -> item.title.contains("路径")||item.title.contains("首页")?"启动目录":"访问权限";
             case "外观" -> item.title.startsWith("主题")||item.title.contains("背景")||item.title.equals("文件图标样式")?"主题配色":item.title.equals("界面动画")?"交互反馈":"文件列表";
-            case "文件管理" -> Set.of("启用公共数据目录","公共数据目录","保留文件时间").contains(item.title)?"存储与保存":"浏览与打开";
+            case "文件管理" -> Set.of("启用公共数据目录","公共数据目录","保留文件时间","传输日志").contains(item.title)?"存储与保存":"浏览与打开";
             case "书签与底部工具栏" -> item.title.contains("上滑")?"底部手势":"书签排列";
             case "文本编辑器" -> editorSection(item);
             case "终端" -> "终端偏好";

@@ -25,7 +25,24 @@ import java.nio.file.Path;
 import java.util.*;
 
 final class ArchiveFormats {
-    static final String[] PACK_FORMATS={"zip","tar","tar.gz","7z","tar.bz2","tar.xz","tar.lz4","tar.zst","gz","bz2","xz","lz4","zst"};
+    static boolean extractable(FileStore.Node node) {
+        return !node.directory && (isArchiveName(node.name) || ApkInstall.isApkName(node.name));
+    }
+
+    static boolean isArchiveName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".jar")
+                || lower.endsWith(".apks") || lower.endsWith(".xapk") || supported(new File(name));
+    }
+
+    static final String[] PACK_FORMATS = {"zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "tar.lz4",
+            "gz", "xz", "zst", "bz2", "lz4"};
+    static boolean streamFormat(String format) {
+        return switch (format) {
+            case "gz", "xz", "zst", "bz2", "lz4" -> true;
+            default -> false;
+        };
+    }
     static boolean supported(File file) {
         String name = file.getName().toLowerCase(Locale.ROOT);
         return name.endsWith(".tar") || name.endsWith(".tar.gz") || name.endsWith(".tgz")
@@ -37,10 +54,7 @@ final class ArchiveFormats {
         String name=file.getName().toLowerCase(Locale.ROOT);
         int extension = name.lastIndexOf('.');
         if (extension < 0 || (extension >= 4 && name.regionMatches(extension - 4, ".tar", 0, 4))) return false;
-        return switch (name.substring(extension + 1)) {
-            case "gz", "bz2", "xz", "lz4", "zst" -> true;
-            default -> false;
-        };
+        return streamFormat(name.substring(extension + 1));
     }
     private static String streamName(File file)throws IOException {
         String name=file.getName().replaceFirst("(?i)\\.(gz|bz2|xz|lz4|zst)$","");

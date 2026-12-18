@@ -292,12 +292,49 @@ public class MenuPresentationInstrumentedTest {
         assertThrows(java.io.IOException.class,()->FileManagerSettings.openWorkspace(context,"backups"));
         assertArrayEquals(new byte[]{42},Files.readAllBytes(existing.toPath()));
     }
-    @Test public void chosenDestinationUsesConflictPanel()throws Exception{
+    @Test public void editingLegacyMenuOrderKeepsBasketAndDropsRetiredItem() {
+        FileManagerSettings.prefs(context).edit().putString("menu-order", "[11,12,7,6,3,0]").commit();
+        try (var screen = ActivityScenario.launch(MainActivity.class)) {
+            object(By.text("菜单测试.txt"));
+            screen.onActivity(FileMenuOrder::show);
+            object(By.text("文件操作菜单排序"));
+            assertFalse(device.hasObject(By.text("文件对比")));
+            object(By.text("加入文件篮")).click();
+            object(By.text("下移")).click();
+            device.waitForIdle();
+            String saved = FileManagerSettings.prefs(context).getString("menu-order", "");
+            assertEquals("[7,12,6,3,0,1,2,4,5,8,9,10]", saved);
+            object(By.text("关闭")).click();
+            object(By.text("菜单测试.txt")).longClick();
+            Rect properties = object(By.desc("文件操作 属性")).getVisibleBounds();
+            Rect basket = object(By.desc("文件操作 加入文件篮")).getVisibleBounds();
+            assertEquals(properties.top, basket.top);
+            assertTrue(properties.left < basket.left);
+            assertFalse(device.hasObject(By.desc("文件操作 文件对比")));
+        }
+    }
+    @Test public void onlyOppositePaneCommandsRemainAndUseConflictPanel()throws Exception{
         theme("light");File destination=new File(work,"目标");assertTrue(destination.mkdir());Files.write(new File(destination,"菜单测试.txt").toPath(),"existing".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        context.getSharedPreferences("MainActivity", 0).edit().putString("right", destination.getPath()).commit();
+        FileManagerSettings.prefs(context).edit().putString("menu-order", "[11,6,12,0,1]").commit();
         try(var screen=ActivityScenario.launch(MainActivity.class)){
-            object(By.text("菜单测试.txt")).longClick();UiObject2 list=object(By.desc("文件操作列表"));
-            for(int n=0;n<4&&!device.hasObject(By.text("复制到指定目录…"));n++)list.scroll(Direction.DOWN,.7f);
-            object(By.text("复制到指定目录…")).click();object(By.clazz("android.widget.EditText")).setText(destination.getPath());object(By.text("复制")).click();
+            object(By.desc("左窗口文件列表").hasDescendant(By.text("菜单测试.txt"))).findObject(By.text("菜单测试.txt")).longClick();
+            object(By.desc("文件操作列表"));
+            screen.onActivity(a -> {
+                Dialog menu = (Dialog) ManualAlignmentInstrumentedTest.field(a, "fileMenu");
+                View root = menu.getWindow().getDecorView();
+                assertNull(label(root, "复制到指定目录…"));
+                assertNull(label(root, "移动到指定目录…"));
+                assertNull(find(root, "文件操作 文件对比"));
+                assertNull(find(root, "文件操作 解压"));
+                View copy = find(root, "文件操作 复制");
+                View basket = find(root, "文件操作 加入文件篮");
+                assertSame(basket.getParent(), copy.getParent());
+                assertTrue(basket.getLeft() < copy.getLeft());
+                assertFalse(copy.isLongClickable());
+                assertFalse(find(root, "文件操作 移动").isLongClickable());
+            });
+            object(By.desc("文件操作 复制")).click();
             object(By.textContains("保留两个"));assertEquals("existing",new String(Files.readAllBytes(new File(destination,"菜单测试.txt").toPath()),java.nio.charset.StandardCharsets.UTF_8));device.pressBack();
         }
     }

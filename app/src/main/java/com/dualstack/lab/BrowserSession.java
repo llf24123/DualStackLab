@@ -7,6 +7,8 @@ import java.util.*;
 public final class BrowserSession extends ViewModel {
     public BrowserSession() {}
     boolean rightFocused;
+    // Shared storage has one writer, but each browser keeps its own result across recreation.
+    Tasks.Mutation pendingMutation;
     final Map<String, int[]> leftOffsets = new LinkedHashMap<>(), rightOffsets = new LinkedHashMap<>();
     private final Map<String, DirectorySnapshot> snapshots = new LinkedHashMap<>(24, .75f, true);
 

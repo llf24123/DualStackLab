@@ -34,6 +34,7 @@
     <string name="bookmark_path">"%1$s%2$s%3$s"</string>
     <string name="bookmark_grant">"需重新授权 · "</string>
     <string name="bookmark_file">"文件 · "</string>
+    <string name="bookmark_height_percent">%1$d%%</string>
     <string name="compare_names">"%1$s  ↔  %2$s"</string>
     <string name="compare_file_result">"已比较 %1$d 项 · 差异 %2$d 项"</string>
     <string name="compare_swapped">"%1$s%2$s"</string>
@@ -41,7 +42,7 @@
     <string name="root_auto">"自动获取 ROOT 权限"</string>
     <string name="toolbar_gap">"底部工具栏下边距：%1$s"</string>
     <string name="statistics_failed">"统计失败：%1$s"</string>
-    <string name="file_permissions">"%1$s%2$s (%3$s)"</string>
+    <string name="file_permissions">"%1$s%2$s(%3$s)"</string>
     <string name="file_uid">"UID %1$d"</string>
     <string name="file_gid">"GID %1$d"</string>
     <string name="file_size_progress">"%1$s%2$s"</string>
@@ -116,4 +117,10 @@
     <string name="editor_readonly">只读</string>
     <string name="editor_review_source">来源待核对</string>
     <string name="editor_draft_failed">草稿写入失败</string>
+    <string name="transfer_log_title">%1$s · %2$s</string>
+    <string name="delete_item">是否删除文件 %1$s？</string>
+    <string name="delete_folder">是否删除文件夹 %1$s？</string>
+    <string name="delete_selection">是否删除选中的 %1$d 项？</string>
+    <string name="delete_incomplete">部分统计，%1$d 项无法读取</string>
+    <string name="delete_links">不跟随符号链接，仅删除链接本身</string>
 </resources>

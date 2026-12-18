@@ -58,7 +58,7 @@ public class SearchPresentationInstrumentedTest {
         context.getSharedPreferences("MainActivity", 0).edit().clear().commit();
     }
 
-    @Test public void clickingSearchResultLocatesOffscreenFileAndOnlyTintsItsName() {
+    @Test public void clickingSearchResultLocatesAndHighlightsOffscreenFileWithoutSelectingIt() {
         SearchJob.start(context, FileStore.directory(work, false), "zz-result", Pattern.compile("zz-result"), false);
         main(() -> activity.startActivity(new Intent(activity, SearchActivity.class)));
         find(By.text(target.getName())).click();
@@ -68,21 +68,27 @@ public class SearchPresentationInstrumentedTest {
             Object pane = get(activity, "left");
             assertTrue(((Set<?>) get(pane, "selected")).isEmpty());
             assertEquals(rootAvailable, ((FileStore.Node) get(pane, "location")).root);
-            TextView name = findText((View) get(pane, "list"), target.getName()); assertNotNull(name);
-            assertEquals(Ui.HIT, name.getCurrentTextColor());
-            View row = (View) name.getParent().getParent();
-            LayerDrawable ripple = (LayerDrawable) row.getBackground();
-            assertEquals(Ui.SURFACE, ((GradientDrawable) ripple.getDrawable(0)).getColor().getDefaultColor());
+            assertLocationHighlight(true);
         });
         assertFalse("A search hit must not open the file", device.hasObject(By.text("打开方式…")));
         capture("search-filename-light-green.png");
+    }
+
+    private void assertLocationHighlight(boolean highlighted) {
+        TextView name = findText((View) get(get(activity, "left"), "list"), target.getName());
+        assertNotNull(name);
+        assertEquals(highlighted ? Ui.HIT : Ui.TEXT, name.getCurrentTextColor());
+        View row = (View) name.getParent().getParent();
+        LayerDrawable ripple = (LayerDrawable) row.getBackground();
+        int expected = highlighted ? Ui.blend(Ui.SURFACE, Ui.HIT, Ui.dark ? .23f : .15f) : Ui.paneFill();
+        assertEquals(expected, ((GradientDrawable) ripple.getDrawable(0)).getColor().getDefaultColor());
     }
 
     @Test public void tappingAnotherPaneFileClearsTheNameTint() {
         locate();
         find(By.desc("右窗口文件列表")).findObject(By.text("..")).click();
         await(() -> marked().isEmpty());
-        main(() -> assertEquals(Ui.TEXT, findText((View) get(get(activity, "left"), "list"), target.getName()).getCurrentTextColor()));
+        main(() -> assertLocationHighlight(false));
     }
 
     @Test public void tappingTheResultClearsItsMarkBeforeOpeningNormally() {
@@ -147,7 +153,7 @@ public class SearchPresentationInstrumentedTest {
         device.pressBack();
     }
 
-    @Test public void darkModeUsesBlackFolderBadgesAndOnlyColoursTheHitName() {
+    @Test public void darkModeUsesBlackFolderBadgesAndHighlightsTheLocatedRow() {
         SharedPreferences appearance = context.getSharedPreferences("appearance", 0);
         String previous = appearance.getString("mode", "system");
         String material=appearance.getString("material",null);
@@ -164,7 +170,7 @@ public class SearchPresentationInstrumentedTest {
                 assertEquals(0xff000000, ((GradientDrawable) iconFrame.getChildAt(0).getBackground()).getColor().getDefaultColor());
             });
             locate();
-            main(() -> assertEquals(Ui.HIT, findText((View) get(get(activity, "left"), "list"), target.getName()).getCurrentTextColor()));
+            main(() -> assertLocationHighlight(true));
             capture("search-filename-dark-mode.png");
         } finally { appearance.edit().putString("mode",previous).putString("material",material).commit(); }
     }
